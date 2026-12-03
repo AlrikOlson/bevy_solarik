@@ -82,7 +82,6 @@ From that workspace root, with builds and GPU captures strictly sequential:
 PHOTO_MODES="solari solari_raw" PHOTO_TAG=sky_baseline_140 SCENE_DIAG=1 bevy-sponza/tools/photometry.sh bistro 140
 cargo build --manifest-path bevy-sponza/Cargo.toml --release --locked
 PHOTO_MODES="solari solari_raw" PHOTO_TAG=sky_final_140 SCENE_DIAG=1 bevy-sponza/tools/photometry.sh bistro 140
-python .magistr/verify-sky-sampling.py
 ```
 
 The reference is `bevy-sponza/preview/photo_bistro_pathtracer_power_8192_140.png`;
