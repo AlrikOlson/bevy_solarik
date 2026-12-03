@@ -10,6 +10,8 @@ The default run uses 256 × 160 pixels, 16 samples per seed, and seeds 17 and 81
 
 The CLI accepts `--scene calibration|desk|vanity|all`, `--mode reference|realtime|both`, `--size WIDTHxHEIGHT`, either `--samples N` or `--gpu-ms N`, and `--seeds N,N,...`. Use `--coverage fixed|grid|taa|spatial` to select realtime coverage. The default is fixed raster. The optional vanity has two facing dressing-room mirrors for testing deep reflections. [Coverage modes and comparison](reflection-antialiasing.md). Supply at least two different seeds. For an existing game camera, insert `SolarikSamplingSeed(seed)` to choose its sampling sequence. A changed seed starts a fresh history for that camera.
 
+The README shows a smaller first run that captures just the desk in realtime. Its guide comparison uses two independent game captures on an Apple M5 Max with Metal, seed 17, 256 × 160, and 16 completed frames. The change puts the command and its output filename on the first screen. The two low-sample captures have visible noise. [First-frame guide comparison](images/first-frame-guide.png).
+
 ## Reading a capture
 
 | File | Contents |

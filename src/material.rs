@@ -1,10 +1,10 @@
-//! Shared ownership of a surface's raster material, ray proxy and texture handles.
+//! Keeps a surface's raster material, ray proxy and textures alive together.
 //!
-//! Keep a registration in a cache or bind it to an entity. Clones share ownership;
-//! dropping a cache entry never deletes another consumer's assets. Definitions are
-//! immutable: use a fresh base handle for a replacement and retain the old
-//! registration until that replacement is ready. GPU readiness is a separate gate.
-//! The legacy ray registries remain available; do not mutate managed entries.
+//! A cache and an entity can share one registration. Evicting the cache entry
+//! leaves the entity's handles alive. To replace a definition, use a fresh base
+//! handle and retain the old registration until the GPU can draw the new one.
+//! The legacy ray registries are still public. Managed entries belong to their
+//! registration and must stay immutable.
 use alloc::sync::{Arc, Weak};
 use bevy_app::{App, Last, Plugin, PostUpdate};
 use bevy_asset::{AssetId, Assets, Handle, UntypedAssetId};

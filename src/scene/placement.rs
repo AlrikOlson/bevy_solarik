@@ -5,7 +5,7 @@
 pub const SHADER: &str = include_str!("placement.wgsl");
 
 /// Three scalar words, tightly packed with a 12-byte storage stride.
-/// Never upload this as a WGSL array of vec3<u32>, which has a 16-byte stride.
+/// A WGSL array of `vec3<u32>` has a 16-byte stride and would read the wrong offsets.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Placement12 {
@@ -35,7 +35,7 @@ pub struct PlacementPage {
     pub height_span: f32,
 }
 
-/// Camera-relative upload layout, exactly two vec4<f32> values.
+/// Camera-relative upload layout. The shader reads two `vec4<f32>` values.
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct GpuPlacementPage {

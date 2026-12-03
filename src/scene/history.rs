@@ -25,8 +25,8 @@ impl ViewHistory {
         } else if previous.checked_add(1) == Some(generation) {
             published_radius
         } else {
-            // More than one event was missed; no unbounded event log or
-            // assumption that the last event subsumes all preceding changes.
+            // This view missed several edits. The latest radius covers only one,
+            // so reusing any of the old region could bring stale geometry back.
             0.0
         }
     }

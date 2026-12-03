@@ -1,10 +1,9 @@
 #![expect(missing_docs, reason = "Not all docs are written yet, see #3492.")]
 
-//! Ray-traced lighting for Bevy: a fork of `bevy_solari` 0.19.1 with a sky term,
-//! alpha-tested and light-transparent geometry, and a reference pathtracer that
-//! accumulates.
-//!
-//! See [`SolarikPlugins`] for more info.
+//! Ray-traced lighting for Bevy scenes. Meshes can cast shadows, reflect a lamp,
+//! or let skylight through a leaf. Add [`SolarikPlugins`] to use the realtime
+//! renderer. For a reference image, add [`pathtracer::PathtracingPlugin`] and
+//! let the same camera accumulate samples.
 
 extern crate alloc;
 
@@ -38,9 +37,7 @@ pub mod stellar_disks;
 pub mod surface_detail;
 pub mod thin_volume;
 
-/// The solarik prelude.
-///
-/// This includes the most common types in this crate, re-exported for your convenience.
+/// Plugins and components for adding a Solarik camera and ray-traced meshes to a Bevy app.
 pub mod prelude {
     pub use super::{SolarikPlugins, SolarikSamplingSeed};
     pub use crate::realtime::{SolarikLighting, SolarikReflectionAntialiasing};
@@ -55,16 +52,13 @@ use crate::scene::RaytracingScenePlugin;
 use bevy_app::{PluginGroup, PluginGroupBuilder};
 use bevy_render::settings::WgpuFeatures;
 
-/// An experimental set of plugins for raytraced lighting.
+/// Adds ray-traced scene preparation and realtime lighting to a Bevy app.
 ///
-/// This plugin group provides:
-/// * [`SolarikLightingPlugin`] - Raytraced direct and indirect lighting.
-/// * [`RaytracingScenePlugin`] - BLAS building, resource and lighting binding.
-///
-/// There's also:
-/// * [`pathtracer::PathtracingPlugin`] - A non-realtime pathtracer for validation purposes (not added by default).
-///
-/// To get started, add this plugin to your app, and then add `RaytracingMesh3d` and `MeshMaterial3d::<StandardMaterial>` to your entities.
+/// Attach [`realtime::SolarikLighting`] to the camera. Give participating meshes
+/// a [`scene::RaytracingMesh3d`] and a Bevy `MeshMaterial3d<StandardMaterial>`.
+/// [`RaytracingScenePlugin`] prepares the geometry and light bindings that
+/// [`SolarikLightingPlugin`] reads each frame. Add [`pathtracer::PathtracingPlugin`]
+/// separately when you want to compare a frame with a converged reference.
 pub struct SolarikPlugins;
 
 /// Selects a reproducible sampling sequence for one camera. Changing the seed

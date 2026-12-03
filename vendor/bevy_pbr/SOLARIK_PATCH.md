@@ -1,10 +1,8 @@
-# Bevy PBR 0.19.1 patch
+# Solarik’s Bevy PBR patch
 
-This directory vendors the published `bevy_pbr` 0.19.1 crate, retaining its
-MIT and Apache-2.0 licenses. The source archive SHA-256 is
-`244ae7d618b51a59c913c36b0564a295cd85ea91a5e777b542bb7bdb846a23d6`.
-The normalized manifest is retained so registry dependencies resolve outside
-Bevy's monorepo. Cargo cache metadata and the crate's nested lockfile are omitted.
+This checkout uses `bevy_pbr` 0.20.0 under its MIT and Apache-2.0 licenses. The published 0.20.0 crate has SHA-256 `fb760932d1e683e7c00011f5c99e4e1cc893646a3a7b7224da6daf9bfa94853d`. The normalized manifest lets Cargo resolve dependencies outside Bevy’s monorepo.
+
+The patch started on 0.19.1, whose archive had SHA-256 `244ae7d618b51a59c913c36b0564a295cd85ea91a5e777b542bb7bdb846a23d6`. The original measurements and source names are recorded here so a future maintainer can reproduce them on the revision that produced them.
 
 Behavioral upstream source changes include the material bind-group index in
 `meshlet_prepass` and `meshlet_deferred_gbuffer_prepass`, in

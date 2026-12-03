@@ -1,9 +1,9 @@
-//! Immutable mesh/material products and guarded, exclusive-world publication.
+//! Publishes mesh and material replacements together before render extraction.
 //!
-//! CPU preparation is not GPU readiness. Keep the previous representation while
-//! polling a replacement, then commit before extraction. This publication epoch
-//! is distinct from the scene's actually rendered generation/history. Physical
-//! emptiness belongs to the producer and is never inferred from missing assets.
+//! A prepared asset may still be uploading. Keep drawing its predecessor until
+//! the replacement is ready. A view records the generation it actually drew,
+//! which can lag behind publication. Only the producer can declare an empty
+//! region. A missing asset can also mean the upload is still in flight.
 use alloc::sync::Arc;
 use bevy_app::{App, Plugin, PostUpdate};
 use bevy_asset::{AssetEvent, Assets, Handle, RenderAssetUsages};

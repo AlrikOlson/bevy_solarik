@@ -1,4 +1,5 @@
-//! Read exact production std430 publications back through shader arrayLength.
+//! Check which records actually reached the GPU. The shader reads the production
+//! std430 buffer and reports the length it can see with `arrayLength`.
 #![expect(
     clippy::print_stdout,
     clippy::print_stderr,

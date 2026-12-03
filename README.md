@@ -1,31 +1,20 @@
 # bevy_solarik
 
-Ray-traced lighting for Bevy 0.20.0. This is a fork of Bevy's experimental `bevy_solari` renderer with sky lighting, point and spot lights, alpha-tested foliage, and a reference pathtracer that accumulates properly.
+Solarik adds ray-traced lighting to Bevy 0.20.0. Give a scene a sky, hang a lamp, or put a tree in front of a window. A separate pathtracer lets you check how the same scene looks after the light has had time to converge.
 
-It keeps Solari's ReSTIR direct and indirect lighting and world-space radiance cache. DLSS Ray Reconstruction is available through the optional `dlss` feature.
+## Render a drafting desk
 
-The Bistro captures use an RTX 4090 on Windows with Vulkan. The headless reference and realtime comparisons also run on Apple M5 Max with Metal.
+From this checkout, run the following command on a GPU that supports ray queries. It renders a drafting lamp shining on a sheet of paper. The scene ships with the project.
 
-## Native graphics inspection
+```sh
+cargo run --locked -p solarik-reference -- --scene desk --mode realtime --out target/first-desk
+```
 
-The optional `graphics_debug` feature exposes capture-only snapshots under
-`scene::graphics_debug`, `realtime::graphics_debug` and the vendored public
-`bevy_pbr::experimental::meshlet::graphics_debug` namespace. It adds `COPY_SRC`
-to the corresponding production storage/indirect buffers; default features do
-not change their usage flags or install readback systems.
+Open `target/first-desk/desk-realtime-17-display.png` for the camera image. The folder also contains a second sampling seed, scene-linear EXRs and a manifest with the GPU and frame timings. Use a fresh output directory when you repeat the capture.
 
-`RaytracingSceneBindings::debug` records current buffers, logical ray instance
-count, active/capacity TLAS entries, BLAS publication generation and material
-change tick. The other helpers return labelled handles to current cache and
-VG inputs, work statistics and software/hardware indirect arguments. Call them
-after the actual render frame and before cleanup, then perform bounded explicit
-GPU copies. Buffer capacity, sampled bytes and driver AS memory are distinct.
-These APIs do not provide alpha traversal counts or hardware occupancy.
+![The drafting desk in the first-frame example, captured on Apple M5 Max with Metal](docs/images/first-desk-display.png)
 
-The owning application brackets capture only after deferred extraction has
-completed. Keep capture/readback overhead separate from uncaptured performance.
-No NVIDIA SDK or interception library is vendored by this feature.
-
+The desk uses Solarik’s realtime lighting, which builds on Bevy Solari’s ReSTIR direct and indirect lighting and world-space radiance cache. DLSS Ray Reconstruction is available as an optional feature. The Bistro images were captured on an RTX 4090 with Vulkan.
 
 [Releases](https://github.com/AlrikOlson/bevy_solarik/releases) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
 
@@ -158,6 +147,26 @@ commands.insert_resource(SolarikSkyLight {
 Meshes need exactly `POSITION`, `NORMAL`, `UV_0` and `TANGENT` with u32 indices to go into the ray-traced scene; anything else stays raster-only. The camera's `Msaa` has to be off. `SolarikLighting::reset` drops screen-space and world-cache history for one frame on a camera cut, origin shift or material discontinuity, retaining GPU allocations. It automatically returns to false after extraction; separate upscalers may need their own reset. `SolarikPlugins::required_wgpu_features()` is what the GPU has to support; if it does not, the plugins log a warning and do nothing.
 
 Imported glTF may need its u16 indices converted to u32 and tangents generated first. The larger scene tests use a separate local rig that is not included in this repository. Solarik and [bevy_dlss5](https://github.com/AlrikOlson/bevy_dlss5), the DLSS 5 Neural Rendering plugin, can share one NGX instance; the two plugins are separate repositories.
+
+## Native graphics inspection
+
+The optional `graphics_debug` feature exposes capture-only snapshots under
+`scene::graphics_debug`, `realtime::graphics_debug` and the vendored public
+`bevy_pbr::experimental::meshlet::graphics_debug` namespace. It adds `COPY_SRC`
+to the corresponding production storage/indirect buffers; default features do
+not change their usage flags or install readback systems.
+
+`RaytracingSceneBindings::debug` records current buffers, logical ray instance
+count, active/capacity TLAS entries, BLAS publication generation and material
+change tick. The other helpers return labelled handles to current cache and
+VG inputs, work statistics and software/hardware indirect arguments. Call them
+after the actual render frame and before cleanup, then perform bounded explicit
+GPU copies. Buffer capacity, sampled bytes and driver AS memory are distinct.
+These APIs do not provide alpha traversal counts or hardware occupancy.
+
+The owning application brackets capture only after deferred extraction has
+completed. Keep capture/readback overhead separate from uncaptured performance.
+No NVIDIA SDK or interception library is vendored by this feature.
 
 ## Requirements
 

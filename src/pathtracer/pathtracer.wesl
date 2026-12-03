@@ -57,13 +57,13 @@ fn pathtrace(@builtin(global_invocation_id) global_id: vec3<u32>) {
         old_color = textureLoad(accumulation_texture, global_id.xy);
     }
 
-    // Setup RNG
+    // Seed from the sample count so restarting this pixel also restarts its sequence.
     let pixel_index = global_id.x + global_id.y * u32(view.viewport.z);
     let frame_index = u32(old_color.a) * 5782582u + sampling.y;
     var rng = pixel_index + frame_index;
     forest_set_seed(vec2u(pixel_index,frame_index));
 
-    // Shoot the first ray from the camera
+    // Jitter inside the pixel so a still camera can resolve edges across samples.
     let pixel_center = vec2<f32>(global_id.xy) + 0.5;
     let jitter = rand_vec2f(&rng) - 0.5;
     let pixel_uv = (pixel_center + jitter) / view.viewport.zw;
@@ -76,7 +76,6 @@ fn pathtrace(@builtin(global_invocation_id) global_id: vec3<u32>) {
     var cone = primary_ray_cone(view.clip_from_view, view.viewport.zw, 0.0);
 }
 
-    // Path trace
     var radiance = vec3(0.0);
     var throughput = vec3(1.0);
     var p_bounce = 0.0;

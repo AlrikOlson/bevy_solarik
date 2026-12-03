@@ -1,5 +1,5 @@
-//! Request-driven prewarming receipt shared between app and render worlds.
-//! Ready means queued on the render queue; subsequent rendering uses queue ordering.
+//! Lets the app ask whether a requested asset has reached the render queue.
+//! Once its upload is queued, later draws see it in queue order.
 use alloc::sync::Arc;
 use bevy_asset::{Asset, AssetId, UntypedAssetId};
 use bevy_ecs::resource::Resource;

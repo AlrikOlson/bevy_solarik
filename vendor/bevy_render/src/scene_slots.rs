@@ -1,4 +1,5 @@
-//! Renderer-owned identity, active indirection and completed-GPU retirement.
+//! Gives scene records stable addresses. A retired address can be reused after
+//! the GPU finishes the work that refers to its old occupant.
 use crate::renderer::RenderQueue;
 use alloc::{sync::Arc, vec::Vec};
 use bevy_ecs::entity::Entity;

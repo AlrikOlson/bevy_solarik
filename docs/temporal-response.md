@@ -1,9 +1,6 @@
 # GI response to changing lighting
 
-Development change beyond v0.1.0. Exposure, sky intensity, lamp intensity and
-radiance clamping are unchanged.
-
-Two history mechanisms delayed sunset response:
+When the sun went down in the Bistro, the walls stayed bright. Two places in the renderer were still carrying daylight forward. This fix shipped in development after v0.1.0 and leaves exposure, lamp power, sky intensity and radiance clamping at their original settings.
 
 - GI capped confidence at 8 but never limited the selected endpoint's age.
   Bright old radiance could survive repeated spatial and temporal selection.

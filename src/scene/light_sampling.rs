@@ -4,7 +4,8 @@ use bevy_math::{Mat4, Vec3};
 use bevy_mesh::{Mesh, VertexAttributeValues};
 use core::f32::consts::PI;
 
-/// One Walker alias bin; probability is the marginal PMF, not the threshold.
+/// One Walker alias bin. `probability` is the chance of selecting this light
+/// across the whole table. The threshold only chooses a branch within a bin.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct AliasEntry {
     pub threshold: f32,

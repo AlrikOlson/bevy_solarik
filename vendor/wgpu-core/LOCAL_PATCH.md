@@ -1,7 +1,8 @@
-This directory vendors the published wgpu-core 29.0.4 source (upstream revision
-e99f5305ded96ff7006f0714d043a7f735bd45c2), with its original MIT and Apache licenses.
+# Solarik’s wgpu-core patch
 
-The local change is limited to src/command/ray_tracing.rs. Command encoding caches
+This checkout uses wgpu-core 30.0.1, upstream revision `40f4a34ebaf56f9a046231f54125ad046239d3f3`, with its MIT and Apache licenses. The forest timings in this note come from the original patch against 29.0.4 at `e99f5305ded96ff7006f0714d043a7f735bd45c2`.
+
+The TLAS change lives in `src/command/ray_tracing.rs`. Command encoding caches
 BLAS resolution by the complete generation-bearing ID. TLAS encoding tracks and
 retains each distinct BLAS once, rather than once per instance. Instance ordering,
 transforms, masks, custom-index checks, serialization, barriers and build modes are
@@ -14,7 +15,7 @@ to the command encoder's device. This rejects foreign resources before their
 device-local tracker indices or GPU addresses can be consumed. Valid same-device
 commands keep the original instance representation and trace format.
 
-Reason: the production forest's 789,000-instance sparse-update probe measured
+In the original test, the production forest's 789,000-instance sparse-update probe measured
 29–30 ms encoding, 48–53 ms finishing, and 13–16 ms submitting with the original
 crate. The corresponding GPU build in the game measured less than 2 ms.
 The combined patch measured 28.6–29.3 ms encoding, 23.8–24.9 ms finishing, and

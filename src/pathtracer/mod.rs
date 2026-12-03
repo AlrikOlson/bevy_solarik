@@ -35,10 +35,10 @@ use node::{init_pathtracer_pipelines, pathtracer};
 use prepare::prepare_pathtracer_history;
 use tracing::warn;
 
-/// Non-realtime pathtracing.
+/// Accumulates samples over many frames to produce a reference image.
 ///
-/// This plugin is meant to generate reference screenshots to compare against,
-/// and is not intended to be used by games.
+/// Add this plugin and put [`Pathtracer`] on a camera when you want to check
+/// how closely the realtime renderer reproduces the light in that scene.
 pub struct PathtracingPlugin;
 
 impl Plugin for PathtracingPlugin {
