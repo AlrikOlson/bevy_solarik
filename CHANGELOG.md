@@ -6,7 +6,7 @@
 
 - Realtime mirrors now retain directional reflections when diffuse lighting moves into the world cache. At equal lighting GPU time, the reflected dressing mirror’s linear RGB error fell 39%. [Before-and-after screenshots, cost and reproduction](docs/glossy-cache.md).
 
-- A headless command now captures the reference film, realtime HDR lighting and the actual SDR camera target for two reproducible scenes. Independent seeds and a calibrated light panel quantify uncertainty. Compact view bindings also let both cameras run on Apple M5 Max Metal. [Drafting-lamp comparisons and commands](docs/reference-capture.md).
+- A headless command now captures the reference film, realtime HDR lighting and the actual SDR camera target for two reproducible scenes. Independent seeds and a calibrated light panel quantify uncertainty. Compact view bindings let the realtime renderer and the reference path tracer run on Apple M5 Max with Metal. [Drafting-lamp comparisons and commands](docs/reference-capture.md).
 
 - Each reference camera now retains its own scene-linear samples. Split-screen views draw in the correct viewport, exposure changes apply on the next dispatch, and a camera reset survives a skipped frame. [Workshop screenshot comparison and GPU checks](docs/pathtracer-convergence.md#camera-history-and-exposure).
 

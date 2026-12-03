@@ -131,10 +131,11 @@ impl Plugin for SolarikLightingPlugin {
 #[extract_app(RenderApp)]
 pub struct SolarikReflectionAntialiasing;
 
-/// A component for a 3d camera entity to enable the Solarik raytraced lighting system.
+/// Enables ray-traced lighting on a 3D camera.
 ///
-/// Must be used with `CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING)`, and
-/// `Msaa::Off`.
+/// Add this component to your game's `Camera3d` alongside `Msaa::Off` and
+/// `CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING)`.
+/// Solarik adds HDR and the prepasses it needs to light the scene.
 #[derive(Component, Reflect, Clone)]
 #[reflect(Component, Default, Clone)]
 #[require(
