@@ -4,7 +4,7 @@ Ray-traced lighting for Bevy 0.20.0. This is a fork of Bevy's experimental `bevy
 
 It keeps Solari's ReSTIR direct and indirect lighting and world-space radiance cache. DLSS Ray Reconstruction is available through the optional `dlss` feature.
 
-Tested on Windows with an RTX 4090 and Vulkan. Other hardware and backends are untested.
+The Bistro captures use an RTX 4090 on Windows with Vulkan. The headless reference and realtime comparisons also run on Apple M5 Max with Metal.
 
 ## Native graphics inspection
 
@@ -70,6 +70,7 @@ The [capture record](docs/readme-captures.md) documents the remaining settling.
 - Point and spot lights use Bevy's light units and falloff.
 - Alpha masks let rays pass through gaps in leaves. Authored double-sided masked leaf transmission is supported by the reference pathtracer, primary-foliage realtime pass and bounded glossy/glass reflections. World-cache propagation and ReSTIR GI secondary endpoints also combine both leaf hemispheres; [foliage notes](docs/foliage.md#restir-gi-endpoints) describe side-safe reuse and the remaining primary receiver integration.
 - Development builds resolve [tinted thin glass](docs/glass.md) in reference, realtime camera and glossy paths. Camera panes replace their raster draws when ready. Opaque walls behind glass block the distant background even when raster culling omits them. Direct-light shadows and GI connections include straight pane tint and Fresnel loss.
+- On a realtime camera, add `SolarikReflectionAntialiasing` for four within-frame samples of sharp opaque reflections. Cameras with Bevy temporal jitter use their existing reconstruction. [Dressing-room comparison, measured cost and setup](docs/reflection-antialiasing.md).
 - The reference pathtracer keeps accumulating while the camera is still. Capture the reference film and realtime HDR buffer with the [headless scene capture guide](docs/reference-capture.md).
 - Development builds expose the reference pathtracer's CPU/GPU dispatch timing through Bevy's optional `RenderDiagnosticsPlugin`, under `render/pathtracer`. Enable render diagnostics in the application and read its `DiagnosticsStore`; timing is unavailable when diagnostics or the backend's timestamp support are absent. The span measures the pathtrace dispatch, not total frame time or accumulation-texture clearing.
 - Light selection favors brighter lights and larger emitters. This reduced reference-render noise in the Bistro tests; it did not measurably improve the raw realtime output.

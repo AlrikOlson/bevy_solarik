@@ -42,7 +42,7 @@ impl Subject {
 #[derive(Component)]
 pub struct SceneObject;
 
-fn ray_mesh(world: &mut World, mut mesh: Mesh) -> Result<Handle<Mesh>> {
+pub(super) fn ray_mesh(world: &mut World, mut mesh: Mesh) -> Result<Handle<Mesh>> {
     if let Some(Indices::U16(indices)) = mesh.indices() {
         mesh.insert_indices(Indices::U32(
             indices.iter().copied().map(u32::from).collect(),

@@ -1,5 +1,6 @@
 use super::{
     Result, SamplingBudget,
+    coverage::Coverage,
     scene::{self, SceneObject, Subject},
 };
 use bevy::{
@@ -43,6 +44,10 @@ impl Mode {
     }
 }
 
+#[cfg(test)]
+#[path = "motion_tests.rs"]
+mod motion_tests;
+
 pub const EXPOSURE: Exposure = Exposure { ev100: 0.0 };
 
 pub struct Renderer {
@@ -58,6 +63,7 @@ pub struct CameraRun {
     mode: Mode,
     mesh_count: usize,
     display: Handle<Image>,
+    coverage: Coverage,
 }
 
 pub struct Film {
@@ -65,6 +71,7 @@ pub struct Film {
     pub frame_ms: Vec<f64>,
     pub lighting_gpu_ms: Option<Vec<f64>>,
     pub display_rgba: Vec<u8>,
+    pub last_realtime: Option<Vec<[f32; 4]>>,
 }
 
 impl Renderer {
@@ -158,6 +165,7 @@ impl Renderer {
         mode: Mode,
         size: UVec2,
         warm_seed: u32,
+        coverage: Coverage,
     ) -> Result<CameraRun> {
         let world = self.app.world_mut();
         let mesh_count = scene::setup(world, subject)?;
@@ -192,12 +200,14 @@ impl Renderer {
             entity.insert(Pathtracer::default());
         } else {
             entity.insert(SolarikLighting::default());
+            coverage.install(&mut entity);
         }
         let run = CameraRun {
             camera: entity.id(),
             mode,
             mesh_count,
             display: target,
+            coverage,
         };
         eprintln!(
             "Warming {} {} ({} ray instances)",
@@ -282,6 +292,7 @@ impl Renderer {
             .world_mut()
             .entity_mut(run.camera)
             .insert(SolarikSamplingSeed(seed));
+        let mut last_realtime = None;
         let mut frame_ms = Vec::new();
         let mut lighting_gpu_ms = self.timer.as_ref().map(|_| Vec::new());
         let mut pixels = Vec::<[f32; 4]>::new();
@@ -289,6 +300,10 @@ impl Renderer {
         let mut elapsed_gpu_ms = 0.0;
         let mut idle_frames = 0;
         while idle_frames < 240 {
+            if run.mode == Mode::Realtime {
+                run.coverage
+                    .prepare_frame(&mut self.app.world_mut().entity_mut(run.camera), count);
+            }
             let elapsed = self.frame()?;
             let world = self.app.sub_app(RenderApp).world();
             if world
@@ -348,15 +363,20 @@ impl Renderer {
                         .get::<ViewTarget>(view)
                         .ok_or("missing HDR color target")?
                         .main_texture();
-                    let frame = read_texture(&self.device, &self.queue, texture)?;
+                    let mut frame = read_texture(&self.device, &self.queue, texture)?;
                     if pixels.is_empty() {
                         pixels.resize(frame.len(), [0.0; 4]);
                     }
-                    for (mean, sample) in pixels.iter_mut().zip(frame) {
+                    for (mean, sample) in pixels.iter_mut().zip(&mut frame) {
                         for c in 0..3 {
-                            mean[c] += (sample[c] / EXPOSURE.exposure() - mean[c]) / (count as f32);
+                            sample[c] /= EXPOSURE.exposure();
+                            mean[c] += (sample[c] - mean[c]) / (count as f32);
                         }
                         mean[3] = count as f32;
+                        sample[3] = 1.0;
+                    }
+                    if complete {
+                        last_realtime = Some(frame);
                     }
                 }
                 _ => {}
@@ -372,6 +392,7 @@ impl Renderer {
                     frame_ms,
                     lighting_gpu_ms,
                     display_rgba,
+                    last_realtime,
                 });
             }
         }

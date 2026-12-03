@@ -1,5 +1,6 @@
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import bevy_render::view::View;
+import bevy_solarik::scene::motion_vectors::surface_motion_vector;
 import bevy_pbr::prepass::bindings::PreviousViewUniforms;
 import bevy_pbr::deferred::types::pack_24bit_normal_and_flags;
 import bevy_render::utils::octahedral_encode;
@@ -36,15 +37,13 @@ fn fragment(input:FullscreenVertexOutput)->Output {
     var normal=event.normal_hit.xyz;
     if dot(normal,direction)>0.0 {normal=-normal;}
     let clip=view.clip_from_world*vec4f(event.position_distance.xyz,1.0);
-    let current=view.unjittered_clip_from_world*vec4f(event.position_distance.xyz,1.0);
-    let previous=previous_view.clip_from_world*vec4f(sample.previous_position,1.0);
     var output:Output;
     output.depth=clip.z/clip.w;
     // bit5 is the finite-source surface tag; ordinary Bevy flags retain bits0..2.
     output.gbuffer=vec4u(pack4x8unorm(vec4f(pow(event.color_coverage.xyz,vec3f(1.0/2.2)),pow(event.surface.x,0.25))),
         0u,pack4x8unorm(vec4f(event.surface.z,event.surface.y,0.0,event.surface.w)),
         pack_24bit_normal_and_flags(octahedral_encode(normal),0x24u));
-    output.motion=(current.xy/current.w-previous.xy/previous.w)*vec2f(0.5,-0.5);
+    output.motion=surface_motion_vector(event.position_distance.xyz,sample.previous_position,view,previous_view);
     output.lighting=1u;
 @if(WRITE_NORMAL) {
     output.normal=vec4f(normal*0.5+0.5,1.0);

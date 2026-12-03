@@ -8,7 +8,7 @@ cargo run --locked -p solarik-reference -- --out target/reference-capture
 
 The default run uses 256 × 160 pixels, 16 samples per seed, and seeds 17 and 811. Each camera has fixed position, perspective, exposure and seed. The output directory must be new. Images become visible at that path after the run finishes and the manifest has been written.
 
-The CLI accepts `--scene calibration|desk|vanity|all`, `--mode reference|realtime|both`, `--size WIDTHxHEIGHT`, either `--samples N` or `--gpu-ms N`, and `--seeds N,N,...`. The optional vanity has two facing dressing-room mirrors for testing deep reflections. Supply at least two different seeds. For an existing game camera, insert `SolarikSamplingSeed(seed)` to choose its sampling sequence. A changed seed starts a fresh history for that camera.
+The CLI accepts `--scene calibration|desk|vanity|all`, `--mode reference|realtime|both`, `--size WIDTHxHEIGHT`, either `--samples N` or `--gpu-ms N`, and `--seeds N,N,...`. Use `--coverage fixed|grid|taa|spatial` to select realtime coverage. The default is fixed raster. The optional vanity has two facing dressing-room mirrors for testing deep reflections. [Coverage modes and comparison](reflection-antialiasing.md). Supply at least two different seeds. For an existing game camera, insert `SolarikSamplingSeed(seed)` to choose its sampling sequence. A changed seed starts a fresh history for that camera.
 
 ## Reading a capture
 
@@ -16,6 +16,7 @@ The CLI accepts `--scene calibration|desk|vanity|all`, `--mode reference|realtim
 | --- | --- |
 | `SCENE-MODE-SEED.exr` | Unclamped scene-linear R, G and B as 32-bit floats and a 32-bit unsigned `samples` channel. |
 | `SCENE-MODE-SEED.png` | The exported estimate displayed with per-channel Reinhard mapping and the sRGB transfer function. |
+| `SCENE-realtime-SEED-last.exr` | Scene-linear RGB for the final realtime frame, including active temporal reconstruction. Its `samples` channel is one. |
 | `SCENE-MODE-SEED-display.png` | The actual final 8-bit sRGB camera target from the last measured frame. Highlights can clip here. |
 | `manifest.json` | Camera pose and lens, EV100, seed, sample interpretation, adapter, driver, backend, checkout revision and dirty status, per-frame timings, radiance statistics and error estimates. |
 

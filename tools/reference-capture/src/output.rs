@@ -10,18 +10,10 @@ use std::{fs::File, io::BufWriter, path::Path};
 
 pub fn save(path: &Path, stem: &str, size: UVec2, film: &Film) -> Result<()> {
     let pixels = &film.pixels;
-    let channels = SpecificChannels::build()
-        .with_channel("R")
-        .with_channel("G")
-        .with_channel("B")
-        .with_channel("samples")
-        .with_pixel_fn(|p| {
-            let [r, g, b, n] = pixels[p.1 * size.x as usize + p.0];
-            (r, g, b, n as u32)
-        });
-    Image::from_channels((size.x as usize, size.y as usize), channels)
-        .write()
-        .to_file(path.join(format!("{stem}.exr")))?;
+    write_linear(&path.join(format!("{stem}.exr")), size, pixels)?;
+    if let Some(last) = &film.last_realtime {
+        write_linear(&path.join(format!("{stem}-last.exr")), size, last)?;
+    }
     let mut bytes = Vec::with_capacity(pixels.len() * 3);
     for pixel in pixels {
         for value in &pixel[..3] {
@@ -47,6 +39,22 @@ pub fn save(path: &Path, stem: &str, size: UVec2, film: &Film) -> Result<()> {
         png::ColorType::Rgba,
         &film.display_rgba,
     )
+}
+
+pub(super) fn write_linear(path: &Path, size: UVec2, pixels: &[[f32; 4]]) -> Result<()> {
+    let channels = SpecificChannels::build()
+        .with_channel("R")
+        .with_channel("G")
+        .with_channel("B")
+        .with_channel("samples")
+        .with_pixel_fn(|p| {
+            let [r, g, b, n] = pixels[p.1 * size.x as usize + p.0];
+            (r, g, b, n as u32)
+        });
+    Image::from_channels((size.x as usize, size.y as usize), channels)
+        .write()
+        .to_file(path)?;
+    Ok(())
 }
 
 fn write_png(path: &Path, size: UVec2, kind: png::ColorType, bytes: &[u8]) -> Result<()> {

@@ -21,7 +21,7 @@ The region is the reflected mirror aperture at pixels `x = 289..398`, `y = 126..
 
 The selected 24-hit limit reduced native-pixel error by **39%** and area-averaged error by **70%** from the original. Mean GPU time per pass rose **11.2%**, and median time for an app update through GPU completion rose from 17.07 to 17.70 ms. Pass timestamps cover the base lighting compute work. CPU preparation, rasterization, the transparent compositor and export readback fall outside that GPU metric.
 
-The progressive path tracer was both cheaper per pass and more accurate for this small static scene. Extending the realtime limit from 24 to 64 slightly brightened the deepest reflection but bought less than 1% further area-averaged improvement. A separate 1,200 × 768 capture, averaged to 600 × 384 in linear light, cut native-pixel error to 0.1150. Thin reflected bulbs still need subpixel coverage at the native resolution. Camera motion and full-app hardware Vulkan results remain unmeasured for this comparison.
+The progressive path tracer was both cheaper per pass and more accurate for this small static scene. Extending the realtime limit from 24 to 64 slightly brightened the deepest reflection but bought less than 1% further area-averaged improvement. A separate 1,200 × 768 capture, averaged to 600 × 384 in linear light, cut native-pixel error to 0.1150. Thin reflected bulbs retained substantial error at native resolution in this comparison. A subsequent native-resolution experiment measured spatial sampling, camera motion and disocclusion. Full-app physical Vulkan parity for this vanity remains open. [Sharp reflection antialiasing](reflection-antialiasing.md).
 
 ## What the cache represents
 

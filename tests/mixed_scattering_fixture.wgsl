@@ -195,7 +195,7 @@ fn glossy_control(@builtin(global_invocation_id) id: vec3u) {
     var primary: ResolvedGPixel;
     primary.world_position = view.world_position;
     primary.world_normal = -UP;
-    write_control(id.xy,trace_glossy_path(id.xy,primary,0.5,-UP,0.0,true,&rng));
+    write_control(id.xy,trace_glossy_path(id.xy,primary,0.5,-UP,0.0,true,1.0,&rng));
 }
 @compute @workgroup_size(8,8)
 fn primary_control(@builtin(global_invocation_id) id: vec3u) {
@@ -203,7 +203,7 @@ fn primary_control(@builtin(global_invocation_id) id: vec3u) {
     var rng = initialize(id.xy);
     let hit = receiver();
     let primary = ResolvedGPixel(hit.world_position,hit.world_normal,hit.material);
-    write_control(id.xy,trace_primary_specular(id.xy,primary,UP,0.5,&rng));
+    write_control(id.xy,trace_primary_specular(id.xy,primary,UP,0.5,1.0,&rng));
 }
 @compute @workgroup_size(8,8)
 fn cache_directional_control(@builtin(global_invocation_id) id: vec3u) {
@@ -217,7 +217,7 @@ fn cache_directional_control(@builtin(global_invocation_id) id: vec3u) {
     primary.material.roughness = select(0.0, 0.6, control.padding.x == 0u && control.padding.y != 4u);
     let wi = select(vec3f(0.5, 0, -sqrt(0.75)), -UP, control.padding.y == 2u || control.padding.y == 4u);
     let sharp_primary = control.padding.y != 1u;
-    let radiance = trace_glossy_path(id.xy,primary,0.5,wi,0.0,sharp_primary,&rng);
+    let radiance = trace_glossy_path(id.xy,primary,0.5,wi,0.0,sharp_primary,1.0,&rng);
     if control.padding.y == 4u { write_control(id.xy,vec3f(f32(first_cache_visit),radiance.rg)); }
     else { write_control(id.xy,radiance); }
 }

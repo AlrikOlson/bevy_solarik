@@ -1,5 +1,6 @@
 import bevy_solarik::filtered_canopy_scene::forest_set_seed;
 import bevy_solarik::scene::scene_hit::scene_hit_is_miss;
+@if((DLSS_RR_GUIDE_BUFFERS)) import bevy_solarik::scene::motion_vectors::surface_motion_vector;
 import bevy_solarik::scene::raytracing_scene_bindings::scene_hit_material;
 import bevy_solarik::scene::raytracing_scene_bindings::scene_hit_alpha;
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::primary_ray_cone;
@@ -9,6 +10,7 @@ import bevy_solarik::scene::raytracing_scene_bindings::scene_hit_alpha;
 import bevy_solarik::scene::path_roulette::apply_russian_roulette;
 import bevy_pbr::render::pbr_functions::calculate_diffuse_color;
 import bevy_pbr::render::pbr_functions::calculate_F0;
+import bevy_pbr::render::utils::rand_vec2f;
 import bevy_pbr::render::utils::rand_f;
 import bevy_pbr::render::utils::rand_u;
 import bevy_pbr::render::utils::sample_cosine_hemisphere;
@@ -54,7 +56,7 @@ import bevy_solarik::realtime::realtime_bindings::gi_reservoirs_a;
 import bevy_solarik::realtime::realtime_bindings::gbuffer;
 import bevy_solarik::realtime::realtime_bindings::depth_buffer;
 import bevy_solarik::realtime::realtime_bindings::view;
-import bevy_solarik::realtime::realtime_bindings::constants;
+
 @if((DLSS_RR_GUIDE_BUFFERS)) import bevy_solarik::realtime::realtime_bindings::diffuse_albedo;
 @if((DLSS_RR_GUIDE_BUFFERS)) import bevy_solarik::realtime::realtime_bindings::specular_albedo;
 @if((DLSS_RR_GUIDE_BUFFERS)) import bevy_solarik::realtime::realtime_bindings::normal_roughness;
@@ -68,6 +70,9 @@ enable wgpu_ray_query;
 
 
 
+struct SpecularSettings { frame_index: u32, samples_per_pixel: u32 }
+var<immediate> settings: SpecularSettings;
+
 const DIFFUSE_GI_REUSE_ROUGHNESS_THRESHOLD: f32 = 0.4;
 const SPECULAR_GI_FOR_DI_ROUGHNESS_THRESHOLD: f32 = 0.0225;
 
@@ -76,8 +81,8 @@ fn specular_gi(@builtin(global_invocation_id) global_id: vec3<u32>) {
     if any(global_id.xy >= vec2u(view.main_pass_viewport.zw)) { return; }
 
     let pixel_index = global_id.x + global_id.y * u32(view.main_pass_viewport.z);
-    var rng = pixel_index + constants.frame_index;
-    forest_set_seed(vec2u(pixel_index,constants.frame_index^0x57a7619bu));
+    var rng = pixel_index + settings.frame_index;
+    forest_set_seed(vec2u(pixel_index,settings.frame_index^0x57a7619bu));
 
     let depth = textureLoad(depth_buffer, global_id.xy, 0);
     if depth == 0.0 {
@@ -97,8 +102,10 @@ fn specular_gi(@builtin(global_invocation_id) global_id: vec3<u32>) {
         radiance = shade_gi_connection(surface.world_position, surface.world_normal,
             gi_reservoir.sample_point_world_position, gi_reservoir.radiance, gi_reservoir.unbiased_contribution_weight);
         radiance *= evaluate_specular_brdf(wo, wi, surface.world_normal, surface.material);
+    } else if settings.samples_per_pixel > 1u && surface.material.roughness <= MIRROR_ROUGHNESS_THRESHOLD {
+        radiance = sample_reflection_footprint(global_id.xy, depth, surface, &rng);
     } else {
-        radiance = trace_primary_specular(global_id.xy, surface, wo, wo_length, &rng);
+        radiance = trace_primary_specular(global_id.xy, surface, wo, wo_length, 1.0, &rng);
     }
     radiance *= view.exposure;
 
@@ -111,14 +118,63 @@ fn specular_gi(@builtin(global_invocation_id) global_id: vec3<u32>) {
 }
 }
 
-fn trace_primary_specular(pixel: vec2u, surface: ResolvedGPixel, wo: vec3f, distance: f32, rng: ptr<function, u32>) -> vec3f {
+fn unproject_sample(ndc: vec2f, depth: f32) -> vec3f {
+    let h = view.world_from_clip * vec4f(ndc, depth, 1.0);
+    return h.xyz / h.w;
+}
+
+// The G-buffer owns primary visibility and all other lighting terms. Only
+// transfer the specular origin/normal to a nearby sample on a compatible
+// surface. At a depth or material boundary retain the raster primary.
+fn sample_reflection_footprint(pixel: vec2u, depth: f32, center: ResolvedGPixel, rng: ptr<function,u32>) -> vec3f {
+    let pixel_to_ndc = vec2f(2.0, -2.0) / view.main_pass_viewport.zw;
+    let center_ndc = (vec2f(pixel) + 0.5) * pixel_to_ndc + vec2f(-1.0, 1.0);
+    let pixel_width = distance(center.world_position, unproject_sample(center_ndc + pixel_to_ndc, depth));
+    let center_outgoing = normalize(unproject_sample(center_ndc, 1.0) - unproject_sample(center_ndc, 0.5));
+    var sum = vec3f(0.0);
+    for (var i = 0u; i < 4u; i++) {
+        let stratum = vec2f(f32(i & 1u), f32(i >> 1u));
+        let offset = (stratum + rand_vec2f(rng)) * 0.5 - 0.5;
+        let ndc = center_ndc + offset * pixel_to_ndc;
+        let near = unproject_sample(ndc, 1.0);
+        let direction = normalize(unproject_sample(ndc, 0.5) - near);
+        let ray = trace_glass_ray(near, direction, 0.0, ray_max_distance());
+        var surface = center;
+        var outgoing = center_outgoing;
+        if !scene_hit_is_miss(ray) {
+@if(RAY_MATERIAL_FOOTPRINTS) {
+            let cone = primary_ray_cone(view.clip_from_view, view.main_pass_viewport.zw * 2.0,
+                distance(view.world_position, near) + ray.t);
+            let hit = resolve_ray_hit_filtered(ray, direction, cone);
+}
+@if(!(RAY_MATERIAL_FOOTPRINTS)) {
+            let hit = resolve_ray_hit_full(ray);
+}
+            let plane_gap = abs(dot(hit.world_position - center.world_position, center.world_normal));
+            let flags = scene_hit_material(ray).flags;
+            if (flags & (MATERIAL_FLAG_ALPHA_BLEND | MATERIAL_FLAG_DIFFUSE_BLEND)) == 0u
+                && hit.material.roughness <= MIRROR_ROUGHNESS_THRESHOLD
+                && abs(hit.material.metallic - center.material.metallic) < 0.01
+                && dot(hit.world_normal, center.world_normal) > 0.95
+                && plane_gap <= max(RAY_T_MIN, 0.5 * pixel_width) {
+                surface.world_position = hit.world_position;
+                surface.world_normal = hit.world_normal;
+                outgoing = -direction;
+            }
+        }
+        sum += trace_primary_specular(pixel, surface, outgoing, distance(view.world_position, surface.world_position), 2.0, rng);
+    }
+    return sum * 0.25;
+}
+
+fn trace_primary_specular(pixel: vec2u, surface: ResolvedGPixel, wo: vec3f, distance: f32, samples_per_axis: f32, rng: ptr<function, u32>) -> vec3f {
     let next = sample_specular_brdf(wo, surface.world_normal, surface.material, rng);
     if all(next.throughput <= vec3(0.0)) { return vec3(0.0); }
     return next.throughput * trace_glossy_path(pixel, surface, distance, next.wi,
-        next.solid_angle_pdf, next.is_delta, rng);
+        next.solid_angle_pdf, next.is_delta, samples_per_axis, rng);
 }
 
-fn trace_glossy_path(pixel_id: vec2<u32>, primary_surface: ResolvedGPixel, initial_ray_t: f32, initial_wi: vec3<f32>, initial_p_bounce: f32, initial_is_delta: bool, rng: ptr<function, u32>) -> vec3<f32> {
+fn trace_glossy_path(pixel_id: vec2<u32>, primary_surface: ResolvedGPixel, initial_ray_t: f32, initial_wi: vec3<f32>, initial_p_bounce: f32, initial_is_delta: bool, samples_per_axis: f32, rng: ptr<function, u32>) -> vec3<f32> {
     var radiance = vec3(0.0);
     var throughput = vec3(1.0);
 
@@ -129,7 +185,7 @@ fn trace_glossy_path(pixel_id: vec2<u32>, primary_surface: ResolvedGPixel, initi
     var path_roughness = primary_surface.material.roughness;
 @if(RAY_MATERIAL_FOOTPRINTS) {
     var cone = scatter_ray_cone(
-        primary_ray_cone(view.clip_from_view, view.main_pass_viewport.zw, initial_ray_t),
+        primary_ray_cone(view.clip_from_view, view.main_pass_viewport.zw * samples_per_axis, initial_ray_t),
         0.0, primary_surface.material.roughness);
 }
     var glass_interactions = 0u;
@@ -355,7 +411,7 @@ fn replace_primary_surface(pixel_id: vec2<u32>, ray_hit: ResolvedRayHitFull, mir
     // Simplification: Apply all rotations in the chain around the first mirror, rather than applying each rotation around its respective mirror
     let virtual_position = (mirror_rotations * (ray_hit.world_position - primary_surface_world_position)) + primary_surface_world_position;
     let virtual_previous_frame_position = (mirror_rotations * (ray_hit.previous_frame_world_position - primary_surface_world_position)) + primary_surface_world_position;
-    let specular_motion_vector = calculate_motion_vector(virtual_position, virtual_previous_frame_position);
+    let specular_motion_vector = surface_motion_vector(virtual_position, virtual_previous_frame_position, view, previous_view);
 
     let F0 = calculate_F0(ray_hit.material.base_color, ray_hit.material.metallic, vec3(ray_hit.material.reflectance));
     let wo = normalize(view.world_position - virtual_position);
@@ -367,17 +423,3 @@ fn replace_primary_surface(pixel_id: vec2<u32>, ray_hit: ResolvedRayHitFull, mir
     textureStore(normal_roughness, pixel_id, vec4(virtual_normal, ray_hit.material.perceptual_roughness));
 }
 
-@if((DLSS_RR_GUIDE_BUFFERS))
-fn calculate_motion_vector(world_position: vec3<f32>, previous_world_position: vec3<f32>) -> vec2<f32> {
-    let clip_position_t = view.unjittered_clip_from_world * vec4(world_position, 1.0);
-    let clip_position = clip_position_t.xy / clip_position_t.w;
-    let previous_clip_position_t = previous_view.clip_from_world * vec4(previous_world_position, 1.0);
-    let previous_clip_position = previous_clip_position_t.xy / previous_clip_position_t.w;
-    // These motion vectors are used as offsets to UV positions and are stored
-    // in the range -1,1 to allow offsetting from the one corner to the
-    // diagonally-opposite corner in UV coordinates, in either direction.
-    // A difference between diagonally-opposite corners of clip space is in the
-    // range -2,2, so this needs to be scaled by 0.5. And the V direction goes
-    // down where clip space y goes up, so y needs to be flipped.
-    return (clip_position - previous_clip_position) * vec2(0.5, -0.5);
-}

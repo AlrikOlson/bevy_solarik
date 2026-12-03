@@ -62,6 +62,9 @@ impl Plugin for SolarikLightingPlugin {
 
         load_shader_library!(app, "resolve_dlss_rr_textures.wesl");
 
+        app.add_plugins(bevy_render::extract_component::ExtractComponentPlugin::<
+            SolarikReflectionAntialiasing,
+        >::default());
         app.insert_resource(DefaultOpaqueRendererMethod::deferred());
     }
 
@@ -96,6 +99,10 @@ impl Plugin for SolarikLightingPlugin {
             .add_systems(ExtractSchedule, extract_solari_lighting)
             .add_systems(
                 Render,
+                extract::reset_reconstruction.in_set(RenderSystems::CreateViews),
+            )
+            .add_systems(
+                Render,
                 prepare_solari_lighting_resources.in_set(RenderSystems::PrepareResources),
             )
             .add_systems(
@@ -112,6 +119,17 @@ impl Plugin for SolarikLightingPlugin {
             );
     }
 }
+
+/// Samples four positions per pixel for sharp opaque reflections within each frame.
+/// Insert alongside [`SolarikLighting`] on a camera. Each sample traces current
+/// geometry. Cameras with [`bevy_render::camera::TemporalJitter`] delegate
+/// subpixel coverage to their existing projection and reconstruction instead.
+#[derive(
+    Component, Clone, Copy, Default, Reflect, bevy_render::extract_component::ExtractComponent,
+)]
+#[reflect(Component, Default, Clone)]
+#[extract_app(RenderApp)]
+pub struct SolarikReflectionAntialiasing;
 
 /// A component for a 3d camera entity to enable the Solarik raytraced lighting system.
 ///
@@ -134,6 +152,7 @@ pub struct SolarikLighting {
     /// representative of the current frame, such as in sudden camera cuts.
     /// Discards both screen-space reservoirs and world-cache history, so it is
     /// also suitable after coordinate-origin or material discontinuities.
+    /// Active Bevy TAA or DLSS reconstruction also resets on that frame.
     /// GPU allocations and the camera entity are retained.
     ///
     /// After setting this to true, it will automatically be toggled

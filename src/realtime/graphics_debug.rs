@@ -13,6 +13,16 @@ pub fn completed_frames(world: &World, view: bevy_ecs::entity::Entity) -> Option
     )
 }
 
+/// Number of samples per sharp reflection pixel submitted in the latest base pass.
+pub fn reflection_samples(world: &World, view: bevy_ecs::entity::Entity) -> Option<u32> {
+    let resources = world.get::<super::prepare::SolarikLightingResources>(view)?;
+    Some(
+        resources
+            .reflection_samples
+            .load(core::sync::atomic::Ordering::Relaxed),
+    )
+}
+
 /// Return production cache counters and indirect dispatches, without changing lighting.
 pub fn buffers(world: &mut World) -> Vec<(&'static str, Buffer)> {
     let mut result = Vec::new();

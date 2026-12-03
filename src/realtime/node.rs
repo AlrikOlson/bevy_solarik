@@ -1,5 +1,5 @@
 use super::{
-    SolarikLighting,
+    SolarikLighting, SolarikReflectionAntialiasing,
     prepare::{LIGHT_TILE_BLOCKS, SolarikLightingResources, WORLD_CACHE_SIZE},
     view_pipelines::{DeferredPipeline, ViewLightingMode, ViewPipelineSet, ViewPipelineVariants},
 };
@@ -219,8 +219,20 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         Res<super::query_capture::PrimaryQueryCapture>,
     >,
     #[cfg(feature = "graphics_debug")] timestamps: Query<&crate::SolarikPassTimestamps>,
+    spatial_reflections: Query<
+        (),
+        (
+            With<SolarikReflectionAntialiasing>,
+            Without<bevy_render::camera::TemporalJitter>,
+        ),
+    >,
     mut ctx: RenderContext,
 ) {
+    let reflection_samples = if spatial_reflections.contains(view.entity()) {
+        4u32
+    } else {
+        1u32
+    };
     #[cfg(feature = "graphics_debug")]
     let timestamp_writes = if PRIMARY {
         None
@@ -714,19 +726,14 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         pass.set_bind_group(2, bind_group_resolve_dlss_rr_textures, &[]);
     }
     pass.set_pipeline(specular_gi_pipeline);
-    pass.set_immediates(
-        0,
-        bytemuck::cast_slice(&[
-            frame_index,
-            reset_flags,
-            render_frame,
-            stable_radius.to_bits(),
-        ]),
-    );
+    pass.set_immediates(0, bytemuck::cast_slice(&[frame_index, reflection_samples]));
     pass.dispatch_workgroups(dx, dy, 1);
     d.end(&mut pass);
 
     drop(pass);
+    #[cfg(feature = "graphics_debug")]
+    s.reflection_samples
+        .store(reflection_samples, core::sync::atomic::Ordering::Relaxed);
     // Earlier returns (missing scene/pipelines and the primary compositor)
     // leave both scene events and explicit full resets pending for this view.
     s.history.rendered(scene_bindings.history_generation);

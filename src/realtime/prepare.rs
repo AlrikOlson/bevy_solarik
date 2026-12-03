@@ -66,6 +66,8 @@ pub struct SolarikLightingResources {
     pub view_size: UVec2,
     pub(crate) seed: Option<u32>,
     pub(crate) completed_frames: core::sync::atomic::AtomicU32,
+    #[cfg(feature = "graphics_debug")]
+    pub(super) reflection_samples: core::sync::atomic::AtomicU32,
     pub(crate) history: crate::scene::history::ViewHistory,
 }
 
@@ -213,6 +215,8 @@ pub fn prepare_solari_lighting_resources(
             view_size,
             seed,
             completed_frames: Default::default(),
+            #[cfg(feature = "graphics_debug")]
+            reflection_samples: Default::default(),
             history: Default::default(),
         });
 

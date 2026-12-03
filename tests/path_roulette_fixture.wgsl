@@ -97,7 +97,7 @@ fn glossy_control(@builtin(global_invocation_id) id: vec3u) {
     var primary: ResolvedGPixel;
     primary.world_normal = vec3f(0,0,1);
     var rng = 0u;
-    let radiance = trace_glossy_path(id.xy, primary, 1.0, primary.world_normal, 1.0, false, &rng);
+    let radiance = trace_glossy_path(id.xy, primary, 1.0, primary.world_normal, 1.0, false, 1.0, &rng);
     textureStore(accumulation_texture, id.xy, vec4f(radiance, 1.0));
     textureStore(view_output, id.xy, vec4f(radiance, 1.0));
 }

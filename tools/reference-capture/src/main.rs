@@ -1,11 +1,13 @@
 //! Capture the reference film and the realtime HDR target through Bevy's game-facing plugins.
 mod capture;
+mod coverage;
 mod gpu_time;
 mod output;
 mod scene;
 
 use bevy::prelude::UVec2;
 use capture::{EXPOSURE, Mode, Renderer};
+use coverage::Coverage;
 use output::Replicates;
 use scene::Subject;
 use serde_json::{Value, json};
@@ -21,7 +23,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const USAGE: &str = concat!(
     "solarik-reference --out DIRECTORY [--scene calibration|desk|vanity|all] ",
-    "[--mode reference|realtime|both] [--size WIDTHxHEIGHT] [--samples N | --gpu-ms N] ",
+    "[--mode reference|realtime|both] [--coverage fixed|grid|taa|spatial] [--size WIDTHxHEIGHT] [--samples N | --gpu-ms N] ",
     "[--seeds 17,811,...]\nDefaults: calibration and desk, both renderers, 256x160, ",
     "16 samples, two seeds (17,811). Output must be a new directory."
 );
@@ -36,6 +38,7 @@ struct Options {
     out: PathBuf,
     scenes: Vec<Subject>,
     modes: Vec<Mode>,
+    coverage: Coverage,
     size: UVec2,
     budget: SamplingBudget,
     seeds: Vec<u32>,
@@ -47,6 +50,7 @@ impl Options {
         let mut scenes = vec![Subject::Calibration, Subject::Desk];
         let mut modes = vec![Mode::Reference, Mode::Realtime];
         let mut size = UVec2::new(256, 160);
+        let mut coverage = Coverage::default();
         let mut budget = None;
         let mut seeds = vec![17, 811];
         while let Some(key) = args.next() {
@@ -76,6 +80,7 @@ impl Options {
                         _ => return Err("unknown renderer".into()),
                     }
                 }
+                "--coverage" => coverage = Coverage::parse(&value)?,
                 "--size" => {
                     let (w, h) = value.split_once('x').ok_or("expected WIDTHxHEIGHT")?;
                     size = UVec2::new(w.parse()?, h.parse()?);
@@ -119,6 +124,7 @@ impl Options {
             out,
             scenes,
             modes,
+            coverage,
             size,
             budget: budget.unwrap_or(SamplingBudget::Samples(16)),
             seeds,
@@ -167,7 +173,7 @@ fn main() -> Result<()> {
         for &subject in &options.scenes {
             // Changing away from the warm-up seed resets history on the first measured frame.
             let warm_seed = !options.seeds[0];
-            let run = renderer.start(subject, mode, options.size, warm_seed)?;
+            let run = renderer.start(subject, mode, options.size, warm_seed, options.coverage)?;
             let mut replicates = Replicates::default();
             for &seed in &options.seeds {
                 let film = renderer.measure(&run, seed, options.budget)?;
@@ -192,6 +198,8 @@ fn main() -> Result<()> {
                     "display_frame": format!("{stem}-display.png"),
                     "scene": subject.name(),
                     "renderer": mode.name(),
+                    "coverage": if mode == Mode::Realtime { options.coverage.name() } else { "path-traced" },
+                    "last_realtime_frame": film.last_realtime.as_ref().map(|_| format!("{stem}-last.exr")),
                     "seed": seed,
                     "samples": samples,
                     "eye": eye.to_array(),

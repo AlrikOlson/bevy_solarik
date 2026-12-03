@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Realtime cameras can opt into four samples per sharp reflection pixel. At equal lighting time, RGB error in the dressing-room mirror fell from 0.229 to 0.0129 across four seeds. Camera resets also reach temporal reconstruction. [Single-frame comparison and measured GPU cost](docs/reflection-antialiasing.md).
+
 - Realtime mirrors now retain directional reflections when diffuse lighting moves into the world cache. At equal lighting GPU time, the reflected dressing mirror’s linear RGB error fell 39%. [Before-and-after screenshots, cost and reproduction](docs/glossy-cache.md).
 
 - A headless command now captures the reference film, realtime HDR lighting and the actual SDR camera target for two reproducible scenes. Independent seeds and a calibrated light panel quantify uncertainty. Compact view bindings also let both cameras run on Apple M5 Max Metal. [Drafting-lamp comparisons and commands](docs/reference-capture.md).

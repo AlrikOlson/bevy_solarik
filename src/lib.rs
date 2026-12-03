@@ -43,7 +43,7 @@ pub mod thin_volume;
 /// This includes the most common types in this crate, re-exported for your convenience.
 pub mod prelude {
     pub use super::{SolarikPlugins, SolarikSamplingSeed};
-    pub use crate::realtime::SolarikLighting;
+    pub use crate::realtime::{SolarikLighting, SolarikReflectionAntialiasing};
     pub use crate::scene::{
         RaytracingAssembly3d, RaytracingAssemblyPart, RaytracingMesh3d, SolarikAlphaTesting,
         SolarikRaySettings, SolarikSkyLight,

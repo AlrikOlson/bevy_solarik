@@ -90,7 +90,7 @@ fn rand_u(rng: ptr<function,u32>) -> u32 { return u32(rand_f(rng) * 16777215.0) 
 fn probe() {
     var rng = 0u;
     let primary = ResolvedGPixel(vec3(0.0),vec3(0.0,0.0,1.0),Material(vec3(1.0),vec3(0.0),config[1].w,1.0,0.5,0.0,false));
-    let result = trace_glossy_path(vec2u(0u), primary, 1.0, vec3(0.0,0.0,-1.0), 0.5, primary.material.roughness <= MIRROR_ROUGHNESS_THRESHOLD, &rng);
+    let result = trace_glossy_path(vec2u(0u), primary, 1.0, vec3(0.0,0.0,-1.0), 0.5, primary.material.roughness <= MIRROR_ROUGHNESS_THRESHOLD, 1.0, &rng);
     output[0] = vec4(result, f32(steps));
     output[1] = vec4(f32(replacements));
 }

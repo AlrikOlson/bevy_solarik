@@ -80,7 +80,7 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
     var rng = id.x * 747796405u + 2891336453u;
     let m = ResolvedMaterial(vec3(1.0),vec3(0.0),0.5,sqrt(config[0].y),config[0].y,1.0,0.0,0.0,false);
     let primary = ResolvedGPixel(vec3(0.0,0.0,1.0),vec3(0.0,0.0,1.0),m);
-    let result = trace_glossy_path(vec2u(0u),primary,1.0,vec3(0.0,0.0,-1.0),0.5,m.roughness <= MIRROR_ROUGHNESS_THRESHOLD,&rng);
+    let result = trace_glossy_path(vec2u(0u),primary,1.0,vec3(0.0,0.0,-1.0),0.5,m.roughness <= MIRROR_ROUGHNESS_THRESHOLD,1.0,&rng);
     output[id.x*2u] = vec4(result,f32(steps));
     output[id.x*2u+1u] = vec4(f32(bad_offset),f32(cache_queries),f32(replacements),0.0);
 }
