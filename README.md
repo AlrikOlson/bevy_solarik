@@ -1,103 +1,36 @@
 # bevy_solarik
 
-Solarik adds ray-traced lighting to Bevy 0.20.0. Give a scene a sky, hang a lamp, or put a tree in front of a window. A separate pathtracer lets you check how the same scene looks after the light has had time to converge.
+Solarik is a realtime ray tracer for Bevy games. A point light can cast a shadow across a floor, show up in a mirror and shine through a tinted window. The same scene can also run through a progressive path tracer when you want a reference image.
 
 ## Render a drafting desk
 
-From this checkout, run the following command on a GPU that supports ray queries. It renders a drafting lamp shining on a sheet of paper. The scene ships with the project.
+From this checkout, run the desk scene on a GPU with ray queries. An enamel lamp lights the paper, a pencil and a stack of notebooks.
 
 ```sh
 cargo run --locked -p solarik-reference -- --scene desk --mode realtime --out target/first-desk
 ```
 
-Open `target/first-desk/desk-realtime-17-display.png` for the camera image. The folder also contains a second sampling seed, scene-linear EXRs and a manifest with the GPU and frame timings. Use a fresh output directory when you repeat the capture.
+Open `target/first-desk/desk-realtime-17-display.png`. Use a fresh output directory for each run. [Capture settings and HDR output](docs/reference-capture.md).
 
-![The drafting desk in the first-frame example, captured on Apple M5 Max with Metal](docs/images/first-desk-display.png)
+![A green drafting lamp lights the paper and pencil on a wooden desk](docs/images/first-desk-display.png)
 
-The desk uses Solarik’s realtime lighting, which builds on Bevy Solari’s ReSTIR direct and indirect lighting and world-space radiance cache. DLSS Ray Reconstruction is available as an optional feature. The Bistro images were captured on an RTX 4090 with Vulkan.
+<a id="usage"></a>
 
-[Releases](https://github.com/AlrikOlson/bevy_solarik/releases) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
+## Light a scene in your game
 
-## Bistro in Solarik
+From the directory that contains the `bevy_solarik` checkout, create a new game beside it.
 
-![Bistro street in daylight, rendered with Solarik](docs/images/bistro-day.png)
-
-![Bistro terrace at dusk, rendered with Solarik](docs/images/bistro-night.png)
-
-Native 4K captures from the September 7, 2026 integrated development build with the
-[GPU atmosphere](docs/atmosphere.md), DLSS Ray Reconstruction and the
-Bistro interior reimported at its correct scale. They show development code
-beyond the `v0.1.0` tag.
-Day uses 512 fixed-pose warmup frames and dusk uses 1,024. The
-[capture record](docs/readme-captures.md) includes measured settling, settings
-and source provenance. Dark regions, softness and spatial variation remain.
-The scene supplies exposure and lights; extra grading and local artistic fog
-are disabled. No DLSS 5 Neural Rendering is applied.
-
-Scene: [Amazon Lumberyard Bistro, via NVIDIA ORCA](https://developer.nvidia.com/orca/amazon-lumberyard-bistro),
-[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), using the
-[qian-o glTF conversion](https://github.com/qian-o/GLTF-Assets).
-The local import converts materials/textures, rescales geometry, adds lamp
-lights and foliage transmission, and uses a procedural sky.
-
-## Day-to-night response
-
-![Bistro after sunset with bounded GI history](docs/images/bistro-temporal-response.png)
-
-September 7 development night control at 1280×720 with Ray Reconstruction, the
-GPU atmosphere, correctly scaled Bistro interior and 4,096 fixed-pose warmup frames.
-GI limits old endpoint lifetime and accounts for world-cache update cadence. The
-[response test](docs/temporal-response.md) preserves the earlier transition
-measurements; this image shows the current renderer at a fixed night state.
-The [capture record](docs/readme-captures.md) documents the remaining settling.
-
-## What changed
-
-- Development builds add optional [planetary atmosphere geometry and procedural clouds](docs/atmosphere.md#optional-spherical-world-mode-development), with finite shell clipping, opaque-depth composition and numerical orbital checks. Existing local-ground mode stays available.
-
-- The optional [GPU atmosphere](docs/atmosphere.md) supplies Rayleigh/Mie scattering, ozone, multiple scattering, physical sun/moon attenuation, stars and aerial perspective. Its disk-free cubemap lights rays that leave the scene.
-- Point and spot lights use Bevy's light units and falloff.
-- Alpha masks let rays pass through gaps in leaves. Authored double-sided masked leaf transmission is supported by the reference pathtracer, primary-foliage realtime pass and bounded glossy/glass reflections. World-cache propagation and ReSTIR GI secondary endpoints also combine both leaf hemispheres; [foliage notes](docs/foliage.md#restir-gi-endpoints) describe side-safe reuse and the remaining primary receiver integration.
-- Development builds resolve [tinted thin glass](docs/glass.md) in reference, realtime camera and glossy paths. Camera panes replace their raster draws when ready. Opaque walls behind glass block the distant background even when raster culling omits them. Direct-light shadows and GI connections include straight pane tint and Fresnel loss.
-- On a realtime camera, add `SolarikReflectionAntialiasing` for four within-frame samples of sharp opaque reflections. Cameras with Bevy temporal jitter use their existing reconstruction. [Dressing-room comparison, measured cost and setup](docs/reflection-antialiasing.md).
-- The reference pathtracer keeps accumulating while the camera is still. Capture the reference film and realtime HDR buffer with the [headless scene capture guide](docs/reference-capture.md).
-- Development builds expose the reference pathtracer's CPU/GPU dispatch timing through Bevy's optional `RenderDiagnosticsPlugin`, under `render/pathtracer`. Enable render diagnostics in the application and read its `DiagnosticsStore`; timing is unavailable when diagnostics or the backend's timestamp support are absent. The span measures the pathtrace dispatch, not total frame time or accumulation-texture clearing.
-- Light selection favors brighter lights and larger emitters. This reduced reference-render noise in the Bistro tests; it did not measurably improve the raw realtime output.
-
-The [aperture-light audit](docs/aperture-lights.md) rechecks lantern and Bistro pavement brightness against the current reference.
-
-The [lighting notes](docs/lighting.md) cover the implementation and tradeoffs. The [light-sampling measurements](docs/light-sampling.md) include the results and their limits.
-
-## Usage
-
-Development builds expose `SolarikRaySettings` through the prelude. Insert
-`SolarikRaySettings::new(max_distance, relative_min_distance)?` as a resource
-to choose the scene's traversal range in render units. The defaults retain
-the existing 100,000-unit maximum and zero coordinate-relative floor.
-The optional floor multiplies the largest absolute ray-origin coordinate;
-it can suppress large-coordinate self-intersections but skips nearby occluders.
-Increasing the maximum does not improve floating-point geometry precision.
-Reset view histories after changing these settings. Invalid or nonfinite
-settings are rejected before GPU upload. These settings apply to reference,
-realtime, shadow and glass traversal, without prescribing world units.
-
-The historical `v0.1.0` tag targets Bevy 0.19.1 as shown below. Current development uses Bevy 0.20.0, wgpu/Naga 30.0.1 and WESL 0.6.0; use the local checkout and all root patches in the following development example. Both examples enable DLSS Ray Reconstruction.
-
-```toml
-[dependencies]
-bevy = { version = "0.19.1", features = ["dlss"] }
-bevy_solarik = { git = "https://github.com/AlrikOlson/bevy_solarik", tag = "v0.1.0", features = ["dlss"] }
+```sh
+cargo new --bin lamp-game
+cd lamp-game
 ```
 
-Development checkouts include Solarik's fork of `bevy_render`, which fixes visible
-meshes being lost while their materials load. Applications using this checkout
-must select the same fork for Bevy's transitive dependencies in their **root**
-Cargo.toml (Cargo does not inherit dependency patches):
+Keep Cargo’s generated `[package]` section. Replace the empty `[dependencies]` section in the new game’s `Cargo.toml` with the following. Cargo reads the patches from the game’s workspace root.
 
 ```toml
 [dependencies]
-bevy = { version = "=0.20.0", features = ["dlss"] }
-bevy_solarik = { path = "../bevy_solarik", features = ["dlss"] }
+bevy = "=0.20.0"
+bevy_solarik = { path = "../bevy_solarik" }
 
 [patch.crates-io]
 bevy_render = { path = "../bevy_solarik/vendor/bevy_render" }
@@ -106,99 +39,174 @@ wgpu-core = { path = "../bevy_solarik/vendor/wgpu-core" }
 wgpu-hal = { path = "../bevy_solarik/vendor/wgpu-hal" }
 ```
 
-This fork is a development change; it is not included in `v0.1.0`.
-See [renderer integration and validation](docs/renderer-fork.md).
+For a **new game**, start with the checkout’s lockfile. The patched renderer is Bevy 0.20.0. A fresh resolve can otherwise select 0.20.1 for some of Bevy’s internal crates and produce incompatible types. Run this once from the new game directory before the first build.
 
-```rust,ignore
-use bevy::prelude::*;
+```sh
+cp ../bevy_solarik/Cargo.lock ./Cargo.lock
+```
+
+In an existing game, keep its lockfile and check the selected versions with `cargo tree -d`. Align the Bevy dependencies to the checkout before building with the patches.
+
+The three Rust blocks below form one `src/main.rs`. They draw a block on a floor and let you move the lamp while the game runs.
+
+## Set up the camera
+
+Install Solarik after Bevy’s plugins. The lighting pass writes to the camera’s main texture, so give it storage access and turn MSAA off. Fixed exposure makes the lamp edit easy to see.
+
+```rust
+use bevy::{
+    camera::{CameraMainTextureUsages, Exposure},
+    mesh::Indices,
+    prelude::*,
+    render::render_resource::TextureUsages,
+};
 use bevy_solarik::prelude::*;
 
 fn main() {
     App::new()
-        .add_plugins(DefaultPlugins)
-        .add_plugins(SolarikPlugins)
-        .add_systems(Startup, setup)
+        .add_plugins((DefaultPlugins, SolarikPlugins))
+        .add_systems(Startup, (add_camera, add_scene))
+        .add_systems(Update, move_lamp)
         .run();
 }
 
-fn setup(mut commands: Commands) {
+fn add_camera(mut commands: Commands) {
     commands.spawn((
         Camera3d::default(),
-        SolarikLighting::default(), // pulls in Hdr and the prepasses it needs
+        SolarikLighting::default(),
         Msaa::Off,
-        bevy::anti_alias::dlss::Dlss::<bevy::anti_alias::dlss::DlssRayReconstructionFeature> {
-            perf_quality_mode: bevy::anti_alias::dlss::DlssPerfQualityMode::Dlaa,
-            reset: false,
-        },
+        CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING),
+        Exposure { ev100: 4.0 },
+        Transform::from_xyz(3.0, 2.5, 4.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
-    // every mesh that should be lit, and light others, also needs RaytracingMesh3d
 }
 ```
 
-Development checkouts can generate a procedural sky with the optional [AtmospherePlugin](docs/atmosphere.md#application-setup). To use a supplied sky, insert `SolarikSkyLight` with a loaded cubemap handle. Its values should use the same radiance units as the scene:
+## Give the light something to hit
 
-```rust,ignore
-commands.insert_resource(SolarikSkyLight {
-    image: Some(sky_cubemap),
-    intensity: 1.0,
-});
+Use the same mesh handle for Bevy’s raster geometry and Solarik’s ray geometry. This cube has positions, normals and UVs. Its tangents and 32-bit indices complete the vertex data Solarik needs.
+
+```rust
+#[derive(Component)]
+struct Lamp;
+
+fn add_scene(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let mut cube = Mesh::from(Cuboid::new(1.0, 1.0, 1.0));
+    if let Some(Indices::U16(indices)) = cube.indices() {
+        cube.insert_indices(Indices::U32(indices.iter().copied().map(u32::from).collect()));
+    }
+    cube.generate_tangents().expect("the cube has normals and UVs");
+    cube.enable_raytracing = true;
+    let mesh = meshes.add(cube);
+
+    let block = Transform::from_xyz(0.0, 0.5, 0.0);
+    let floor = Transform::from_xyz(0.0, -0.1, 0.0)
+        .with_scale(Vec3::new(7.0, 0.2, 7.0));
+
+    for (pose, colour) in [(block, Color::srgb(0.65, 0.18, 0.08)), (floor, Color::WHITE)] {
+        commands.spawn((
+            Mesh3d(mesh.clone()),
+            RaytracingMesh3d(mesh.clone()),
+            MeshMaterial3d(materials.add(StandardMaterial::from(colour))),
+            pose,
+        ));
+    }
+
+    commands.spawn((
+        Lamp,
+        PointLight { intensity: 1800.0, radius: 0.08, ..default() },
+        Transform::from_xyz(-2.0, 2.5, 1.0),
+    ));
+}
 ```
 
-Meshes need exactly `POSITION`, `NORMAL`, `UV_0` and `TANGENT` with u32 indices to go into the ray-traced scene; anything else stays raster-only. The camera's `Msaa` has to be off. `SolarikLighting::reset` drops screen-space and world-cache history for one frame on a camera cut, origin shift or material discontinuity, retaining GPU allocations. It automatically returns to false after extraction; separate upscalers may need their own reset. `SolarikPlugins::required_wgpu_features()` is what the GPU has to support; if it does not, the plugins log a warning and do nothing.
+## Move the lamp during play
 
-Imported glTF may need its u16 indices converted to u32 and tangents generated first. The larger scene tests use a separate local rig that is not included in this repository. Solarik and [bevy_dlss5](https://github.com/AlrikOlson/bevy_dlss5), the DLSS 5 Neural Rendering plugin, can share one NGX instance; the two plugins are separate repositories.
+Add this last function and run `cargo run` from the game directory. Press **Space**. The lamp moves across the block, and its shadow falls on the other side of the floor.
 
-## Native graphics inspection
+```rust
+fn move_lamp(keys: Res<ButtonInput<KeyCode>>, mut lamps: Query<&mut Transform, With<Lamp>>) {
+    if keys.just_pressed(KeyCode::Space) {
+        for mut lamp in &mut lamps {
+            lamp.translation.x = -lamp.translation.x;
+        }
+    }
+}
+```
 
-The optional `graphics_debug` feature exposes capture-only snapshots under
-`scene::graphics_debug`, `realtime::graphics_debug` and the vendored public
-`bevy_pbr::experimental::meshlet::graphics_debug` namespace. It adds `COPY_SRC`
-to the corresponding production storage/indirect buffers; default features do
-not change their usage flags or install readback systems.
+| Lamp on the left | After pressing Space |
+| --- | --- |
+| ![The cube casts a long shadow to the right](docs/images/guide-lamp-left.png) | ![The cube's shadow has moved to the left](docs/images/guide-lamp-right.png) |
 
-`RaytracingSceneBindings::debug` records current buffers, logical ray instance
-count, active/capacity TLAS entries, BLAS publication generation and material
-change tick. The other helpers return labelled handles to current cache and
-VG inputs, work statistics and software/hardware indirect arguments. Call them
-after the actual render frame and before cleanup, then perform bounded explicit
-GPU copies. Buffer capacity, sampled bytes and driver AS memory are distinct.
-These APIs do not provide alpha traversal counts or hardware occupancy.
+These are individual camera frames from the example on an Apple M5 Max. The camera stayed in place. The speckle on the floor is visible in the raw realtime output.
 
-The owning application brackets capture only after deferred extraction has
-completed. Keep capture/readback overhead separate from uncaptured performance.
-No NVIDIA SDK or interception library is vendored by this feature.
+If a mesh is missing from reflections, check the imported geometry. Solarik accepts a triangle list with exactly positions, normals, UV set 0 and tangents, `u32` indices, and `enable_raytracing = true`. A mesh can still appear in the raster image when it fails one of those checks.
+
+<a id="what-changed"></a>
+
+## Choose a guide
+
+| In your scene | Read |
+| --- | --- |
+| A window, leaf or lamp needs to transmit or cast light | [Lights and materials](docs/lighting.md) · [Glass](docs/glass.md) · [Foliage](docs/foliage.md) |
+| A sky or planet needs to light the landscape | [Atmosphere setup](docs/atmosphere.md#application-setup) · [Sky sampling](docs/sky-sampling.md) |
+| Highlights break up in a moving mirror | [Reflection antialiasing](docs/reflection-antialiasing.md) · [Facing mirrors](docs/glossy-cache.md) |
+| A room stays bright after sunset | [Lighting history](docs/temporal-response.md) · [Reference convergence](docs/pathtracer-convergence.md) |
+| A surface has a directional or measured finish | [Gaussian dielectric](docs/gaussian-dielectrics.md) · [Dusty terrain](docs/lommel-seeliger.md) · [Scanned detail](docs/surface-detail.md) · [Directional emission](docs/collimated-emission.md) |
+| A night sky needs stars, rings or a faint glow | [Sky images](docs/photometric-sky.md) · [Stellar disks](docs/stellar-disks.md) · [Rings](docs/rings.md) · [Thin volumes](docs/thin-volumes.md) |
+| A camera turns toward a bright window | [Exposure and optical scatter](docs/camera-optics.md) |
+| You need the actual light level at a pixel | [Scene-linear capture](docs/reference-capture.md) · [Lantern measurements](docs/aperture-lights.md) |
+
+## Bistro in Solarik
+
+![Daylight on the Bistro street](docs/images/bistro-day.png)
+
+![The Bistro terrace at dusk](docs/images/bistro-night.png)
+
+These 4K development captures use an RTX 4090 with Vulkan and DLSS Ray Reconstruction. Day settled for 512 fixed-camera frames, dusk for 1,024. The scene supplies the exposure and lights. The [capture record](docs/readme-captures.md) gives the revisions, remaining noise and settings.
+
+The import converts the materials, corrects the interior scale and adds lamps, leaf transmission and a procedural sky. [Amazon Lumberyard Bistro via NVIDIA ORCA](https://developer.nvidia.com/orca/amazon-lumberyard-bistro) · [glTF conversion](https://github.com/qian-o/GLTF-Assets) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+## Day-to-night response
+
+![Bistro at a fixed night state after the indirect lighting settled](docs/images/bistro-temporal-response.png)
+
+This 1280 × 720 night view accumulated 4,096 warm-up frames. For the moving sunset, see the pavement and wall measurements in the [transition test](docs/temporal-response.md).
 
 ## Requirements
 
-- A GPU and backend with ray queries and bindless resources. Native Metal on Apple M5 Max runs the complete [reference and realtime capture](docs/reference-capture.md). `SolarikPlugins::required_wgpu_features()` lists the required feature flags.
-- Bevy 0.20.0 and wgpu 30.0.1, with Rust 1.98.0 pinned by this checkout (Bevy requires at least 1.97.1). Use this crate in place of `bevy_solari`. Development checkouts require all root patches shown above; the historical `v0.1.0` setup does not.
-- A zstd decoder for Bevy's KTX2 lookup tables. The default `zstd_rust` feature supplies one. For the C decoder, use `default-features = false` and enable `zstd_c`.
-- For the optional `dlss` feature: NVIDIA DLSS SDK 310.9.1 (`DLSS_SDK`), `VULKAN_SDK` and libclang at build time, plus `nvngx_dlssd.dll` next to the executable. `dlss_wgpu` 6 requires the complete SDK including its D3D helper header even for Vulkan builds. Without this feature, the output is raw ReSTIR lighting with no denoiser.
-- Composable shaders are WESL 0.6 modules with physical module imports and conditional `@if` attributes. Self-contained kernels remain WGSL. DLSS RR depth uses R32Float; local generic publication/readiness, material retention, meshlet and Vulkan storage/TLAS patches remain part of the development contract.
+- **Hardware.** A GPU and backend with ray queries and bindless resources. The desk capture runs on native Metal on Apple M5 Max. `SolarikPlugins::required_wgpu_features()` lists the flags.
+- **Development checkout.** Bevy 0.20.0, wgpu 30.0.1 and WESL 0.6.0. Rust 1.98.0 is pinned. The default `zstd_rust` feature decodes Bevy’s KTX2 lookup tables. For the C decoder, select `default-features = false` and `zstd_c`.
+- **Optional NVIDIA denoising.** Enable `dlss` on both Bevy and Solarik. Build with the full NVIDIA DLSS SDK 310.9.1 (`DLSS_SDK`), `VULKAN_SDK` and libclang. On Windows put `nvngx_dlssd.dll` next to the executable. The default build shows raw lighting. [Renderer fork](docs/renderer-fork.md).
+
+The historical `v0.1.0` release uses Bevy 0.19.1. Its tagged dependency and feature set differ from this checkout. [Releases](https://github.com/AlrikOlson/bevy_solarik/releases) · [Changelog](CHANGELOG.md).
 
 ## Known limits
 
-- The deferred rendering path is required. Authored double-sided masked diffuse transmission is supported by the reference pathtracer and bounded realtime primary/reflected foliage paths. GI secondary endpoints preserve the sampled leaf side during reuse; primary ReSTIR receiver payloads still lack foliage transmission. See [foliage setup and validation](docs/foliage.md).
-- An emissive mesh can have at most 65,535 triangles. The scene can have at most 65,535 light sources in total.
-- The first realtime GI bounce importance-samples the sky cubemap with hemisphere MIS. The world cache and specular paths retain their existing sampling. See [measurements and limits](docs/sky-sampling.md).
-- Alpha testing adds GPU work. Thin glass transport applies to pathtracer camera/BSDF rays and realtime glossy paths; primary panes composite after opaque lighting. Reference and realtime direct-light shadows and GI connections include pane tint and Fresnel loss. Smooth reflections see finite point/spot spheres and directional disks. Rough/volumetric refraction remains unsupported.
-- This is still an experimental renderer. Check the reference pathtracer when judging lighting changes.
+- Realtime surface shading uses the deferred path. Primary ReSTIR receivers still lack two-sided leaf transmission. [Foliage coverage](docs/foliage.md).
+- Each emissive mesh supports up to 65,535 triangles. A scene supports up to 65,535 light sources total.
+- Smooth, thin panes support tint and reflection. Thick or rough refractive solids need different transport. [Pane model](docs/glass.md).
+- The default traversal distance is 100,000 render units. `SolarikRaySettings::new(max_distance, relative_min_distance)` validates custom limits. A positive coordinate-relative floor can skip close occluders. Reset histories when changing it.
+
+## Native graphics inspection
+
+Enable `graphics_debug` for capture-only snapshots of scene buffers, active ray instances, cache inputs and meshlet work. Read after rendering and before cleanup. For path-tracer dispatch timing, enable Bevy’s `RenderDiagnosticsPlugin` and read `render/pathtracer`. [Diagnostics and their scope](docs/renderer-fork.md#gpu-preparation-diagnostics).
 
 ## Building
 
-From a standalone clone:
-
-```text
-cargo fmt --all -- --check
+```sh
 cargo check --workspace --all-targets
-cargo nextest run --workspace
-cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 ```
 
-`cargo nextest` is a separate test runner; `cargo test --workspace` also works. A clone uses its own `target/` directory. Set `CARGO_TARGET_DIR` if you want to share a build cache.
+[Contributor checks and capture procedure](CONTRIBUTING.md).
 
 ## Credits and license
 
-Originally based on `bevy_solari` 0.19.1 by JMS55 and the Bevy contributors. Solarik is developed independently under its [own contribution and validation criteria](CONTRIBUTING.md). The [historical source comparison](docs/upstream-0.19.1.diff) is an archived provenance snapshot and is not maintained as a current diff.
+Solarik began with `bevy_solari` 0.19.1 by JMS55 and the Bevy contributors. [Historical source comparison](docs/upstream-0.19.1.diff).
 
-Licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), your choice.
+Choose either the [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE) license.

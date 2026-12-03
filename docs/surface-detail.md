@@ -1,98 +1,48 @@
-# Scanned detail at shading time
+# Keep scanned terrain detail at its physical size
 
-`SurfaceDetailPlugin` registers `DetailedMaterial`, an extension of
-`StandardMaterial`, and `DetailedRayMaterials`, its ray-proxy map. Solarik
-installs this plugin. Attach `RaytracingMaterial3d` with the proxy handle and
-register the same extension against that handle in the map. Remove the entry
-on eviction. Custom raster entities must remove the default
-`MeshMaterial3d<StandardMaterial>` that `RaytracingMesh3d` requires.
+A scan taken across one metre should still cover one metre on a hillside. Give the renderer the scan width and the mesh origin in the surface’s own coordinate frame. Both the raster material and a ray hit then sample the same place.
 
-Two RGBA coverage textures represent eight physical surface-area fractions.
-The application decides these from its surface model. The shared colour and
-normal/roughness arrays supply measured or explicitly authored microstructure.
-Colour uses sRGB storage around a **linear** mean of 0.5; normal xy and
-roughness use linear storage, roughness also around mean 0.5. The base material
-sets macroscopic reflectance and roughness. Complete mip chains and a repeating
-trilinear sampler are required. Inputs are dimensionless except scan sizes and
-local mesh positions, both in metres. Mesh transforms must be rigid.
+## Place a scan on a terrain patch
 
-`DetailCoordinates::new` splits each material-frame origin divided by scan
-size into an integer cell and fractional phase in f64. Only the fractional
-phase and local displacement become f32. Neighbouring origins therefore share
-the same scan field without relying on camera-relative world coordinates.
-The cell must fit i32; divide very large astronomical coordinates into a
-body-local material frame first. Local-coordinate precision remains limited
-by the float mesh vertices; this API cannot recover already rounded vertices.
+```rust
+use bevy::math::DVec3;
+use bevy_solarik::surface_detail::DetailCoordinates;
+
+fn terrain_coordinates(origin_metres: DVec3) -> DetailCoordinates {
+    DetailCoordinates::with_mesoscale(origin_metres, [1.0; 8], [20.0; 8])
+        .expect("positive scan sizes and material-frame cells within i32")
+}
+```
+
+This gives each of eight layers a 1 m fine scan and a 20 m coarse scan. Use `DetailCoordinates::new` for fine detail alone. Subtract large world coordinates in double precision before handing vertices to the mesh. Use rigid mesh transforms.
+
+## Prepare the inputs
+
+| Input | What to supply |
+| --- | --- |
+| Two RGBA coverage textures | Eight area fractions defining the surface mixture. |
+| Colour array | sRGB storage with a linear mean of 0.5. |
+| Normal and roughness array | Linear tangent normal XY and roughness around a mean of 0.5. |
+| Filtering | Complete mip chains and a repeating trilinear sampler. |
+
+Build a `SurfaceDetail` with those handles. Bind it through `MaterialRegistration::new(world, base, MaterialModel::Detailed(Box::new(detail)))`, then call `bind` on the mesh. The registration retains the inputs for the deferred and ray material.
 
 ## Sampling model
 
-Three orthogonal projections use normalized weights proportional to
-`abs(n_axis)^4`. Their scale is the scan's recorded physical width. Three
-translated scan patches blend with squared barycentric weights inside each
-triangular cell. This is a stationary, by-example microstructure
-approximation: nearby unknown surfaces are assumed to share the scan's local
-statistics. The lattice and translations are generated placement choices,
-not a geological process. Linear patch blending preserves the mean but reduces
-variance; it is not the full histogram-preserving transform described by
-[Burley (2019)](https://jcgt.org/published/0008/04/02/).
+Three projections weight samples by the fourth power of the absolute surface normal. Within each projection, three translated patches blend across a triangular cell. This preserves the mean but can reduce variance. [Burley, 2019](https://jcgt.org/published/0008/04/02/).
 
-Normal maps represent height derivatives. With tangent gradient `g` and base
-normal `n`, the shading normal is
-`normalize(n - (g - n*dot(n,g)))`. This surface-gradient formulation follows
-[Mikkelsen (2020)](https://jcgt.org/published/0009/03/04/) and allows the scans
-to follow steep surfaces without stretching radial UV coordinates. It changes
-shading, not silhouette, occlusion or physical geometry. Very steep normal-map
-slopes are bounded by a reconstructed z floor of 0.1.
-
-The raster footprint is the largest local-position screen derivative, in
-metres. Mip level is `log2(footprint * image_resolution / scan_size)`, bounded
-below by zero. Detail fades to its mean between footprints of 0.1 and 0.5 scan
-widths. These are filtering choices, not material properties. Coverage maps
-are independently filtered. The shared shader modulates the base mean by the
-coverage-weighted scan variation: this assumes the relative variation is
-representative across the unresolved mixture, rather than tracing each grain.
+Normals follow a surface-gradient calculation, so detail can cross a steep wall without stretching a single radial UV projection. This changes shading. The mesh still determines the silhouette and occlusion. [Mikkelsen, 2020](https://jcgt.org/published/0009/03/04/).
 
 ## Mesoscale octave
 
-Each layer carries a second, coarser scan: `SurfaceDetail::meso_colour` and
-`meso_detail` are array textures of the same eight layers at the sizes
-`DetailCoordinates::with_mesoscale` records (tens of metres), with their
-own integer cells and phases. `DetailCoordinates::new` leaves that octave
-disabled (inverse size zero), and the sampler then returns the single-octave
-result unchanged. Both octaves are sampled with the same coverage weight,
-triplanar weights and lattice placement. Per layer, colour and roughness are
-factors about 1, `mix(1, 2 s, fade)` for each octave, multiplied together;
-tangent gradients add. Each octave fades between 0.1 and 0.5 of its own
-size, so at a footprint of a metre the metre-scale scans have faded while a
-20 m scan is still present. The product of two mean-1 factors is a
-mean-1 factor only when the octaves are uncorrelated; translated random
-placement makes them so. Multiplying deviations assumes the fine
-microstructure rides on the coarse relief without changing its statistics.
-A consumer that wants a layer without a mesoscale octave binds any array
-and leaves that layer's inverse size at zero.
-
-Ray hits call the same sampler at the interpolated local mesh position.
-They evaluate a point sample; stochastic ray/pixel sampling performs the
-integration. Raster derivatives have no equivalent on the ray path yet.
-This can increase ray variance and does not constitute a ray-cone texture
-filter. Colour, roughness, scale, projection and normal equations are shared.
+A raster footprint fades a scan toward its mean between 0.1 and 0.5 scan widths. At a one-metre footprint the fine layer in the example has faded, while the 20 m layer remains visible. Ray hits use point samples and can show more variance at a distance.
 
 ## Verification and native driver issue
 
-`tests/surface_detail.rs` checks neighbouring f64 origins at Earth radius,
-preserving millimetre changes to better than 0.01 mm, checks that the
-mesoscale octave reconstructs its own sizes and that `new` leaves it
-disabled, and executes the production sampler on Vulkan. GPU normals are compared to the cross product
-of analytically displaced surface tangents, not another copy of the shader's
-projection equation. Constant scans must preserve their input mean.
+```sh
+cargo test --locked --test surface_detail -- --include-ignored --test-threads=1
+```
 
-On NVIDIA 616.56, passing a dynamically selected texture-array descriptor as
-a function argument crashed inside `nvoglv64.dll`. A small GPU test reproduced
-the access violation. The ray variant passes descriptor **indices** and
-indexes the global arrays at the actual sample instead. The same test now
-passes. Atlas descriptors have a separate capacity of 64, independent of the
-5,000 ordinary material texture slots.
+Checks cover neighbouring origins at Earth radius, millimetre offsets, constant scan means and GPU surface normals. On NVIDIA driver 616.56, passing a selected texture-array descriptor into a shader function crashed. The ray sampler now passes its index and reads the global array at the sample site. The atlas supports 64 descriptors alongside 5,000 ordinary texture slots.
 
-The consuming Space Sim fixture rendered all six 1920x1080 approach poses
-with Solarik, DLSS RR DLAA and DLSS5 after this change. Final recorded gates
-and renderer revision are retained by the consuming project's Magistr cycle.
+[Original surface-filter equations and native-driver comparison](https://github.com/AlrikOlson/bevy_solarik/blob/1b271e68f5f6f83eec0a3a3cf09c7eb00529c90b/docs/surface-detail.md).

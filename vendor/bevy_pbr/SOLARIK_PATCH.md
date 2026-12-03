@@ -1,149 +1,47 @@
-# Solarik’s Bevy PBR patch
+# What Solarik changes in Bevy PBR
 
-This checkout uses `bevy_pbr` 0.20.0 under its MIT and Apache-2.0 licenses. The published 0.20.0 crate has SHA-256 `fb760932d1e683e7c00011f5c99e4e1cc893646a3a7b7224da6daf9bfa94853d`. The normalized manifest lets Cargo resolve dependencies outside Bevy’s monorepo.
+Patch `bevy_pbr` in the game’s workspace root alongside `bevy_render`. This fork carries the material and meshlet behaviour needed for a ray-traced scene to agree with what Bevy draws. [Consumer setup](../../README.md#light-a-scene-in-your-game).
 
-The patch started on 0.19.1, whose archive had SHA-256 `244ae7d618b51a59c913c36b0564a295cd85ea91a5e777b542bb7bdb846a23d6`. The original measurements and source names are recorded here so a future maintainer can reproduce them on the revision that produced them.
+## Follow a meshlet through the prepass
 
-Behavioral upstream source changes include the material bind-group index in
-`meshlet_prepass` and `meshlet_deferred_gbuffer_prepass`, in
-`src/meshlet/material_shade_nodes.rs`: use group 3 instead of group 2.
-Their pipeline layouts reserve group 2 for meshlet visibility/instance data
-and group 3 for material data, matching the opaque meshlet shading pass.
-Binding material data at group 2 produces a WGPU validation failure before
-the first rendered frame when meshlets participate in a prepass.
+| Stage | Contract |
+| --- | --- |
+| Bind material data | The meshlet prepass and deferred G-buffer prepass use group 3 for materials. Group 2 holds visibility and instance data. |
+| Write depth | Meshlet depth runs before the ordinary early prepass. Meshlet material prepasses follow the ordinary late deferred prepass. |
+| Resolve material | Group 2 binding 8 supplies merged reverse-Z depth. A meshlet fragment behind nearer ordinary geometry is discarded. |
+| Cull back faces | Hardware and software raster paths reject back faces before alpha testing and visibility depth writes. The rule also applies in shadow views. |
 
-`src/meshlet/mod.rs` also orders meshlet depth rasterization before the ordinary
-early prepass, and meshlet material prepasses after the ordinary late deferred
-prepass. Without these edges, the ordinary passes can overwrite VG depth or
-G-buffer data. The native no-plant-rays control exposed missing VG silhouettes;
-the corrected ordering retains them and passes the settled rebase comparison.
-This establishes the Solarik `SkipDeferredLighting` path. Ordinary Bevy deferred
-lighting pass-ID/stencil ordering is not established by this probe.
+The red-box regression measures the occluder itself. It requires at least 98% of its pixels to stay red and the box to cover at least 1% of the image. These checks cover Solarik’s `SkipDeferredLighting` path. Ordinary Bevy deferred stencil ordering needs its own evidence.
 
-Material shading also samples merged scene depth at group 2 binding 8 and
-discards a visibility-buffer fragment whose reversed-Z depth is farther away.
-This prevents VG material shading from painting over nearer ordinary geometry.
-The binding is wired in `resource_manager.rs` and `meshlet_bindings.wgsl`; the
-comparison is in `visibility_buffer_resolve.wgsl`. Both depths use the exact
-packed float written by the VG depth resolve; no scene-dependent epsilon is used.
-The native red-box control verifies the actual occluder region, since a whole
-image average alone masked this defect. Acceptance requires at least 98% of
-ordinary red-box pixels to remain red in VG, with a valid control area of at
-least 1% of the image, in addition to the full-image and rebase comparisons.
+## Keep geometry and textures consistent
 
-The processor's `from_mesh.rs` rounds signed positions to the nearest integer
-before fixed-point conversion. Upstream's addition of 0.5 followed by truncation
-shifted negative grid-aligned vertices one cell toward zero, diverging from
-shared ray geometry and exceeding the documented half-cell quantization error.
-Two tests decode the actual packed vertex bitstream and verify signed-grid
-identity and the half-cell bound. Processor-enabled owning gates cover this path.
+- Signed mesh positions round to the nearest fixed-point cell. Tests decode the packed bitstream and bound the error to half a cell, including negative coordinates.
+- Version 4 holds authored MikkTSpace tangents across LODs. The CPU and GPU share a palette of exact `Vec4` values plus `u32` indices. Saving expands them. Version 3 loads with its legacy zero-tangent fallback.
+- The optional `MeshletCutoutAtlas` rejects cutout texels before visibility writes in both rasterizers. Its single-mip RGBA atlas is bounded to 64 layers, 4,096 pixels per side and 256 MiB. Bake UV transforms and supply the matching ray material.
+- The original-alpha grass probe reached 97.5023% reverse appearance agreement against a 98% requirement. That foliage path remains experimental.
 
-`asset.rs` exposes read-only `meshlet_count` and `storage_bytes` accessors for
-generated prototype measurements. They count all stored LODs and packed geometry
-and culling payloads; they do not estimate GPU allocation capacity or residency.
-These measurements distinguish payload growth from cluster slot pressure in
-downstream native fixtures without exposing mutable private buffers.
+## Choose the simplification path
 
-`MeshletMesh::bvh_node_count()` also exposes the immutable number of stored
-BVH nodes, including the root. Downstream bounded fixtures use it together
-with all-LOD meshlet counts for conservative admission before publishing
-instances. The accessor does not add GPU overflow handling or prove a budget.
+Perspective LOD converts error into world units. The regression checks equal projected trees at scales 0.1, 1 and 10. UV error contributes alongside normal error, so a planar texture kink is visible to the simplifier.
 
-The opt-in `MeshletCutoutAtlas` and `MeshletVisibilityCutout` path rejects
-single-mip RGBA alpha before visibility-buffer atomic writes in both hardware
-and software rasterizers, including shadow views. Hardware interpolates UVs
-perspectively; software interpolates UV/w and 1/w. UV transforms must be baked.
-The atlas is bounded to 64 layers, 4096 pixels per dimension and 256 MiB.
-Invalid or unloaded CPU inputs suppress cutout instances; missing/invalid GPU
-atlases suppress their pixels. Opaque instances retain their existing path.
-Raster material shading remains opaque, so callers must supply corresponding
-alpha-tested ray and ordinary control materials independently. This does not
-enable arbitrary Bevy MASK materials, mip chains, transmission or production
-streaming. Native hardware/software/shadow acceptance is still required.
+`from_mesh_preserve_area` is opt-in for leaf surfaces. It keeps seams locked, moves only eligible open-boundary vertices and includes interior triangles in the area calculation. Separate LOD vertices keep the source mesh intact.
 
-Meshlet asset format v4 stores authored MikkTSpace tangents through all LODs
-and GPU resolve. The loader also accepts v3 with the legacy zero-tangent
-fallback; malformed v4 tangent counts, values and handedness are rejected.
-2026-10-07: CPU/GPU residency shares bit-identical authored tangents across
-meshlets and LODs using a Vec4 palette and u32 indices. Material group 2 binding
-10 carries indices rebased to each asset's palette allocation. Both allocations
-are released together. The v4 wire format is unchanged: save expands indices,
-and validated v3/v4 loads intern exact float bits, including signed zero and
-handedness. No tangent quantization or geometry/LOD change is introduced.
-CPU checks, tests and lint pass. The original-alpha grass native probe runs,
-but its reverse appearance agreement is 97.5023%, below the unchanged 98%
-acceptance requirement. This opt-in capability remains experimental; neither
-full foliage appearance nor production residency/wind is accepted here.
+Disconnected foliage uses balanced spatial splits to keep redistribution local. Meshlets retain the 126-triangle limit and groups the eight-meshlet limit. Native near/far crown coverage measured 98.95% and 98.24%. Total triangle area alone cannot establish projected alpha coverage. [meshopt backport](../meshopt/SOLARIK_PATCH.md).
 
-Hardware visibility rasterization now rejects back-facing fragments before
-alpha testing and atomic depth writes, including its shadow variants. This
-matches the existing software rasterizer's winding rule. Material cull flags
-do not configure the shared visibility pipeline; without this rejection,
-explicit opposed plant surfaces can compete at equal depth and select an
-opposite material normal. Same-release native forest and grassland captures
-pass their unchanged 0.01 restored-view RGB bound at 0.002703 and 0.002606;
-standard rebase/camera-cut calibration also passes. These are bounded live
-placement checks, not full foliage streaming, wind or residency acceptance.
+## Inspect work and storage
 
-The owning workspace's `cargo fmt --all` also formats the vendored Rust files
-with its toolchain's default layout. Additional Rust source differences from
-the archive are that formatter output; they are retained under the workspace's
-format-forward policy. Manifests and both license files remain byte-identical.
+`meshlet_count`, `storage_bytes` and `bvh_node_count()` report stored data across all LODs, including the BVH root. `workset_profile` bounds queue writes for perspective projections without assuming occlusion or frustum savings. Use all-LOD admission for unsupported views. Payload bytes and queue bounds answer different questions from driver residency and frame time.
 
-Perspective meshlet LOD now converts simplification error into world units,
-as the orthographic path already does. Without this conversion enlarged
-instances lose detail too early. The space-sim `meshlet_lod_gpu` Vulkan
-regression executes the production predicate for equal projected trees at
-scales 0.1, 1 and 10; it fails before the repair and passes afterward.
+## Check a consumer
 
-The processor also includes UVs in its attribute error. It uses meshoptimizer's
-documented reciprocal square root of mean absolute UV triangle area as the
-automatic UV weight, without an extra tuning factor. A planar texture-kink
-regression demonstrates the previous normal-only error accepting texture
-damage at a 0.001 limit. Original positions, UVs, tangents and alpha images
-remain unchanged; this is not an aggregate foliage coverage guarantee.
+From the application root, confirm the selected crate is this local path. Then exercise the affected prepass in a native scene with GPU validation. The forest and grassland restored-view probes recorded RGB differences of 0.002703 and 0.002606 against their 0.01 bound.
 
-`from_mesh_preserve_area` is an explicit leaf-surface opt-in. Total-area
-redistribution follows the meshoptimizer author's clusterlod approach, with
-locked group seams and a moderate-shrinkage guard. Separate LOD vertices keep
-source geometry immutable. Bounds include displaced vertices; the area path
-uses max(inherited error, local simplification error + dilation displacement),
-following the monotonic merge in pinned meshoptimizer clusterlod c313abae.
-This is a perceptual LOD estimate, not a Hausdorff bound. Native near/far crown
-coverage passes the unchanged 98% requirement (98.95% / 98.24%).
-It solves triangle area along bounded boundary directions rather
-than compounding first-order area overshoot. This is approximate foliage
-coverage, not an exact alpha-visibility guarantee. Solid meshes retain the
-ordinary conversion path. `finest_lod_only` is a diagnostic copy for isolating
-LOD loss and deliberately forfeits LOD savings.
+```sh
+cargo tree -i bevy_pbr@0.20.0
+```
 
-The conservation objective includes interior triangles: selecting only
-boundary-adjacent triangle area made an unchanged retriangulation expand and
-restored only 3/4 of a grid's surface. Both cases have RED/GREEN regressions.
-Only unlocked open-boundary vertices move, consistent with Epic's documented
-Nanite Preserve Area operation. Total area does not guarantee projected cover.
+## Source and licenses
 
-meshopt 0.6.2 is now vendored at `../meshopt`, with its upstream ErrorClamped
-attribute-quadric correction exposed only to foliage. See its SOLARIK_PATCH.md
-for pinned provenance and licenses. Opt-in debug counters report local,
-inherited and dilation errors plus finite/terminal queue costs.
+Current base is published `bevy_pbr` 0.20.0, SHA-256 `fb760932d1e683e7c00011f5c99e4e1cc893646a3a7b7224da6daf9bfa94853d`. The original 0.19.1 patch archive had SHA-256 `244ae7d618b51a59c913c36b0564a295cd85ea91a5e777b542bb7bdb846a23d6`. Both upstream licenses apply. Workspace formatting accounts for additional differences in Rust source.
 
-The opt-in foliage path partitions triangle centroids and meshlet centers by
-balanced longest-axis spatial splits. Shared-vertex-only METIS grouping has
-no locality constraint for disconnected leaves; redistribution must remain
-local to avoid exchanging coverage between unrelated branches. Existing
-126-triangle and eight-meshlet capacities remain. Solid meshes retain METIS.
-
-`MeshletMesh::workset_profile` supplies a conservative distance-dependent
-queue-write bound for perspective views. It includes every BVH child and
-meshlet, with no assumed frustum or occlusion savings. Consumers must bound
-all active view projections and scales, use all-LOD admission for unsupported
-views, and account for positional uncertainty. This does not change GPU queue
-capacity, preserve aggregate foliage coverage, or establish frame-time targets.
-
-Regression evidence is the space-sim native vegetation virtual-geometry probe
-with WGPU validation enabled, deferred shading, Solarik, and DLSS. Headless
-geometry tests cannot exercise this GPU binding failure. Acceptance requires
-rerunning that probe after this patch, plus the owning workspace's gates.
-Downstream application roots must patch `bevy_pbr` as well as `bevy_render`;
-Cargo does not inherit dependency-level `[patch.crates-io]` sections.
+[Original meshlet fixture limits, version history and detailed patch provenance](https://github.com/AlrikOlson/bevy_solarik/blob/1b271e68f5f6f83eec0a3a3cf09c7eb00529c90b/vendor/bevy_pbr/SOLARIK_PATCH.md).

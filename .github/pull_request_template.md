@@ -1,7 +1,11 @@
-## What changed?
+## What changed in the scene or workflow?
 
-Explain the problem and how this fixes it. Link an issue if there is one.
+Describe the result and link the issue if there is one.
 
-## How did you check it?
+## How can a reviewer see it?
 
-List the checks you ran and their results. For rendering changes, include before/after captures and the GPU, driver, resolution and exposure used. Mention anything you could not test.
+Give the command or steps. For a visual change, attach matched frames with the same camera, size and exposure. For a documentation change, show the step a reader can now complete.
+
+## What did you verify?
+
+List the checks and results. Include the GPU and driver for rendering work, the measured scope for a timing, and any configuration that still needs testing.

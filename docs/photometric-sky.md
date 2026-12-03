@@ -1,55 +1,40 @@
-# Photometric sky composition
+# Draw a sky from measured brightness
 
-`RadianceSkyPlugin` and `PointSkyPlugin` provide generic camera-background
-composition. They own no astronomical catalogue or galaxy model. Both run after
-opaque geometry, before atmospheric background transport, and require HDR,
-depth prepass, MSAA off and storage-capable camera output. Nonzero reverse-Z
-depth occludes their contributions. They do not illuminate secondary rays.
+A sky image gives each viewing direction a radiance. A catalogue gives individual sources a position or direction and a flux. Both appear behind opaque geometry. To light the surfaces in the scene, also supply an environment to the lighting renderer. [Lighting a scene](lighting.md#let-the-sky-light-the-scene).
 
-`RadianceSky` takes an equirectangular RGBA32Float image whose RGB values are
-linear radiance in cd/m². Longitude starts at +X and increases toward -Z;
-latitude runs from +Y at the top to -Y at the bottom. Manual bilinear sampling
-wraps longitude and clamps the poles. The shader reconstructs the world ray
-from the actual view matrices and multiplies by Bevy's view exposure once.
+## Add an image to a camera
 
-`RadianceSkyLayers(Vec<RadianceLayer>)` adds independent fields on the same
-camera, with or without `RadianceSky`. `RadianceLayer::rgb(image)` preserves
-the original RGB contract. `RadianceLayer::scalar(image, rgb_per_unit)` reads
-the first channel (for example an R32Float emission-line measurement) and
-multiplies it by a finite nonnegative linear RGB cd/m² conversion vector.
-The caller owns the physical spectral conversion; the renderer applies no
-colour map, normalization, extinction or contrast curve. Each layer is added
-in a separate ordered dispatch with the same depth test and exposure, so
-overlap conserves the sum of input radiances below half-float saturation.
-The production sampling test also compares scalar conversion plus RGB addition
-against an independent CPU reference. Textures must contain finite nonnegative
-physical values and share the documented celestial orientation.
+Install `RadianceSkyPlugin`. Pass an equirectangular RGBA32Float image with linear RGB in cd/m² and no baked exposure. Here the first image supplies the background. The second adds a scalar measurement with a supplied RGB conversion.
 
-`PointSky` takes an immutable shared array of `PhotometricPoint` and an observer
-position. All positions use the caller's same physical length unit. Position.w
-is illuminance in lux at one such unit. Colour.xyz is linear RGB normalized to
-photopic Y. Colour.w=0 means a positioned source; colour.w=1 means a directional
-measurement with unknown distance, so observer translation is ignored.
-Callers must supply finite positive flux and colour and nonzero directions.
+```rust
+use bevy::prelude::*;
+use bevy_solarik::radiance_sky::{RadianceLayer, RadianceSky, RadianceSkyLayers};
 
-The shader computes F=I/r², projects the source through the view matrix, and
-converts flux to radiance with the perspective pixel solid angle
-Ω=4 cos³(theta)/(width height projection_x projection_y). A discrete normalized
-9×9 Gaussian with sigma 0.65 pixels reconstructs an unresolved point. This is
-a reconstruction footprint, not an enlarged physical source. Point contributions
-use atomic compare/exchange floating addition, then compose into HDR output.
-Half-float headroom is limited to 65000; flux conservation applies below clipping.
-Sources outside the viewport and partially occluded footprints lose the
-corresponding flux. Large resolved sources require geometry or another model.
+fn set_background(world: &mut World, camera: Entity, sky: Handle<Image>, field: Handle<Image>) {
+    world.entity_mut(camera).insert((
+        RadianceSky(sky),
+        RadianceSkyLayers(vec![RadianceLayer::scalar(field, Vec3::new(1.0, 0.2, 0.1))]),
+    ));
+}
+```
 
-Each view retains one source buffer plus 12 bytes per output pixel of atomic
-accumulation. Immutable Arc identity changes rebuild the source buffer; camera
-resolution changes reallocate accumulation. Removed views release allocations.
+The conversion vector is an example. Supply the physical calibration for your field. Longitude starts at +X and increases toward −Z. The image top is +Y. Layers add in HDR before atmospheric attenuation.
 
-Ignored GPU tests execute the production shader bodies: `radiance_sky` checks
-sampling against a CPU reference including the seam and poles; `point_sky`
-checks overlapping sources, inverse-square distance and depth occlusion by
-reading numeric GPU output. Run them serially with `--test-threads=1` and an
-isolated fixture target directory. The point test uses RGBA32Float read/write
-storage to isolate float arithmetic from half-float quantization and requests
-the adapter-specific texture format feature explicitly.
+## Supply catalogue points
+
+| Field | Meaning |
+| --- | --- |
+| `PointSky.points` | Shared immutable `Arc<Vec<PhotometricPoint>>`. Install `PointSkyPlugin`. |
+| `position.xyz` and `observer` | Positions in the same length unit. For a direction-only measurement, translation of the observer is ignored. |
+| `position.w` | Lux at one distance unit. A positioned source falls off with inverse distance squared. |
+| `colour.xyz` and `.w` | Linear RGB normalized to unit photopic luminance. Set `w` to 0 for a position or 1 for a direction. |
+
+An unresolved point spreads over a normalized 9 × 9 footprint. Offscreen and depth-occluded samples contribute no flux. The accumulation buffer costs 12 bytes per output pixel. Half-float output clips above 65,000.
+
+## Check seams, overlap and occlusion
+
+```sh
+cargo test --locked --test radiance_sky --test point_sky -- --include-ignored --test-threads=1
+```
+
+The GPU tests compare a sampled sky with a CPU reference at the seam and poles. Point-source tests check overlapping flux, inverse-square falloff and foreground occlusion.

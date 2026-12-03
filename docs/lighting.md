@@ -1,29 +1,70 @@
-# Lighting notes
+# Light a Bevy scene
 
-These notes explain how a Bevy light, a patch of sky or a leaf contributes to a frame in Solarik. The original comparison used `bevy_solari` 0.19.1. The checkout now targets Bevy 0.20.0. [Render the example scene](../README.md#render-a-drafting-desk).
+Start with one light and one object. Move the light to see what casts a shadow. Add the sky once you can tell direct light from the light coming back off nearby surfaces. [Complete Bevy game](../README.md#light-a-scene-in-your-game).
 
-**A sky.** Upstream lights a scene from directional lights and emissive meshes only; a ray that leaves the scene contributes nothing, so anything lit by the sky alone renders black. Here a `SolarikSkyLight` resource (a cubemap in the scene's radiance units, plus an intensity) is bound into the ray-traced scene and read wherever a traced ray escapes: the ReSTIR GI first bounce (the escaped ray becomes a far sample point and is reused like any other), the world cache's GI rays (traced to the end of the world so distant geometry is not mistaken for sky), the specular GI paths and the pathtracer.
+## Hang a lamp
 
-The sky is not in the direct-light list on purpose. A first version put it there as uniform-sphere light samples; in a street canyon almost every sample that wins the resampling is occluded, and the spiky estimate lost about two stops through the tonemapper and the denoiser. Rays that escape are visible by construction, so the miss paths are the better estimator. The first realtime GI bounce now mixes cubemap importance sampling with a cosine hemisphere; both traced hits and misses use the reciprocal mixture PDF. Below-surface sky draws remain counted zero samples. See [sky sampling measurements](sky-sampling.md) for the two-pass CDF, GPU validation and the limits of the measured result.
+A Bevy `PointLight` is enough to light other objects. `intensity` is luminous flux in lumens. Give the emitter a radius so polished surfaces can reflect its shape.
 
-**Leaves, coverage and glass.** A leaf card has a rectangular mesh, but the light should see the silhouette in its texture. The binder clears the opaque acceleration-structure flag for meshes with masked or blended materials so the ray can inspect candidate hits. Masked materials use their alpha cutoff. Double-sided surfaces shade the side the ray actually hit. The material flags fit in the existing GPU layout.
+```rust
+use bevy::prelude::*;
 
-On a double-sided masked leaf, set `StandardMaterial.diffuse_transmission` to let light through from behind. Zero keeps the old opaque diffuse response. The realtime primary-foliage pass matches the visible leaf against the raster depth and normal. Glossy paths and the reference pathtracer also shade both sides. In an earlier dense-tree capture, alpha traversal cost about 2 ms in the lighting passes at both 1080p and 4K. `SolarikAlphaTesting(false)` lets you skip that work. [Foliage authoring and measured limits](foliage.md).
+fn hang_lamp(mut commands: Commands) {
+    commands.spawn((
+        PointLight { intensity: 800.0, radius: 0.04, ..default() },
+        Transform::from_xyz(0.0, 2.0, 0.0),
+    ));
+}
+```
 
-Ordinary `Blend` with zero specular transmission represents partial surface coverage. A thin glass pane uses `Blend` and `specular_transmission = 1.0`. Its tint and Fresnel reflection affect the light that reaches a receiver. Realtime glossy paths can follow up to eight general or 24 sharp opaque hits and 32 consecutive panes within their 99-query budget. Reference, glossy and direct-light shadow paths account for pane transmission. [Glass authoring and shadow measurements](glass.md) · [Facing-mirror measurements](glossy-cache.md).
+On a grey floor, the patch directly below the lamp should be brighter than a patch farther away. If the camera needs to see the bulb itself, give it emissive geometry. The analytic light supplies the illumination. [Lantern measurements](aperture-lights.md) · [Specular reflections of finite lights](glass.md#analytic-light-reflections).
 
-**Point and spot lights.** Upstream ignores `PointLight` and `SpotLight`; a lamp-lit scene had to fake its lamps as emissive meshes, and the numbers never matched the raster path. Here every point and spot light in the scene is a light source in the ReSTIR DI list, sampled as a sphere of the light's `radius` (floored at 1 cm, since glTF and Bevy default to 0). The units are the raster path's: `bevy_pbr` already turns lumens into candela with its 4π (for spots too), the sphere's surface radiance is that intensity over π r², so a receiver facing the light sees I / d² either way, and Filament's spot cone and range window are applied exactly as `pbr_lighting.wgsl` does. Shadow rays go to the sample point; the sample is a point on the whole sphere (not the cap a receiver would see), because Solari resolves light samples before it knows the receiver (the presampled tiles, and the resampling re-resolves them at other pixels); the far half of the sphere has zero weight and falls out of the resampling without a ray. The sphere is an additive virtual emitter. Ordinary next-event estimation keeps full weight; delta reflection paths and the realtime smooth primary lobe excluded from ReSTIR DI collect ray/sphere hits instead. Directional disks use the same ownership partition. See [analytic reflections](glass.md#analytic-light-reflections). Temporal reuse follows a light across frames by its entity, like a directional light. Diffuse BRDFs differ by design: Solari's Lambert carries a (1 - F) layering term the raster Burley diffuse does not, which is about 0.1 EV on a rough dielectric. The separate local test rig measures this against the pathtracer and a closed-form scene.
+## Let the sky light the scene
 
-**Pathtracer accumulation.** Upstream resets the accumulation whenever `Ref<GlobalTransform>::is_changed()` says the camera moved, and read it from the extract system that fires every frame for a camera that has not moved, so the reference never got past one sample. This fork compares the transform by value. Two diagnostics came with the fix: the pathtracer node logs (at debug level) how many of the last 100 frames reset the accumulation, and `SOLARIK_PATHTRACER_DEBUG_SAMPLE_COUNT` in the environment at startup makes it draw the per-pixel sample count instead of the image as little-endian RGB bytes (`R + 256*G + 65536*B`, capped at 16,777,215). Use an sRGB PNG target with exposure/tonemapping and other postprocessing disabled (`SCENE_LINEAR=1` in the rig). See [the convergence audit](pathtracer-convergence.md).
+Give Solarik an HDR cubemap in the same linear radiance units as the other lights. A ray that leaves the scene can then bring skylight back to a leaf, a mirror or a patch of floor.
 
-**Power-weighted light selection.** Each frame the CPU builds a Walker alias table over estimated emitted flux. Emissive meshes use the material's luminance times world-space triangle area times π; point lights use candela times 4π; spots integrate Bevy's squared cone ramp. Directional lights use illuminance times a nominal 1 m² collection area. Emissive textures are not averaged into the estimate. These choices affect variance; each sample is divided by its actual selection probability, and emissive-hit MIS reads that same probability from the instance. The sky remains on the traced miss paths. Mesh edges are cached at upload (24 bytes per triangle) so area follows nonuniform scale and mesh edits; a dark light list falls back to uniform selection.
+```rust
+use bevy::prelude::*;
+use bevy_solarik::prelude::SolarikSkyLight;
 
-On the Bistro at frame 140, the 512-frame pathtracer capture is within 0.03 EV of the uniform 8192-frame reference on two cobblestone patches. Against a weighted 8192-frame reference, patch RMSE drops about 36% from uniform selection at the same warmup. Uniform selection already passed the 0.2 EV mean threshold, and the raw realtime output did not measurably improve. These are single-run measurements, not a 16× convergence claim; see [the measurement record](light-sampling.md).
+fn set_sky(commands: &mut Commands, cubemap: Handle<Image>) {
+    commands.insert_resource(SolarikSkyLight { image: Some(cubemap), intensity: 1.0 });
+}
+```
 
-**Emitter MIS measure (development).** Reference, glossy and primary-surface paths compare light and BSDF PDFs in solid angle: `p_omega = p_area * distance² / abs(cos_emitter)`, including the alias-table selection probability. The sampled-light contribution carries a separate `solid_angle_pdf`; its radiance and `inverse_pdf` retain the area formulation used by ReSTIR. The Jacobian uses the world-space triangle cross product, independent of interpolated or normal-mapped shading normals. Straight-through panes and rejected coverage retain the preceding scattering position; delta reflections own subsequent emission.
+For an outdoor scene with a moving sun, the optional atmosphere can generate this cubemap. Its visible sun disk and the direct light are supplied separately. [Atmosphere setup](atmosphere.md#application-setup) · [Sky importance sampling](sky-sampling.md).
 
-`cargo test --test emitter_mis -- --ignored --nocapture` executes the production sampling/PDF functions on Vulkan. A 256×256 quadrature over a unit-radiance square emitter gives 0.55412862 against the analytic Lambertian result 0.55412644 at half-width=distance=1; distance=4 gives 0.07347771 against 0.07347764. Scaling both dimensions to 0.1, 4 or 10 preserves radiance, including emitter-selection PMF 0.25. Every sample checks both competing PDFs against an independent CPU formula. Existing glossy glass cases run with and without RR guide code. Bistro realtime/reference captures verify full shader composition; the short reference capture is noisy and is not a convergence measurement. The quadrature tests check the PDF conversion. They leave backface emission to a separate control. For light reaching a receiver through glass or partial coverage, see the [shadow transport measurements](glass.md#reference-and-glossy-shadow-transport).
+## Choose what a ray sees
 
-Derivation: [PBRT light sampling](https://www.pbr-book.org/3ed-2018/Light_Transport_I_Surface_Reflection/Sampling_Light_Sources) and [emissive-hit MIS](https://pbr-book.org/4ed/Light_Transport_I_Surface_Reflection/A_Better_Path_Tracer).
+| Surface | Material choice | What to look for |
+| --- | --- | --- |
+| Window | `AlphaMode::Blend`, `specular_transmission = 1.0` | A tinted view and a reflection of the room. [Glass](glass.md). |
+| Leaf card | `Mask`, double-sided, deferred, positive `diffuse_transmission` | Holes cast no leaf shadow. A backlit leaf picks up light from behind. [Foliage](foliage.md). |
+| Partly covered surface | `Blend`, `specular_transmission = 0.0` | Covered parts scatter like the base material. [Diffuse coverage](glass.md#diffuse-alpha-coverage). |
+| Polished painted object | Smooth `StandardMaterial` with a diffuse base | Diffuse colour survives alongside the sharp highlight. [Mixed scattering](mixed-scattering.md). |
 
-The deferred path is still forced, one emissive mesh may have at most 65,535 triangles, and the scene at most 65,535 light sources of every kind together.
+## What the renderer samples
+
+Solarik selects direct lights according to estimated power. Emissive mesh area follows the instance transform. Point lights use Bevy’s intensity conversion and spots also use the cone and range falloff. An all-dark light list falls back to uniform selection. The probability of choosing the light is included in its contribution. [Light sampling measurements](light-sampling.md).
+
+The first realtime indirect bounce mixes a sky direction with a cosine-weighted surface direction. Sampling a direction below the surface counts as a zero. The world cache and specular paths read the sky after a miss. [Sky sampling measurements](sky-sampling.md).
+
+The reference and glossy paths compare surface and emitter probabilities in solid angle. For an emitter at distance `d`, the conversion is `p_solid = p_area × d² / |cos(emitter)|`. In the unit-square test the measured irradiance factor was 0.55412862 against the analytic 0.55412644. [Light sampling derivation](https://www.pbr-book.org/3ed-2018/Light_Transport_I_Surface_Reflection/Sampling_Light_Sources).
+
+## Check the result
+
+Keep the light, pose and exposure fixed. Let the progressive path tracer accumulate, then compare scene-linear pixels. The desk tool saves both renderers’ images and their settings.
+
+```sh
+cargo run --locked -p solarik-reference -- --scene desk --mode both --out target/lit-desk
+```
+
+To check the solid-angle conversion directly, run the production shader fixture on a supported Vulkan device.
+
+```sh
+cargo test --locked --test emitter_mis -- --ignored --test-threads=1
+```
+
+[Reading a capture](reference-capture.md#reading-a-capture) · [Checking the reference sample count](pathtracer-convergence.md).
+
+[Derivations and sampling measurements behind the lighting implementation](https://github.com/AlrikOlson/bevy_solarik/blob/1b271e68f5f6f83eec0a3a3cf09c7eb00529c90b/docs/lighting.md).

@@ -1,42 +1,46 @@
-# Contributing
+# Contribute to Solarik
 
-Small fixes, bug reports and useful test scenes are welcome. For a larger change, open an issue first so we can talk through it.
+A report is easiest to act on when another person can get the same frame. A mesh, a light and a camera are often enough. For a large change, open an issue first so the design can be discussed.
 
-## Reporting a problem
+<a id="reporting-a-problem"></a>
 
-Use the [issue tracker](https://github.com/AlrikOlson/bevy_solarik/issues). Include what you expected, what happened, and the smallest scene or steps that reproduce it. For rendering problems, include a screenshot and the relevant log output. GPU model, driver, OS, Bevy version and crate version matter here.
+## Report a problem
 
-Say whether DLSS is enabled, whether the problem appears in the reference pathtracer, and which mesh or material seems to trigger it.
+1. Describe what the player sees and what you expected. “The old lamp is still visible in the mirror after I move it” identifies an object, an action and a result.
+2. Include the smallest scene or code that produces it. Give the camera pose, resolution and exposure if they affect the result.
+3. Include GPU, driver, backend, OS, Bevy version, Solarik revision and optional features. Say whether the progressive reference shows the same issue. [Open an issue](https://github.com/AlrikOlson/bevy_solarik/issues).
 
-## Making a change
+<a id="making-a-change"></a>
 
-Keep each PR focused on one change and explain why it helps. Add a regression test when a bug can be checked without a GPU. For shader or rendering changes, include before/after captures from the same scene, camera, resolution and exposure.
+## Make a matched comparison
 
-Run these from the crate directory:
+For a visual change, capture the same scene at the same pose, exposure and sample budget on both revisions. For a timing change, say exactly what the timer includes. For a guide, try the instructions from a clean game and record what the reader sees.
 
-```text
+```sh
+cargo run --locked -p solarik-reference -- --scene desk --mode both --out target/review-desk
+```
+
+Use a fresh output path on the other revision. Include the camera PNG for appearance or the EXR for light levels. Refresh affected README images and check the full-resolution frames. [Capture formats](docs/reference-capture.md#reading-a-capture).
+
+## Run the checks
+
+```sh
 cargo fmt --all -- --check
 cargo check --workspace --all-targets
 cargo nextest run --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-The default checks do not need the DLSS SDK. If you change the optional `dlss` integration, also check and test with `--features dlss`; the [README](README.md#requirements) lists its SDK requirements.
+`cargo test --workspace` is available without `cargo-nextest`. For a change to DLSS, check and test with `--features dlss` on a configured machine. Name the checks and devices you actually ran. [SDK requirements](README.md#requirements).
 
-`cargo nextest` is installed separately. If you cannot run a check or a GPU capture, say so in the PR and include what you did run.
+<a id="writing-for-the-next-developer"></a>
 
-Solarik has its own design and release criteria. Changes do not require upstream Solari parity, synchronization, source comparison or regenerated diffs. Evaluate correctness against documented Solarik behavior, analytical tests and its reference pathtracer; evaluate quality and performance with reproducible captures and measurements. Maintain compatibility with the Bevy APIs this crate uses.
+## Write about what changed
 
-After rendering changes, refresh the README screenshots. Hold camera and lighting fixed, compare warm-up lengths to check that GI and temporal history have settled, and inspect the saved full-resolution images before publishing. Record the renderer revision and capture settings; a successful capture command alone does not establish image quality.
+In a guide, put the call or command next to the step that needs it. Tell the reader what they should see and what input they can change. Keep measured costs and known limits near the feature they describe.
 
-Include attribution for copied code and only share test assets you have permission to redistribute. Historical provenance and license notices remain part of the project.
+In code, explain a reason the next maintainer needs, such as which frame owns a GPU buffer or why a pass must run before transparency. Judge a change against Solarik’s documented behaviour, physical controls and repeatable scene measurements.
 
-## Writing for the next developer
+## Credit contributors and assets
 
-Write the way you would explain a change to the person who has to use it tomorrow. In a guide, give them something they can try and tell them what they should see. In a progress note, start with what happened in the game. “I could still see the old lamp in the mirror after I moved it” tells us where to look. Use first person for something you actually did or saw.
-
-Keep the names, units, limits and awkward results someone will need to reproduce the work. In Rust, shaders, tests and the patches we maintain, spend a comment on *why*: which frame owns a resource, where a distance is measured from, or what breaks if two steps change order. Keep safety contracts, attribution and historical measurements precise. Let small details carry the personality. A shader comment can be one quiet sentence.
-
-Each commit gets a comparison from a real scene. Keep the subject and capture settings fixed when the result is visual. For performance work, show the same scene with its measured frame times. For a guide or diagnostic, show what the developer actually sees before and after and say what changed. A short caption can do most of the work. [See the drafting-desk guide comparison](docs/images/first-frame-guide.png).
-
-When adding art to a public example or guide, include the small props and surfaces that appear only in its screenshots or reflections. Inspect the model from the closest camera position the example uses. Record scale, materials, source rights and the cost of the version the game loads. Capture the documentation image in Solarik and keep the original capture settings with it.
+Keep license notices and attribution for copied code. For a public scene or illustration, record asset rights, scale, materials, capture settings and the cost of the version the game loads. Inspect props from the closest view used in the guide, including objects visible only in a reflection.

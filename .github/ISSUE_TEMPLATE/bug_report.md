@@ -4,19 +4,16 @@ about: "Something is broken or renders incorrectly."
 labels: "bug"
 ---
 
-## What happened?
+## What did you see?
 
-Describe what you expected and what happened instead.
+Which object or part of the frame looked wrong? What did you expect to see there? Attach the image if you have it.
 
-## How to reproduce
+## How can we reproduce it?
 
-Include a small example or the steps to reproduce it. Screenshots and relevant logs help.
+Include the command, short Bevy snippet or scene and the steps that trigger the problem. If the progressive reference behaves differently, describe the difference.
 
-## Setup
+## Where did it happen?
 
-- Crate version or commit:
-- Bevy version:
-- OS:
-- GPU and driver:
-- Graphics backend:
-- Enabled crate features and DLSS runtime version, if used:
+- Solarik revision and Bevy version
+- OS, GPU, driver and graphics backend
+- Enabled features, DLSS version if used, and relevant logs

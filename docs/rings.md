@@ -1,43 +1,40 @@
-# Finite particulate ring transport
+# Give a planet a ring and a matching shadow
 
-`RingPlugin` is installed by the raytracing scene plugin. Add `RingView(RingData)`
-to an HDR camera and supply `RingShadow(RingData)` for directional-light shadowing.
-Both must refer to the same physical ring. View centre is camera-relative;
-shadow centre is relative to the scene render origin. Subtract large coordinates
-in f64 before packing. Axis and normal must be orthogonal unit vectors.
+Build one radial profile for the ring. Use it both for the ring in the camera and for the shadow that falls on nearby surfaces. Solarik installs `RingPlugin` with its ray-tracing scene plugin.
 
-All geometry is metres. Each uniformly spaced profile bin contains normal
-optical depth, particle single-scattering albedo in [0,1], Henyey–Greenstein g
-in (-1,1), and unused padding. Profile spacing and first radius are explicit.
-The host is responsible for valid measured or physically generated profiles.
-An inactive ring has half thickness zero; the default storage array still
-contains one zero element. A view supports one annulus and its central ellipsoid.
+## Place the same ring in both coordinate frames
 
-Transport solves the once-scattered radiative-transfer equation with exact
-homogeneous-cell integration, Beer–Lambert transmission, a normalized HG phase
-function and measured/host-provided radial extinction. Finite slab and cylinder
-intersections clip radial edges, thickness and the central hole. Computing
-thickness relative to the ring-plane crossing avoids subtracting two large
-camera distances to recover a ten-metre path. Radial paths use at most64 cells;
-ordinary inclined crossings normally need one cell.
+Pass a `RingData` whose centre is relative to the scene’s render origin. This example converts its centre to camera-relative coordinates for display. For large world positions, perform the original world-to-origin and world-to-camera subtractions in f64 before packing.
 
-Planet-on-ring shadows use the specified oblate ellipsoid and the analytic area
-of a uniform small stellar disk above a locally straight limb. This approximation
-requires star angular radius much smaller than the planet's angular extent.
-Ring-on-surface shadows attenuate actual Solarik sampled directional-light rays.
-The same profile and finite path integration serve both. Four fixed subpixel rays
-integrate thin ringlets in HDR before exposure/tone mapping.
+```rust
+use bevy::prelude::*;
+use bevy_solarik::rings::{RingData, RingShadow, RingView};
 
-Tests compile the production compositor and run production WGSL readback against
-independent f64 numerical source integration and geometric column limits,
-including a10m layer viewed from100Mm, inclined rays, in-plane radial exit and
-off-plane grazing misses. Run `cargo test --test rings -- --include-ignored
---test-threads=1` serially on Vulkan.
+fn show_ring(world: &mut World, camera: Entity, shadow: RingData, camera_relative_centre: Vec3) {
+    let mut view = shadow.clone();
+    view.p.centre = camera_relative_centre.extend(shadow.p.centre.w);
+    world.insert_resource(RingShadow(shadow));
+    world.entity_mut(camera).insert(RingView(view));
+}
+```
 
-This is a homogeneous, once-scattered continuum model, not a simulation of
-colliding resolved particles. It omits interparticle multiple scattering,
-correlated self-gravity wakes, diffraction and polarization. Regolith scattering
-within individual particles is represented by supplied albedo/phase parameters.
-The physical interpretation and validity of those inputs belong to the caller.
-Single-scattering ring photometry: Bradley et al., Icarus (2013),
-https://www.sciencedirect.com/science/article/pii/S0019103513001681 .
+The centre’s `w` is half-thickness in metres. Zero disables the ring. Supply orthogonal unit vectors for the plane normal and in-plane axis.
+
+## Fill the radial profile
+
+| Input | What it means |
+| --- | --- |
+| `normal.w`, `axis.w` | Inner and outer radius in metres. |
+| `planet.w`, `profile.x` | Radius of the first sample and uniform radial spacing in metres. |
+| Each `samples` element | Normal optical depth, particle albedo (0–1), phase asymmetry (−1 to 1, exclusive), padding. |
+| `irradiance.w`, `profile.z` | Enable the planet’s shadow on the ring and the ring’s shadow on surfaces, respectively. |
+
+The finite annulus clips the ray at the rim, the central hole and the top or bottom of the layer. Single scattering with Beer–Lambert transmission describes the light along each crossed cell. Dense wakes and multiple scattering need a different model. [Ring photometry](https://www.sciencedirect.com/science/article/pii/S0019103513001681).
+
+## Check a grazing view
+
+```sh
+cargo test --locked --test rings -- --include-ignored --test-threads=1
+```
+
+The GPU fixture checks a 10 m layer viewed from 100 Mm, an inclined crossing, a radial exit and a ray that grazes outside the ring. These cases catch precision errors that disappear in a face-on view.

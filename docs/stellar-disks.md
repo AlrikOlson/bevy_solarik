@@ -1,30 +1,34 @@
-# Coloured stellar sources
+# Match a visible star to the light on the ground
 
-`StellarDisksPlugin` adds up to two physical stellar disks independently of
-the atmosphere. Attach `StellarDisks` to the HDR camera: unit world directions
-and angular radii in radians in `direction`, RGB irradiance in lux in
-`irradiance`. A zero irradiance disables a source. Inputs must be finite,
-nonnegative and radii positive and at most0.1rad. Supply the same irradiance
-to direct surface lights. With this pass active set
-`AtmosphereState::render_disks=false` to avoid counting disk emission twice.
+Use `StellarDisksPlugin` for a finite star in an HDR camera, including in an airless scene. Set the direction toward the star, its apparent angular radius in radians and the incoming RGB illuminance in lux.
 
-For radius r and pixel half-width w, angular coverage is
-K(theta)=1-smoothstep(r-w,r+w,theta). Radiance per unit illuminance is
-K/(2pi integral(theta K dtheta)). The code evaluates the radial integral
-analytically, including the resolved constant interior. This is a pixel
-reconstruction approximation for a uniform stellar disk, not limb darkening.
-It conserves unresolved flux; the small-angle approximation differs from
-the projected sin(theta)cos(theta) integral by less than0.5% for r<=0.1rad.
-The GPU test integrates that exact projected measure across six disk sizes.
-Geometry depth occludes the disk. Atmospheric attenuation is composed later.
+## Place one star
 
-The two atmosphere sources independently carry RGB colour, lux and angular
-radius. Clear-air and cloud single/diffuse scattering sum each source's
-contribution, with its own path transmittance, phase angle and cloud shadow.
-Colours are linear RGB per photopic Y; no exposure belongs in input lux.
-This is RGB radiative transport, not a full spectral solver. Cloud multiple
-scattering retains the approximation and validity of docs/atmosphere.md.
+```rust
+use bevy::prelude::*;
+use bevy_solarik::stellar_disks::StellarDisks;
 
-`tests/atmosphere_luts.rs` executes the production shaders with mapped numeric
-results. It checks two-source colour linearity and disk integrated flux.
-Run ignored Vulkan tests serially with `--test-threads=1` and no other GPU jobs.
+fn show_star(world: &mut World, camera: Entity) {
+    let direction = Vec3::new(1.0, 1.0, 0.0).normalize();
+    world.entity_mut(camera).insert(StellarDisks {
+        direction: [direction.extend(0.00465), Vec4::ZERO],
+        irradiance: [Vec3::splat(100_000.0).extend(0.0), Vec4::ZERO],
+    });
+}
+```
+
+The zero irradiance in the second slot disables it. Feed the same direction and irradiance to the directional light that illuminates surfaces. Point the Bevy light toward the scene. With this disk pass active, set `AtmosphereState.render_disks = false` to keep the visible source counted once.
+
+## Read the disk at different distances
+
+Geometry can occlude the star. As its edge becomes smaller than a pixel, angular coverage distributes its flux across the footprint. Radii must be positive and at most 0.1 radians. Within that range the small-angle approximation differs from the projected integral by less than 0.5%.
+
+The atmosphere can attenuate two coloured sources independently. Source values are linear, without camera exposure. The uniform disk model omits limb darkening.
+
+## Verify total flux
+
+```sh
+cargo test --locked --test atmosphere_luts -- --include-ignored --test-threads=1
+```
+
+The GPU fixture integrates six apparent disk sizes and checks that the contributions from two differently coloured sources add linearly.

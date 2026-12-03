@@ -1,15 +1,48 @@
-# Gaussian dielectric surfaces
+# Shade a rough dielectric
 
-`GaussianDielectric::new(ior, rms_slope, mask)` accepts IOR 1..7/3 and total RMS slope .025..1. The IOR ceiling follows the deferred UNORM8 reflectance encoding; larger values would silently disagree with ray shading. Mask alpha selects optics; RGB may retain a normal map. Attach `GaussianMaterial` for raster and register the same extension in `GaussianRayMaterials` for its `RaytracingMaterial3d` proxy. The caller owns entry lifetime. `SurfaceDetail` accepts identical parameters/mask; register both ray maps. Solarik deferred lighting uses the model; Bevy forward lighting retains GGX. Clearcoat is unavailable on these materials.
+Use a Gaussian dielectric for a nonmetal surface whose roughness is specified as an RMS slope. A mask lets a single surface carry patches of that finish.
 
-The Gaussian NDF and correlated Smith masking follow [Heitz 2014](https://jcgt.org/published/0003/02/03/paper.pdf), including the equation 69 Lambda approximation. Alpha squared is total slope variance. The shader returns the single-scatter BRDF times incoming cosine. GGX VNDF remains a full-support importance proposal with its own PDF. It is not the evaluated distribution. No Gaussian multiple-scattering compensation is provided.
+## Bind the finish to a mesh
 
-Fresnel uses the exact air-to-dielectric unpolarized equations in [PBRT4](https://www.pbr-book.org/4ed/Reflection_Models/Specular_Reflection_and_Transmission). Bevy's scalar reflectance r encodes sqrt(F0)=.4r, giving eta=(1+.4r)/(1-.4r). The gbuffer quantizes reflectance, perceptual roughness and coverage to 8 bits. Deferred flag bit3 assigns props.a to Gaussian coverage. Filtered boundary texels blend parameters and distributions as an effective surface, not exact areal transport. Diffuse attenuation uses smooth-interface transmission as an approximation.
+Pass the mesh entity, its existing `StandardMaterial` and the mask texture to this function. One registration keeps the raster material and the matching ray material together.
 
-`cargo test --test gaussian -- --include-ignored --test-threads=1` reads production WGSL results back from Vulkan: Fresnel, NDF normalization, slope second moment and reciprocity. Serialize with all builds and captures. Existing foliage/view-facing fixtures include the same library with Gaussian weight zero, preserving their original cases.
+```rust
+use bevy::prelude::*;
+use bevy_solarik::{
+    gaussian::GaussianDielectric,
+    material::{MaterialModel, MaterialRegistration},
+};
 
-Direct-light visibility moves the numerical ray origin along the normal by max(1 mm, 8 epsilon_f32 max(abs(position))). This makes the outward displacement representable for camera-relative rigid geometry at orbital distances. It does not move the shading point. The production `ray_offset` GPU test checks displacement through 10 Mm; close-camera geometry retains millimetric offsets. This is an empirical floating-point allowance, not a complete triangle/transform error proof. Arbitrarily scaled or sheared geometry needs the full error propagation described by [NVIDIA](https://developer.nvidia.com/blog/solving-self-intersection-artifacts-in-directx-raytracing/). The native matched grazing fixture rejects self-shadow teeth; mesh refinement alone did not fix them.
+fn coat(world: &mut World, mesh: Entity, base: Handle<StandardMaterial>, mask: Handle<Image>) {
+    let finish = GaussianDielectric::new(1.5, 0.12, mask).expect("valid IOR and RMS slope");
+    let material = MaterialRegistration::new(world, base, MaterialModel::Gaussian(finish))
+        .expect("the base exists and has not already been registered");
+    assert!(material.bind(world, mesh));
+}
+```
+
+Use a ray-enabled mesh. The mask alpha selects the finish. RGB may still hold its normal map. Share the registration when several entities use the same base.
+
+## Choose the inputs
+
+| Input | Accepted range | Visible effect |
+| --- | --- | --- |
+| Index of refraction | 1 to 7/3 | Controls Fresnel reflection. At 1.5 a smooth air interface reflects about 4% at normal incidence. |
+| Total RMS slope | 0.025 to 1 | Larger slopes spread the highlight. |
+| Mask alpha | 0 to 1 | Blends the response at the finish boundary. |
+
+The deferred buffer stores reflectance, roughness and coverage at 8-bit precision. Bevy’s forward path retains its standard GGX response. Clearcoat and multiple-scattering compensation are outside this model.
+
+## Check a grazing highlight
+
+The shader evaluates a Gaussian slope distribution, correlated Smith masking and exact unpolarized dielectric Fresnel. A GGX visible-normal proposal samples directions. The GPU checks normalization, slope variance, reciprocity and Fresnel. [Masking model](https://jcgt.org/published/0003/02/03/paper.pdf) · [Fresnel equations](https://www.pbr-book.org/4ed/Reflection_Models/Specular_Reflection_and_Transmission).
+
+```sh
+cargo test --locked --test gaussian --test ray_offset -- --include-ignored --test-threads=1
+```
 
 ## Native depth evidence
 
-`DepthProbePlugin` is an opt-in, single-view fixture facility. Add COPY_SRC to the camera depth texture usage and disable MSAA. `DepthProbe.ticket` labels the requested state; an asynchronous `DepthRow` returns the centre scanline and dimensions. The WebGPU copy covers the full depth subresource, then retains only that row. One copy may be pending at a time. The fixture must wait for the matching ticket before using the data. Production applications should not install this debug plugin: full-resolution staging copies cost bandwidth. Geometric silhouette checks can then use actual positive reversed-Z depth instead of mistaking dark reflected radiance for missing geometry.
+A dark line at a grazing angle can be a shadow on existing geometry. For a diagnostic capture install `DepthProbePlugin`, enable `COPY_SRC` on the depth texture and turn off MSAA. Request a ticket and wait for its matching `DepthRow`. A positive reversed-Z value on the centre scanline establishes that geometry covered the pixel.
+
+The direct-light offset uses the larger of 1 mm and eight floating-point epsilons times the largest position coordinate. Its tests reach 10 Mm on rigid geometry. Full-resolution debug readbacks have a bandwidth cost.

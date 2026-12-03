@@ -133,9 +133,23 @@ pub struct SolarikReflectionAntialiasing;
 
 /// Enables ray-traced lighting on a 3D camera.
 ///
-/// Add this component to your game's `Camera3d` alongside `Msaa::Off` and
-/// `CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING)`.
-/// Solarik adds HDR and the prepasses it needs to light the scene.
+/// The lighting pass writes to the camera’s main texture. Turn off MSAA and
+/// allow storage writes when you add the camera. Solarik supplies HDR, depth,
+/// motion vectors and the deferred prepass.
+///
+/// ```
+/// use bevy_camera::{Camera3d, CameraMainTextureUsages};
+/// use bevy_render::{render_resource::TextureUsages, view::Msaa};
+/// use bevy_solarik::prelude::SolarikLighting;
+///
+/// # let mut world = bevy_ecs::world::World::new();
+/// world.spawn((
+///     Camera3d::default(),
+///     SolarikLighting::default(),
+///     Msaa::Off,
+///     CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING),
+/// ));
+/// ```
 #[derive(Component, Reflect, Clone)]
 #[reflect(Component, Default, Clone)]
 #[require(
