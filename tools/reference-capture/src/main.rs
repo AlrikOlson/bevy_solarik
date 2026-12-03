@@ -3,7 +3,7 @@ mod capture;
 mod coverage;
 mod gpu_time;
 mod output;
-mod scene;
+use solarik_reference::scene;
 
 use bevy::prelude::UVec2;
 use capture::{EXPOSURE, Mode, Renderer};

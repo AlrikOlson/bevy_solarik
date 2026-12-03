@@ -42,7 +42,12 @@ impl Subject {
 #[derive(Component)]
 pub struct SceneObject;
 
-pub(super) fn ray_mesh(world: &mut World, mut mesh: Mesh) -> Result<Handle<Mesh>> {
+/// The sheet on the drafting pad, which a game can edit independently of the notebooks.
+#[derive(Component)]
+pub struct DeskSheet;
+
+/// Give a scene mesh the index format and tangents used by its ray-traced instance.
+pub fn ray_mesh(world: &mut World, mut mesh: Mesh) -> Result<Handle<Mesh>> {
     if let Some(Indices::U16(indices)) = mesh.indices() {
         mesh.insert_indices(Indices::U32(
             indices.iter().copied().map(u32::from).collect(),
@@ -60,14 +65,16 @@ fn place(
     mesh: &Handle<Mesh>,
     material: &Handle<StandardMaterial>,
     transform: Transform,
-) {
-    world.spawn((
-        SceneObject,
-        Mesh3d(mesh.clone()),
-        RaytracingMesh3d(mesh.clone()),
-        MeshMaterial3d(material.clone()),
-        transform,
-    ));
+) -> Entity {
+    world
+        .spawn((
+            SceneObject,
+            Mesh3d(mesh.clone()),
+            RaytracingMesh3d(mesh.clone()),
+            MeshMaterial3d(material.clone()),
+            transform,
+        ))
+        .id()
 }
 
 fn material(
@@ -205,7 +212,7 @@ fn desk(world: &mut World) -> Result<()> {
             Transform::from_translation(xyz.into())
                 .with_rotation(Quat::from_rotation_y(angle))
                 .with_scale(scale.into()),
-        );
+        )
     };
     block(world, &wood, [0.0, -0.12, 0.0], [14.0, 0.24, 4.0], 0.0);
     block(world, &wall, [0.0, 2.4, -1.65], [24.0, 5.0, 0.1], 0.0);
@@ -284,7 +291,8 @@ fn desk(world: &mut World) -> Result<()> {
     );
     // A drafting pad with a ruled sheet, a pencil and two clothbound notebooks.
     block(world, &ink, [0.38, 0.022, 0.26], [0.89, 0.04, 0.64], 0.0);
-    block(world, &paper, [0.38, 0.048, 0.26], [0.85, 0.014, 0.61], 0.0);
+    let sheet = block(world, &paper, [0.38, 0.048, 0.26], [0.85, 0.014, 0.61], 0.0);
+    world.entity_mut(sheet).insert(DeskSheet);
     for i in 0..5 {
         block(
             world,

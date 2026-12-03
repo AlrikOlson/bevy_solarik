@@ -70,6 +70,26 @@ cargo run --locked -p solarik-reference -- --scene calibration --mode reference 
 
 The two seeds produced RGB RMSE of 0.1355 and 0.1326 against a predicted 0.1273. The manifest estimates error from independent seeds. Two seeds give a coarse estimate. [Area-light radiance](https://pbr-book.org/4ed/Light_Sources/Area_Lights) · [OpenEXR channels](https://openexr.com/en/latest/TechnicalIntroduction.html).
 
+## Play the desk
+
+Run the windowed game on a device with ray queries and GPU timestamps. This command opens a 1280 × 720 view, replays a camera move and presses Space at frame 32. Keep the window visible. The output directory must be new.
+
+```sh
+cargo run --locked --release -p solarik-reference --features playback --example desk_playback -- --profile low --path approach --launch cold --capture --out target/desk-play-1
+```
+
+**1. Watch the pencil on the pad.** The camera stops moving before the input so you can see the colour of the paper under the lamp.
+
+![Cream paper beneath a yellow pencil, with clothbound notebooks behind it](images/desk-paper-white.jpg)
+
+**2. Follow the same sheet after the edit.** The game gives the sheet a blue material. Look for the yellow pencil against the blue sheet and the cream page edges in the notebooks.
+
+![The same view with blue paper under the pencil and cream pages in the notebooks](images/desk-paper-blue.jpg)
+
+Open `report.json` in the output directory. It includes every CPU and GPU frame time, the intervals between submissions, peak GPU allocations and the first frame in which the paper reaches half its settled colour change. The game saves 15 window images when you pass `--capture`. It encodes them after play.
+
+Run the command again with `--launch warm` and a new output directory. Omit `--capture` to time the same motion without reading images back. Choose `--profile full` for 1920 × 1080 and `--path crossing` for the second approach and seed.
+
 ## Frame budgets for play
 
 The drafting desk also serves as a test of how the game responds while you move. These targets were set on December 3, 2026 for an Apple M5 Max running native Metal on macOS 26.5.2. At revision `0d45a0d`, the fixed 256 × 160 desk capture took a median 15.55 ms per update and GPU wait for seed 17. A windowed game at 1080p has a different workload.
@@ -84,7 +104,7 @@ The drafting desk also serves as a test of how the game responds while you move.
 | First visible paper edit | 2 frames and 50 ms | 2 frames and 100 ms |
 | First lit frame after launch, cold / warm process | 4 s / 2 s | 4 s / 2 s |
 
-Both profiles use Bevy temporal antialiasing and the realtime lighting defaults. Start the game twice per condition. The first launch pays for any work missing from the system’s caches. A second process starts with those caches warm. Keep the first launch, the largest frame times and any missed targets in the results.
+Both profiles use Bevy temporal antialiasing and the realtime lighting defaults. Start a fresh game for each condition, then restart it immediately for the warm run. Each process creates its own GPU resources. The operating system and driver manage their caches across launches. Gameplay timing starts after 16 lighting frames.
 
 Follow the numbered game frames. Approach the desk, hold the view from frame 24 through 47, and change the paper at frame 32. Cut to a second view at frame 72. In the held-out replay the camera approaches from the opposite side with a different sampling seed. By the fourth frame after the cut, a tracked edge should land within two output pixels of its settled position. Compare the same replay with image capture on and off.
 
