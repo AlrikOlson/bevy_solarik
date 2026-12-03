@@ -47,5 +47,4 @@ The original comparison used the separate Bistro rig and baseline `d6c22c7`. Its
 PHOTO_MODES="solari solari_raw" PHOTO_TAG=sky_baseline_140 SCENE_DIAG=1 bevy-sponza/tools/photometry.sh bistro 140
 cargo build --manifest-path bevy-sponza/Cargo.toml --release --locked
 PHOTO_MODES="solari solari_raw" PHOTO_TAG=sky_final_140 SCENE_DIAG=1 bevy-sponza/tools/photometry.sh bistro 140
-python .magistr/verify-sky-sampling.py
 ```
