@@ -15,9 +15,9 @@ mod material_cost;
 fn forest_scale_sparse_publication_copies_changed_records_only() {
     use bevy_render::render_resource::StorageBufferUploadBatch;
     bevy_platform::future::block_on(async {
+        // The forest copy needs one large allocation. Each readback copies a pair of records.
         let limits = wgpu::Limits {
             max_buffer_size: 512 * 1024 * 1024,
-            max_storage_buffer_binding_size: 512 * 1024 * 1024,
             ..Default::default()
         };
         let (device, queue) = device_with_limits(limits).await;
