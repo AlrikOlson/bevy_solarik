@@ -4,3 +4,24 @@ target/
 *.rs.bk
 __pycache__
 .workbench
+
+# ── magistr managed ── DO NOT EDIT between markers ──
+.magistr/workspace/
+.magistr/scope/
+.magistr/loop-state.json
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+/target/
+**/*.rs.bk
+# ── end magistr ──
+
+.claude
+.agents
+.codex
+.magistr
+.mcp.json
+AGENTS.md
+CLAUDE.md
