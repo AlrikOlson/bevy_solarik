@@ -51,4 +51,13 @@ In code, explain a reason the next maintainer needs, such as which frame owns a 
 
 ## Credit contributors and assets
 
-Keep license notices and attribution for copied code. For a public scene or illustration, record asset rights, scale, materials, capture settings and the cost of the version the game loads. Inspect props from the closest view used in the guide, including objects visible only in a reflection.
+If you change a pictured object, start with the source that placed it in the scene.
+
+| Object you see | Where to edit it |
+| --- | --- |
+| Green lamp, ruled paper or notebooks | The [drafting desk](tools/reference-capture/src/scene.rs) builds the lamp and tags the sheet so the game can change its colour. |
+| Bulbs and bottles in the dressing mirror | The [dressing stations](tools/reference-capture/src/scene/vanity.rs) place two facing counters. The burgundy bottle sits on the rear counter. Look for it in the mirror. |
+| Striped window, leaf or box lantern | The [guide scenes](tools/reference-capture/examples/guide_frames/studio.rs) set the geometry and light for those pictures. |
+| The knight in the README | The [chess example](tools/reference-capture/examples/guide_frames/chess.rs) places the pieces and builds the studio. The [capture instructions](docs/readme-captures.md#get-the-chess-set) identify the original artists, download and license. |
+
+For a new model, give its dimensions in metres, name the material slots a game can edit, and record the triangle count and texture memory of the version it loads. Include a wide view for placement and a close view of the part a reader will inspect. Keep contributor and license notices with the work, including the source of any model or image you adapt.
