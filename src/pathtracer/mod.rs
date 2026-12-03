@@ -2,6 +2,10 @@ mod extract;
 mod node;
 mod prepare;
 
+#[cfg(test)]
+#[path = "../../tests/support/reference_view_history.rs"]
+mod history_tests;
+
 use crate::SolarikPlugins;
 use bevy_app::{App, Plugin};
 use bevy_asset::embedded_asset;
@@ -13,11 +17,11 @@ use bevy_core_pipeline::{
 use bevy_ecs::{component::Component, reflect::ReflectComponent, schedule::IntoScheduleConfigs};
 use bevy_reflect::{Reflect, std_traits::ReflectDefault};
 use bevy_render::{
-    ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems, renderer::RenderDevice,
+    Render, RenderApp, RenderStartup, RenderSystems, extract_component::ExtractComponentPlugin,
+    renderer::RenderDevice, view::ResolveCompositingSpaces,
 };
-use extract::extract_pathtracer;
 use node::{init_pathtracer_pipelines, pathtracer};
-use prepare::prepare_pathtracer_accumulation_texture;
+use prepare::prepare_pathtracer_history;
 use tracing::warn;
 
 /// Non-realtime pathtracing.
@@ -29,6 +33,7 @@ pub struct PathtracingPlugin;
 impl Plugin for PathtracingPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "pathtracer.wesl");
+        app.add_plugins(ExtractComponentPlugin::<Pathtracer>::default());
     }
 
     fn finish(&self, app: &mut App) {
@@ -46,10 +51,11 @@ impl Plugin for PathtracingPlugin {
 
         render_app
             .add_systems(RenderStartup, init_pathtracer_pipelines)
-            .add_systems(ExtractSchedule, extract_pathtracer)
             .add_systems(
                 Render,
-                prepare_pathtracer_accumulation_texture.in_set(RenderSystems::PrepareResources),
+                prepare_pathtracer_history
+                    .in_set(RenderSystems::CreateViews)
+                    .before(ResolveCompositingSpaces),
             )
             .add_systems(
                 Core3d,
@@ -65,5 +71,6 @@ impl Plugin for PathtracingPlugin {
 #[reflect(Component, Default, Clone)]
 #[require(Hdr)]
 pub struct Pathtracer {
+    /// Start a new estimate on the next dispatch. Set this after changing the scene.
     pub reset: bool,
 }

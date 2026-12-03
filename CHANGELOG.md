@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Each reference camera now retains its own scene-linear samples. Split-screen views draw in the correct viewport, exposure changes apply on the next dispatch, and a camera reset survives a skipped frame. [Workshop screenshot comparison and GPU checks](docs/pathtracer-convergence.md#camera-history-and-exposure).
+
 - Polished dielectrics and partial metals now preserve both their diffuse color and sharp reflections in ray-traced lighting. The reference and realtime paths track each sampled mirror event through straight glass, and rough Fresnel evaluation handles GPU rounding at normal incidence. [Measurements and GPU reproduction](docs/mixed-scattering.md).
 
 - Reference and realtime glossy paths now preserve bright indirect radiance during Russian roulette. Black paths terminate cleanly, and saturated colors use their strongest channel to determine survival. [GPU measurements](docs/pathtracer-convergence.md#path-survival-under-a-unit-sky).

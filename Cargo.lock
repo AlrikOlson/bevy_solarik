@@ -1103,6 +1103,7 @@ dependencies = [
  "bytemuck",
  "derive_more",
  "futures-lite",
+ "image",
  "serde_json",
  "tracing",
  "wesl",

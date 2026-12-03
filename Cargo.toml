@@ -36,6 +36,7 @@ bevy_render = { path = "vendor/bevy_render" }
 bevy_pbr = { path = "vendor/bevy_pbr" }
 
 [dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["hdr"] }
 bevy_shape = "=0.20.0"
 wgpu = { version = "=30.0.1", default-features = false, features = ["std", "vulkan", "wgsl"] }
 futures-lite = "2"

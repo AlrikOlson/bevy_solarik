@@ -44,6 +44,7 @@ enable wgpu_ray_query;
 @group(1) @binding(0) var accumulation_texture: texture_storage_2d<rgba32float, read_write>;
 @group(1) @binding(1) var view_output: texture_storage_2d<rgba16float, write>;
 @group(1) @binding(2) var<uniform> view: View;
+@group(1) @binding(3) var<uniform> restart_history: u32;
 
 @compute @workgroup_size(8, 8, 1)
 fn pathtrace(@builtin(global_invocation_id) global_id: vec3<u32>) {
@@ -51,7 +52,10 @@ fn pathtrace(@builtin(global_invocation_id) global_id: vec3<u32>) {
         return;
     }
 
-    let old_color = textureLoad(accumulation_texture, global_id.xy);
+    var old_color = vec4f(0.0);
+    if restart_history == 0u {
+        old_color = textureLoad(accumulation_texture, global_id.xy);
+    }
 
     // Setup RNG
     let pixel_index = global_id.x + global_id.y * u32(view.viewport.z);
@@ -191,15 +195,13 @@ fn pathtrace(@builtin(global_invocation_id) global_id: vec3<u32>) {
         }
     }
 
-    // Camera exposure
-    radiance *= view.exposure;
-
-    // Accumulation over time via running average
+    // The film stores scene-linear radiance. Exposure belongs to this presentation.
     let new_color = mix(old_color.rgb, radiance, 1.0 / (old_color.a + 1.0));
     textureStore(accumulation_texture, global_id.xy, vec4(new_color, old_color.a + 1.0));
-    textureStore(view_output, global_id.xy, vec4(new_color, 1.0));
+    let output_pixel = vec2u(view.viewport.xy) + global_id.xy;
+    textureStore(view_output, output_pixel, vec4(new_color * view.exposure, 1.0));
 @if(PATHTRACER_DEBUG_SAMPLE_COUNT) {
-    textureStore(view_output, global_id.xy, vec4(encode_sample_count(old_color.a + 1.0), 1.0));
+    textureStore(view_output, output_pixel, vec4(encode_sample_count(old_color.a + 1.0), 1.0));
 }
 }
 

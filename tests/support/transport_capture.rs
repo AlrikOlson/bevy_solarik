@@ -100,14 +100,26 @@ pub async fn render(
                 visits.as_entire_binding(),
             )),
         });
+        let film_view = accumulation.create_view(&Default::default());
+        let hdr_view = hdr.create_view(&Default::default());
+        let mut entries =
+            BindGroupEntries::sequential((&film_view, &hdr_view, view.as_entire_binding()))
+                .to_vec();
+        let restart = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("first reference sample"),
+            contents: bytemuck::bytes_of(&1u32),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        if entry == "pathtrace" {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 3,
+                resource: restart.as_entire_binding(),
+            });
+        }
         let view_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &pipeline.get_bind_group_layout(1),
-            entries: &BindGroupEntries::sequential((
-                &accumulation.create_view(&Default::default()),
-                &hdr.create_view(&Default::default()),
-                view.as_entire_binding(),
-            )),
+            entries: &entries,
         });
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("linear radiance and ray counts"),

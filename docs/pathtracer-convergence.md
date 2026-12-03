@@ -145,3 +145,55 @@ Setting `SOLARIK_ROULETTE_CAPTURE` to a directory also saves both linear RGB
 images as Portable Float Maps. The fixture isolates path termination with
 prescribed intersections and scattering. The September Bistro captures used
 a different scene, renderer revision and backend.
+
+## Camera history and exposure
+
+On December 2, 2026, two reference cameras rendered a workbench and a machine
+aisle from a photographed HDR workshop. Both used a 480 × 300 viewport on
+one target. After seven samples at unit exposure, the workbench camera's
+exposure increased to four for sample eight. The aisle camera stayed at one.
+The comparison uses the reference kernel from `d7dd9dc` and the corrected
+kernel on Apple M5 Max Metal. The environment, camera matrices, dispatch order
+and display transform were identical.
+
+![GPU screenshots of both workshop cameras before and after the history fix](images/reference-workshop-views.png)
+
+The old kernel wrote both images at the target origin and retained seven
+samples at the old brightness. The corrected kernel writes each viewport at
+its target offset and applies the current exposure to the scene-linear film.
+The example uses a CC0 environment photographed by Dimitrios Savva and
+processed by Jarod Guest. Scene intersections are controlled so the image
+isolates the camera and film. [Workshop source](https://polyhaven.com/a/workshop).
+
+A separate GPU check reads the RGBA32F film and RGBA16F output. Reordering
+two equal-size views previously mixed two samples from the blue camera into
+the orange camera's third sample. With per-view storage, the orange film
+retained `[0.5, 0.125, 0]`. At fourfold exposure the HDR output read
+`[2.0, 0.5, 0]` on the next dispatch. An explicit reset pulse survived a
+skipped dispatch and resumed at one sample. Lens, pose, resize, reactivation,
+component removal and despawn also restarted the affected camera. Moving a
+viewport without changing its size retained its samples.
+
+Run the numerical and diagnostic viewport controls on a compute adapter with
+read-write RGBA32F storage. Set `SOLARIK_VIEW_CAPTURE` to a JSON file to save
+the numerical readbacks.
+
+```sh
+cargo test --locked -p bevy_solarik --lib independent_camera_films -- --ignored
+cargo test --locked -p bevy_solarik --lib sample_count_uses_each_viewport_origin -- --ignored
+```
+
+To reproduce the workshop pair, run these commands from the checkout. Each
+PPM contains the full 960 × 300 target after frame eight. Both captures use
+the same per-channel Reinhard mapping and sRGB encoding.
+
+```sh
+mkdir -p target/workshop
+curl -fL https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/workshop_2k.hdr -o target/workshop/source.hdr
+git show d7dd9dc:src/pathtracer/pathtracer.wesl > target/workshop/before.wesl
+export SOLARIK_PANORAMA=target/workshop/source.hdr
+SOLARIK_COMPARISON_SHADER=target/workshop/before.wesl SOLARIK_VIEW_IMAGE=target/workshop/before.ppm \
+  cargo test --locked -p bevy_solarik --lib photographed_workshop_views -- --ignored
+SOLARIK_VIEW_IMAGE=target/workshop/after.ppm \
+  cargo test --locked -p bevy_solarik --lib photographed_workshop_views -- --ignored
+```
