@@ -70,6 +70,26 @@ cargo run --locked -p solarik-reference -- --scene calibration --mode reference 
 
 The two seeds produced RGB RMSE of 0.1355 and 0.1326 against a predicted 0.1273. The manifest estimates error from independent seeds. Two seeds give a coarse estimate. [Area-light radiance](https://pbr-book.org/4ed/Light_Sources/Area_Lights) · [OpenEXR channels](https://openexr.com/en/latest/TechnicalIntroduction.html).
 
+### Check a change in world scale
+
+The panel is 1.7 m wide. At 3 m from the camera it covers 136 horizontal pixels in the 320 × 200 realtime image. The test moves the same Bevy entity along the view direction and keeps the lens fixed.
+
+**1. Move the panel to 6 m.** Its width drops to 68 pixels. The warm rectangle marks the part of the image where the panel emits light.
+
+![A distant emissive panel centred in a 320 by 200 camera frame](images/guides/panel-distant.png)
+
+**2. Double its width and height at 6 m.** It covers 136 pixels again. Move the camera 45 cm sideways and the enlarged panel shifts about 18 pixels. The original panel at 3 m shifts about 36.
+
+![The same panel twice as wide in the same camera frame after a uniform scale edit](images/guides/panel-resized.png)
+
+Run the comparison on a ray-query GPU. Open the files ending in `-display.png` for the views above. The test checks the four panel edges in both the realtime and progressive renderers. [Projection test and Bevy transforms](../tools/reference-capture/src/projection_tests.rs).
+
+```sh
+SOLARIK_PROJECTION_CAPTURE="$PWD/target/panel-motion" cargo test --locked \
+  -p solarik-reference --bin solarik-reference scaling_with_depth_preserves_size_and_changes_parallax \
+  -- --ignored --nocapture
+```
+
 ## Play the desk
 
 Run the windowed game on a device with ray queries and GPU timestamps. This command opens a 1280 × 720 view, replays a camera move and presses Space at frame 32. Keep the window visible. The output directory must be new.
