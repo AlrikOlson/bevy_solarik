@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Polished dielectrics and partial metals now preserve both their diffuse color and sharp reflections in ray-traced lighting. The reference and realtime paths track each sampled mirror event through straight glass, and rough Fresnel evaluation handles GPU rounding at normal incidence. [Measurements and GPU reproduction](docs/mixed-scattering.md).
+
 - Reference and realtime glossy paths now preserve bright indirect radiance during Russian roulette. Black paths terminate cleanly, and saturated colors use their strongest channel to determine survival. [GPU measurements](docs/pathtracer-convergence.md#path-survival-under-a-unit-sky).
 
 - Planetary clouds cast shadows. With a weather map, ray-traced lighting dims a directional light by the cloud its ray crosses on the way to each surface point, and the atmosphere pass dims the sunlight scattered by air below the cloud base the same way. The cloud is looked up where the sun ray meets it, so a shadow lies down-sun of its cloud and further off the lower the sun. Darkness is the flux that leaves the bottom of the cloud, direct and diffuse, from the conservative Eddington slab already used for cloud brightness; a GPU test checks it against that field (within 0.002). A cloud of optical depth 30 under a high sun passes about a third of the light. Shadows are as sharp as the weather map's texels; the built-in noise cover casts none. Composite cost rose by 0.1 to 0.2 ms at 1080p.

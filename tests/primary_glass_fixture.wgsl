@@ -38,7 +38,9 @@ fn resolve_ray_hit_full(ray: Intersection) -> Hit {
 }
 fn shade_surface_path(hit: Hit, wo: vec3f, rng: ptr<function, u32>) -> vec3f { return inputs[2].yzw; }
 fn resolve_material_alpha(material: Material, uv: vec2f) -> f32 { return inputs[0].w; }
-fn trace_glossy_path(pixel: vec2u, surface: ResolvedGPixel, distance: f32, wi: vec3f, pdf: f32, rng: ptr<function, u32>) -> vec3f { return vec3(1.0, 0.0, 0.0); }
+fn trace_glossy_path(pixel: vec2u, surface: ResolvedGPixel, distance: f32, wi: vec3f, pdf: f32, delta: bool, rng: ptr<function, u32>) -> vec3f {
+    return vec3(f32(delta && pdf == 0.0), 0.0, 0.0);
+}
 @compute @workgroup_size(1)
 fn probe() {
     materials[0].flags = select(MATERIAL_FLAG_ALPHA_BLEND, MATERIAL_FLAG_DIFFUSE_BLEND, inputs[3].x > 0.0);

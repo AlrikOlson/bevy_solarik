@@ -8,7 +8,8 @@ struct Material { base_color:vec3<f32>, roughness:f32, metallic:f32, reflectance
 struct ResolvedRayHitFull { world_position:vec3<f32>, world_normal:vec3<f32>, geometric_world_normal:vec3<f32>, material:Material, uv:vec2<f32> }
 struct RawMaterial { flags:u32 }
 struct Ray { kind:u32, instance_custom_data:u32, t:f32 }
-struct Bsdf { wi:vec3<f32>, throughput:vec3<f32>, pdf:f32 }
+struct Bsdf { wi:vec3<f32>, throughput:vec3<f32>, solid_angle_pdf:f32, is_delta:bool }
+fn has_continuous_scattering(m: Material) -> bool { return true; }
 struct Light { radiance:vec3<f32>, inverse_pdf:f32, wi:vec3<f32>, brdf_rays_can_hit:bool, solid_angle_pdf:f32 }
 struct ResolvedLightSample { world_position:vec4<f32> }
 struct LightSample { resolved_light_sample:ResolvedLightSample }
@@ -56,7 +57,7 @@ fn evaluate_brdf(wo:vec3<f32>,wi:vec3<f32>,n:vec3<f32>,m:Material)->vec3<f32> {
 }
 fn evaluate_brdf_pdf(wo:vec3<f32>,wi:vec3<f32>,n:vec3<f32>,m:Material)->f32 { return 1.0; }
 fn evaluate_and_sample_brdf(wo:vec3<f32>,n:vec3<f32>,m:Material,rng:ptr<function,u32>)->Bsdf {
- return Bsdf(vec3(0.0,0.0,1.0),evaluate_brdf(wo,n,n,m),1.0);
+ return Bsdf(vec3(0.0,0.0,1.0),evaluate_brdf(wo,n,n,m),1.0,false);
 }
 fn generate_random_light_sample(rng:ptr<function,u32>)->LightSample { return LightSample(ResolvedLightSample(vec4(0.0,0.0,config[1].x+1.0,1.0))); }
 fn calculate_resolved_light_contribution(s:ResolvedLightSample,p:vec3<f32>,n:vec3<f32>)->Light {

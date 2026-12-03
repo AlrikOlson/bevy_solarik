@@ -11,11 +11,14 @@ import bevy_pbr::render::pbr_functions::calculate_diffuse_color;
 import bevy_pbr::render::pbr_functions::calculate_F0;
 import bevy_pbr::render::utils::rand_f;
 import bevy_pbr::render::utils::rand_u;
-import bevy_render::maths::orthonormalize;
 import bevy_render::maths::PI;
 import bevy_render::view::View;
 import bevy_solarik::scene::brdf::evaluate_brdf;
 import bevy_solarik::scene::brdf::evaluate_specular_brdf;
+import bevy_solarik::scene::brdf::sample_specular_brdf;
+import bevy_solarik::scene::brdf::evaluate_and_sample_brdf;
+import bevy_solarik::scene::brdf::evaluate_brdf_pdf;
+import bevy_solarik::scene::brdf::has_continuous_scattering;
 import bevy_solarik::realtime::surface_path::shade_surface_scattering;
 import bevy_solarik::realtime::gbuffer_utils::gpixel_resolve;
 import bevy_solarik::realtime::gbuffer_utils::ResolvedGPixel;
@@ -23,9 +26,6 @@ import bevy_solarik::scene::sampling::analytic_light_radiance;
 import bevy_solarik::scene::sampling::shade_gi_connection;
 import bevy_solarik::scene::sampling::sample_random_light_transmitted;
 import bevy_solarik::scene::sampling::random_emissive_light_solid_angle_pdf;
-import bevy_solarik::scene::sampling::sample_ggx_vndf;
-import bevy_solarik::scene::sampling::ggx_vndf_pdf;
-import bevy_solarik::scene::sampling::ggx_vndf_sample_invalid;
 import bevy_solarik::scene::sampling::power_heuristic;
 import bevy_solarik::scene::thin_glass::thin_glass_weights;
 import bevy_solarik::scene::thin_glass::sample_thin_glass;
@@ -87,37 +87,17 @@ fn specular_gi(@builtin(global_invocation_id) global_id: vec3<u32>) {
     let wo = wo_unnormalized / wo_length;
 
     var radiance: vec3<f32>;
-    var wi: vec3<f32>;
     if surface.material.roughness > DIFFUSE_GI_REUSE_ROUGHNESS_THRESHOLD {
         // Surface is very rough, reuse the ReSTIR GI reservoir
         let gi_reservoir = gi_reservoirs_a[pixel_index];
-        wi = normalize(gi_reservoir.sample_point_world_position - surface.world_position);
+        let wi = normalize(gi_reservoir.sample_point_world_position - surface.world_position);
         radiance = shade_gi_connection(surface.world_position, surface.world_normal,
             gi_reservoir.sample_point_world_position, gi_reservoir.radiance, gi_reservoir.unbiased_contribution_weight);
+        radiance *= evaluate_specular_brdf(wo, wi, surface.world_normal, surface.material);
     } else {
-        // Surface is glossy or mirror-like, trace a new path
-        let TBN = orthonormalize(surface.world_normal);
-        let T = TBN[0];
-        let B = TBN[1];
-        let N = TBN[2];
-        let wo_tangent = vec3(dot(wo, T), dot(wo, B), dot(wo, N));
-        let wi_tangent = sample_ggx_vndf(wo_tangent, surface.material.roughness, &rng);
-        if ggx_vndf_sample_invalid(wi_tangent) {
-            wi = vec3(0.0);
-            radiance = vec3(0.0);
-        } else {
-            wi = wi_tangent.x * T + wi_tangent.y * B + wi_tangent.z * N;
-            let pdf = ggx_vndf_pdf(wo_tangent, wi_tangent, surface.material.roughness);
-
-            radiance = trace_glossy_path(global_id.xy, surface, wo_length, wi, pdf, &rng);
-            if surface.material.roughness > MIRROR_ROUGHNESS_THRESHOLD {
-                radiance /= pdf;
-            }
-        }
+        radiance = trace_primary_specular(global_id.xy, surface, wo, wo_length, &rng);
     }
-
-    let brdf = evaluate_specular_brdf(wo, wi, surface.world_normal, surface.material);
-    radiance *= brdf * view.exposure;
+    radiance *= view.exposure;
 
     var pixel_color = textureLoad(view_output, global_id.xy);
     pixel_color += vec4(radiance, 0.0);
@@ -128,7 +108,14 @@ fn specular_gi(@builtin(global_invocation_id) global_id: vec3<u32>) {
 }
 }
 
-fn trace_glossy_path(pixel_id: vec2<u32>, primary_surface: ResolvedGPixel, initial_ray_t: f32, initial_wi: vec3<f32>, initial_p_bounce: f32, rng: ptr<function, u32>) -> vec3<f32> {
+fn trace_primary_specular(pixel: vec2u, surface: ResolvedGPixel, wo: vec3f, distance: f32, rng: ptr<function, u32>) -> vec3f {
+    let next = sample_specular_brdf(wo, surface.world_normal, surface.material, rng);
+    if all(next.throughput <= vec3(0.0)) { return vec3(0.0); }
+    return next.throughput * trace_glossy_path(pixel, surface, distance, next.wi,
+        next.solid_angle_pdf, next.is_delta, rng);
+}
+
+fn trace_glossy_path(pixel_id: vec2<u32>, primary_surface: ResolvedGPixel, initial_ray_t: f32, initial_wi: vec3<f32>, initial_p_bounce: f32, initial_is_delta: bool, rng: ptr<function, u32>) -> vec3<f32> {
     var radiance = vec3(0.0);
     var throughput = vec3(1.0);
 
@@ -143,7 +130,7 @@ fn trace_glossy_path(pixel_id: vec2<u32>, primary_surface: ResolvedGPixel, initi
         0.0, primary_surface.material.roughness);
 }
     var glass_interactions = 0u;
-    var delta_reflection = false;
+    var delta_reflection = initial_is_delta;
     var analytic_owned = primary_surface.material.roughness <= SPECULAR_GI_FOR_DI_ROUGHNESS_THRESHOLD;
 
 @if(DLSS_RR_GUIDE_BUFFERS) {
@@ -190,9 +177,8 @@ fn trace_glossy_path(pixel_id: vec2<u32>, primary_surface: ResolvedGPixel, initi
             if glass_interactions >= 32u { break; }
             glass_interactions += 1u;
             let alpha = clamp(scene_hit_alpha(ray, ray_hit.uv), 0.0, 1.0);
-            let emission_weight = select(
-                emissive_mis_weight(i, primary_surface.material.roughness, p_bounce, ray_hit, previous_scatter_position),
-                1.0, delta_reflection);
+            let emission_weight = emissive_mis_weight(delta_reflection, i, primary_surface.material.roughness,
+                p_bounce, ray_hit, previous_scatter_position);
             radiance += throughput * emission_weight * alpha * emitted_radiance(ray_hit.material, -wi);
             let weights = thin_glass_weights(-wi, ray_hit.geometric_world_normal,
                 ray_hit.material.base_color, alpha, ray_hit.material.reflectance);
@@ -221,26 +207,17 @@ fn trace_glossy_path(pixel_id: vec2<u32>, primary_surface: ResolvedGPixel, initi
         }
         glass_interactions = 0u;
 
-        let TBN = orthonormalize(ray_hit.world_normal);
-        let T = TBN[0];
-        let B = TBN[1];
-        let N = TBN[2];
-
         let wo = -wi;
-        let wo_tangent = vec3(dot(wo, T), dot(wo, B), dot(wo, N));
 
         // Add emissive contribution
-        let mis_weight = select(emissive_mis_weight(i, primary_surface.material.roughness, p_bounce, ray_hit, previous_scatter_position), 1.0, delta_reflection);
+        let mis_weight = emissive_mis_weight(delta_reflection, i, primary_surface.material.roughness, p_bounce, ray_hit, previous_scatter_position);
         radiance += throughput * mis_weight * emitted_radiance(ray_hit.material, -wi);
-
-        // Should not perform NEE for mirror-like surfaces
-        let surface_perfect_mirror = ray_hit.material.roughness <= MIRROR_ROUGHNESS_THRESHOLD && ray_hit.material.metallic > 0.9999;
 
         // Primary surface replacement for perfect mirrors
         // https://developer.nvidia.com/blog/rendering-perfect-reflections-and-refractions-in-path-traced-games/#primary_surface_replacement
 @if(DLSS_RR_GUIDE_BUFFERS) {
         if !psr_finished && primary_surface.material.roughness <= MIRROR_ROUGHNESS_THRESHOLD && primary_surface.material.metallic > 0.9999 {
-            if surface_perfect_mirror {
+            if ray_hit.material.roughness <= MIRROR_ROUGHNESS_THRESHOLD && ray_hit.material.metallic > 0.9999 {
                 mirror_rotations = mirror_rotations * reflection_matrix(ray_hit.world_normal);
             } else {
                 psr_finished = true;
@@ -266,35 +243,33 @@ fn trace_glossy_path(pixel_id: vec2<u32>, primary_surface: ResolvedGPixel, initi
             let diffuse_brdf = ray_hit.material.base_color / PI;
             radiance += throughput * diffuse_brdf * query_world_cache(ray_hit.world_position, ray_hit.geometric_world_normal, view.world_position, ray.t, WORLD_CACHE_CELL_LIFETIME, rng);
             break;
-        } else if !surface_perfect_mirror {
+        } else if has_continuous_scattering(ray_hit.material) {
             // Sample direct lighting (NEE)
             let shadow_sample = sample_random_light_transmitted(ray_hit.world_position,
                 ray_hit.world_normal, ray_hit.geometric_world_normal, rng);
             let direct_lighting = shadow_sample.light;
             let direct_lighting_brdf = evaluate_brdf(wo, direct_lighting.wi, ray_hit.world_normal, ray_hit.material);
-            let mis_weight = nee_mis_weight(direct_lighting.solid_angle_pdf, direct_lighting.brdf_rays_can_hit, wo_tangent, direct_lighting.wi, ray_hit, TBN, shadow_sample.continuation_probability);
+            var mis_weight = 1.0;
+            if direct_lighting.brdf_rays_can_hit {
+                let pdf = evaluate_brdf_pdf(wo, direct_lighting.wi, ray_hit.world_normal, ray_hit.material);
+                mis_weight = power_heuristic(direct_lighting.solid_angle_pdf, pdf * shadow_sample.continuation_probability);
+            }
             radiance += throughput * mis_weight * direct_lighting.radiance * direct_lighting.inverse_pdf * direct_lighting_brdf;
         }
 
+        let next = evaluate_and_sample_brdf(wo, ray_hit.world_normal, ray_hit.material, rng);
+        throughput *= next.throughput;
+        if all(throughput <= vec3(0.0)) { break; }
 @if(RAY_MATERIAL_FOOTPRINTS) {
-        cone = scatter_ray_cone(cone, ray_hit.normal_spread, ray_hit.material.roughness);
+        cone = scatter_ray_cone(cone, ray_hit.normal_spread, next.sampled_roughness);
 }
-        // Sample new ray direction from the GGX BRDF for next bounce
-        let wi_tangent = sample_ggx_vndf(wo_tangent, ray_hit.material.roughness, rng);
-        if ggx_vndf_sample_invalid(wi_tangent) { break; }
-        wi = wi_tangent.x * T + wi_tangent.y * B + wi_tangent.z * N;
-        ray_origin = ray_hit.world_position + (ray_hit.geometric_world_normal * RAY_T_MIN);
-
-        // Update throughput for next bounce
-        p_bounce = ggx_vndf_pdf(wo_tangent, wi_tangent, ray_hit.material.roughness);
-        throughput *= evaluate_brdf(wo, wi, N, ray_hit.material);
-        if ray_hit.material.roughness > MIRROR_ROUGHNESS_THRESHOLD {
-            throughput /= p_bounce;
-        }
-        path_roughness += ray_hit.material.roughness;
+        wi = next.wi;
+        ray_origin = offset_thin_glass_ray(ray_hit.world_position, ray_hit.geometric_world_normal, wi, RAY_T_MIN);
+        p_bounce = next.solid_angle_pdf;
+        path_roughness += next.sampled_roughness;
         previous_scatter_position = ray_hit.world_position;
-        delta_reflection = surface_perfect_mirror;
-        analytic_owned = surface_perfect_mirror;
+        delta_reflection = next.is_delta;
+        analytic_owned = next.is_delta;
         i += 1u;
 
         if !apply_russian_roulette(&throughput, i, rand_u(rng)) { break; }
@@ -303,7 +278,8 @@ fn trace_glossy_path(pixel_id: vec2<u32>, primary_surface: ResolvedGPixel, initi
     return radiance;
 }
 
-fn emissive_mis_weight(i: u32, initial_roughness: f32, p_bounce: f32, ray_hit: ResolvedRayHitFull, previous_position: vec3<f32>) -> f32 {
+fn emissive_mis_weight(delta: bool, i: u32, initial_roughness: f32, p_bounce: f32, ray_hit: ResolvedRayHitFull, previous_position: vec3<f32>) -> f32 {
+    if delta { return 1.0; }
     if i != 0u {
         let p_light = random_emissive_light_solid_angle_pdf(ray_hit, previous_position);
         return power_heuristic(p_bounce, p_light);
@@ -315,20 +291,6 @@ fn emissive_mis_weight(i: u32, initial_roughness: f32, p_bounce: f32, ray_hit: R
             return 0.0;
         }
     }
-}
-
-fn nee_mis_weight(p_light: f32, brdf_rays_can_hit: bool, wo_tangent: vec3<f32>, wi: vec3<f32>, ray_hit: ResolvedRayHitFull, TBN: mat3x3<f32>, continuation_probability: f32) -> f32 {
-    if !brdf_rays_can_hit {
-        return 1.0;
-    }
-
-    let T = TBN[0];
-    let B = TBN[1];
-    let N = TBN[2];
-    let wi_tangent = vec3(dot(wi, T), dot(wi, B), dot(wi, N));
-
-    let p_bounce = ggx_vndf_pdf(wo_tangent, wi_tangent, ray_hit.material.roughness);
-    return power_heuristic(p_light, p_bounce * continuation_probability);
 }
 
 // https://en.wikipedia.org/wiki/Householder_transformation

@@ -38,7 +38,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {
         && abs(foliage_solid_angle_pdf(0.25,4.0,0.5)-2.0)<0.00001
         && foliage_solid_angle_pdf(0.0,4.0,0.5)==0.0;
     output[id.x*3u]=vec4(s.wi,f32(valid));
-    output[id.x*3u+1u]=vec4(s.throughput,s.pdf);
+    output[id.x*3u+1u]=vec4(s.throughput,s.solid_angle_pdf);
     output[id.x*3u+2u]=vec4(evaluate_diffuse_brdf(n,n,n,m)+evaluate_diffuse_brdf(n,-n,n,m),evaluate_brdf_pdf(n,s.wi,n,m));
 }
 

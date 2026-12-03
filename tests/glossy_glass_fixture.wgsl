@@ -63,16 +63,17 @@ fn sample_sky(wi: vec3f) -> vec3f { return vec3(0.0); }
 fn analytic_light_radiance(origin: vec3f, wi: vec3f, limit: f32, owned: bool, scatter: vec3f) -> vec3f {
     return select(vec3(0.0), vec3(2.0), config[2].y > 0.0 && owned);
 }
-fn orthonormalize(n: vec3f) -> mat3x3f { return mat3x3f(vec3(1.0,0.0,0.0),vec3(0.0,1.0,0.0),n); }
 fn get_cell_size(p: vec3f, eye: vec3f, rng: ptr<function,u32>) -> f32 { return 100.0; }
 fn query_world_cache(p: vec3f, n: vec3f, eye: vec3f, t: f32, life: u32, rng: ptr<function,u32>) -> vec3f { return vec3(0.0); }
 fn sample_random_light_transmitted(p: vec3f, n: vec3f, geo: vec3f, rng: ptr<function,u32>) -> ShadowSample { return ShadowSample(Light(n,1.0,false,vec3(0.0),0.0),1.0); }
 // This opaque/glass fixture has zero leaf transmission; the foliage probe covers the handoff.
 fn shade_surface_scattering(hit: ResolvedRayHitFull, wo: vec3f, rng: ptr<function,u32>) -> vec3f { return vec3(0.0); }
 fn evaluate_brdf(wo: vec3f, wi: vec3f, n: vec3f, m: Material) -> vec3f { return vec3(0.0); }
-fn sample_ggx_vndf(wo: vec3f, r: f32, rng: ptr<function,u32>) -> vec3f { return vec3(0.0); }
-fn ggx_vndf_sample_invalid(wi: vec3f) -> bool { return true; }
-fn ggx_vndf_pdf(wo: vec3f, wi: vec3f, r: f32) -> f32 { return 0.5; }
+struct Scatter { wi: vec3f, throughput: vec3f, solid_angle_pdf: f32, sampled_roughness: f32, is_delta: bool }
+fn has_continuous_scattering(m: Material) -> bool { return true; }
+fn evaluate_brdf_pdf(wo:vec3f,wi:vec3f,n:vec3f,m:Material)->f32 { return 0.0; }
+// Only the incoming light is visible at this absorbing endpoint.
+fn evaluate_and_sample_brdf(wo:vec3f,n:vec3f,m:Material,r:ptr<function,u32>)->Scatter { return Scatter(); }
 fn random_emissive_light_solid_angle_pdf(hit: ResolvedRayHitFull, previous_position: vec3f) -> f32 { return 0.5; }
 fn power_heuristic(a: f32, b: f32) -> f32 { return a*a/(a*a+b*b); }
 fn rand_u(rng: ptr<function,u32>) -> u32 { return u32(rand_f(rng) * 16777215.0) << 8u; }
@@ -80,7 +81,7 @@ fn rand_u(rng: ptr<function,u32>) -> u32 { return u32(rand_f(rng) * 16777215.0) 
 fn probe() {
     var rng = 0u;
     let primary = ResolvedGPixel(vec3(0.0),vec3(0.0,0.0,1.0),Material(vec3(1.0),vec3(0.0),config[1].w,1.0,0.5,0.0,false));
-    let result = trace_glossy_path(vec2u(0u), primary, 1.0, vec3(0.0,0.0,-1.0), 0.5, &rng);
+    let result = trace_glossy_path(vec2u(0u), primary, 1.0, vec3(0.0,0.0,-1.0), 0.5, primary.material.roughness <= MIRROR_ROUGHNESS_THRESHOLD, &rng);
     output[0] = vec4(result, f32(steps));
     output[1] = vec4(f32(replacements));
 }

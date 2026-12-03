@@ -28,7 +28,7 @@ import bevy_solarik::scene::raytracing_scene_bindings::MATERIAL_FLAG_ALPHA_BLEND
 import bevy_solarik::scene::raytracing_scene_bindings::MATERIAL_FLAG_DIFFUSE_BLEND;
 import bevy_solarik::scene::raytracing_scene_bindings::RAY_T_MIN;
 import bevy_solarik::scene::raytracing_scene_bindings::ray_max_distance;
-import bevy_solarik::scene::raytracing_scene_bindings::MIRROR_ROUGHNESS_THRESHOLD;
+import bevy_solarik::scene::brdf::has_continuous_scattering;
 import bevy_solarik::scene::thin_glass::thin_glass_weights;
 import bevy_solarik::scene::thin_glass::sample_thin_glass;
 import bevy_solarik::scene::thin_glass::offset_thin_glass_ray;
@@ -69,8 +69,7 @@ fn shade_surface_scattering(initial: ResolvedRayHitFull, initial_wo: vec3<f32>, 
 }
     for (var bounce = 0u; bounce < vertex_count; bounce += 1u) {
         let last = bounce + 1u == vertex_count;
-        let mirror = hit.material.roughness <= MIRROR_ROUGHNESS_THRESHOLD && hit.material.metallic > 0.9999;
-        if !mirror && arrayLength(&light_sources) > 0u {
+        if has_continuous_scattering(hit.material) && arrayLength(&light_sources) > 0u {
             let shadow = sample_random_light_transmitted(hit.world_position,
                 hit.world_normal, hit.geometric_world_normal, rng);
             let light = shadow.light;
@@ -87,7 +86,6 @@ fn shade_surface_scattering(initial: ResolvedRayHitFull, initial_wo: vec3<f32>, 
         }
         if last { break; }
         let next = evaluate_and_sample_brdf(wo, hit.world_normal, hit.material, rng);
-        if next.pdf <= 0.0 { break; }
         throughput *= next.throughput;
         if all(throughput <= vec3(0.0)) { break; }
 @if(RAY_MATERIAL_FOOTPRINTS) {
@@ -95,8 +93,8 @@ fn shade_surface_scattering(initial: ResolvedRayHitFull, initial_wo: vec3<f32>, 
 }
         var previous_position = hit.world_position;
         var wi = next.wi;
-        var path_pdf = next.pdf;
-        var delta = mirror;
+        var path_pdf = next.solid_angle_pdf;
+        var delta = next.is_delta;
         var origin = offset_thin_glass_ray(hit.world_position, hit.geometric_world_normal, wi, RAY_T_MIN);
         for (var panes = 0u; panes <= 32u; panes += 1u) {
             let ray = trace_glass_ray(origin, wi, RAY_T_MIN, ray_max_distance());

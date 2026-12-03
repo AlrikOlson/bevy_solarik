@@ -24,11 +24,13 @@ enable wgpu_ray_query;
 
 
 
-struct EvaluateAndSampleBrdfResult {
+struct BrdfSample {
     wi: vec3<f32>,
     throughput: vec3<f32>,
-    pdf: f32,
+    // Density of a continuous sample in inverse steradians. A mirror has no solid-angle density.
+    solid_angle_pdf: f32,
     sampled_roughness: f32,
+    is_delta: bool,
 }
 
 // A surface point seen from `wo` faces `wo`. Interpolated and mapped shading
@@ -42,60 +44,71 @@ fn view_facing_normal(shading_normal: vec3<f32>, wo: vec3<f32>) -> vec3<f32> {
     return shading_normal - 2.0 * min(cosine, 0.0) * wo;
 }
 
-fn evaluate_and_sample_brdf(
-    wo: vec3<f32>,
-    shading_normal: vec3<f32>,
-    material: ResolvedMaterial,
-    rng: ptr<function, u32>,
-) -> EvaluateAndSampleBrdfResult {
-    let world_normal = view_facing_normal(shading_normal, wo);
-    let NdotV = dot(world_normal, wo);
-    if NdotV < 0.0001 { return EvaluateAndSampleBrdfResult(vec3(0.0), vec3(0.0), 0.0, 0.0); }
-    let F0 = calculate_F0(material.base_color, material.metallic, vec3(material.reflectance));
-    let df = select(1.0 - luminance(specular_albedo(F0, NdotV, material.perceptual_roughness)), 1.0, material.lommel);
-
-    let diffuse_weight = select(mix(df, 0.0, material.metallic), 1.0, material.lommel);
-    let specular_weight = 1.0 - diffuse_weight;
-
-    let TBN = orthonormalize(world_normal);
-    let T = TBN[0];
-    let B = TBN[1];
-    let N = TBN[2];
-
-    let wo_tangent = vec3(dot(wo, T), dot(wo, B), dot(wo, N));
-
-    var wi: vec3<f32>;
-    var wi_tangent: vec3<f32>;
-    let diffuse_selected = rand_f(rng) < diffuse_weight;
-    if diffuse_selected {
-        // Preserve the old random sequence when transmission is disabled.
-        var normal = world_normal;
-        if material.diffuse_transmission > 0.0 {
-            if rand_f(rng) < material.diffuse_transmission { normal = -normal; }
-        }
-        wi = sample_cosine_hemisphere(normal, rng);
-        wi_tangent = vec3(dot(wi, T), dot(wi, B), dot(wi, N));
-    } else {
-        wi_tangent = sample_ggx_vndf(wo_tangent, material.roughness, rng);
-        if ggx_vndf_sample_invalid(wi_tangent) {
-            return EvaluateAndSampleBrdfResult(vec3(0.0), vec3(0.0), 0.0, 0.0);
-        }
-        wi = wi_tangent.x * T + wi_tangent.y * B + wi_tangent.z * N;
-    }
-
-    let pdf = evaluate_brdf_pdf(wo, wi, world_normal, material);
-    if pdf <= 0.0 { return EvaluateAndSampleBrdfResult(wi, vec3(0.0), 0.0, 0.0); }
-
-    var throughput = evaluate_brdf(wo, wi, world_normal, material);
-    if diffuse_selected || material.roughness > MIRROR_ROUGHNESS_THRESHOLD {
-        throughput /= pdf;
-    } else {
-        throughput /= specular_weight;
-    }
-
-    return EvaluateAndSampleBrdfResult(wi, throughput, pdf, select(material.roughness, 1.0, diffuse_selected));
+fn has_continuous_scattering(material: ResolvedMaterial) -> bool {
+    return material.lommel || material.roughness > MIRROR_ROUGHNESS_THRESHOLD || material.metallic < 1.0;
 }
 
+fn diffuse_sampling_probability(NdotV: f32, material: ResolvedMaterial) -> f32 {
+    if material.lommel { return 1.0; }
+    let F0 = calculate_F0(material.base_color, material.metallic, vec3(material.reflectance));
+    let reflected = luminance(specular_albedo(F0, NdotV, material.perceptual_roughness));
+    return saturate((1.0 - material.metallic) * (1.0 - reflected));
+}
+
+fn evaluate_and_sample_brdf(wo: vec3f, normal: vec3f, material: ResolvedMaterial, rng: ptr<function, u32>) -> BrdfSample {
+    return sample_brdf_lobes(wo, normal, material, false, rng);
+}
+
+// ReSTIR shades the diffuse primary lobe in a separate pass.
+fn sample_specular_brdf(wo: vec3f, normal: vec3f, material: ResolvedMaterial, rng: ptr<function, u32>) -> BrdfSample {
+    return sample_brdf_lobes(wo, normal, material, true, rng);
+}
+
+fn sample_brdf_lobes(wo: vec3f, shading_normal: vec3f, material: ResolvedMaterial, specular_only: bool, rng: ptr<function, u32>) -> BrdfSample {
+    let normal = view_facing_normal(shading_normal, wo);
+    let NdotV = dot(normal, wo);
+    if NdotV < 0.0001 || (specular_only && material.lommel) { return BrdfSample(); }
+
+    var diffuse_probability = 0.0;
+    var diffuse_selected = false;
+    if !specular_only {
+        diffuse_probability = diffuse_sampling_probability(NdotV, material);
+        let draw = rand_f(rng);
+        diffuse_selected = draw < diffuse_probability || diffuse_probability == 1.0;
+    }
+
+    var wi: vec3f;
+    if diffuse_selected {
+        var side = normal;
+        if material.diffuse_transmission > 0.0 {
+            if rand_f(rng) < material.diffuse_transmission { side = -normal; }
+        }
+        wi = sample_cosine_hemisphere(side, rng);
+    } else if material.roughness <= MIRROR_ROUGHNESS_THRESHOLD {
+        let F0 = calculate_F0(material.base_color, material.metallic, vec3(material.reflectance));
+        let weight = fresnel(F0, saturate(NdotV)) / (1.0 - diffuse_probability);
+        return BrdfSample(reflect(-wo, normal), weight, 0.0, 0.0, true);
+    } else {
+        let basis = orthonormalize(normal);
+        let outgoing = transpose(basis) * wo;
+        let incoming = sample_ggx_vndf(outgoing, material.roughness, rng);
+        if ggx_vndf_sample_invalid(incoming) { return BrdfSample(); }
+        wi = basis * incoming;
+        if specular_only {
+            let pdf = ggx_vndf_pdf(outgoing, incoming, material.roughness);
+            if pdf <= 0.0 { return BrdfSample(); }
+            let weight = evaluate_specular_brdf(wo, wi, normal, material) / pdf;
+            return BrdfSample(wi, weight, pdf, material.roughness, false);
+        }
+    }
+
+    let pdf = evaluate_brdf_pdf(wo, wi, normal, material);
+    if pdf <= 0.0 { return BrdfSample(); }
+    let weight = evaluate_brdf(wo, wi, normal, material) / pdf;
+    return BrdfSample(wi, weight, pdf, select(material.roughness, 1.0, diffuse_selected), false);
+}
+
+// Directional evaluation returns the continuous scattering times the incident cosine.
 fn evaluate_brdf(
     wo: vec3<f32>,
     wi: vec3<f32>,
@@ -129,7 +142,7 @@ fn evaluate_diffuse_brdf(wo: vec3<f32>, wi: vec3<f32>, shading_normal: vec3<f32>
 }
 
 fn evaluate_specular_brdf(wo: vec3<f32>, wi: vec3<f32>, shading_normal: vec3<f32>, material: ResolvedMaterial) -> vec3<f32> {
-    if material.lommel { return vec3(0.0); }
+    if material.lommel || material.roughness <= MIRROR_ROUGHNESS_THRESHOLD { return vec3(0.0); }
     let world_normal = view_facing_normal(shading_normal, wo);
     if dot(world_normal, wi) < 0.0001 { return vec3(0.0); }
     let H = normalize(wi + wo);
@@ -142,13 +155,6 @@ fn evaluate_specular_brdf(wo: vec3<f32>, wi: vec3<f32>, shading_normal: vec3<f32
     let F0 = calculate_F0(material.base_color, material.metallic, vec3(material.reflectance));
     let F = fresnel(F0, LdotH);
 
-    if material.roughness <= MIRROR_ROUGHNESS_THRESHOLD {
-        if abs(NdotH - 1.0) < 0.0001 {
-            return F;
-        } else {
-            return vec3(0.0);
-        }
-    }
 
     let D = D_GGX(material.roughness, NdotH);
     let Vs = V_SmithGGXCorrelated(material.roughness, NdotV, NdotL);
@@ -160,7 +166,10 @@ fn evaluate_specular_brdf(wo: vec3<f32>, wi: vec3<f32>, shading_normal: vec3<f32
 }
 
 fn fresnel(f0: vec3<f32>, LdotH: f32) -> vec3<f32> {
-    return f0 + (1.0 - f0) * pow(1.0 - LdotH, 5.0);
+    // A normalized dot product can exceed one by an ulp on the GPU.
+    let grazing = 1.0 - saturate(LdotH);
+    let square = grazing * grazing;
+    return f0 + (1.0 - f0) * square * square * grazing;
 }
 
 // Share of the light arriving at `cosine` to the normal that the specular
@@ -186,12 +195,11 @@ fn evaluate_brdf_pdf(wo: vec3<f32>, wi: vec3<f32>, shading_normal: vec3<f32>, ma
     let NdotV = dot(world_normal, wo);
     if NdotV < 0.0001 { return 0.0; }
     let NdotL = dot(world_normal, wi);
-    let F0 = calculate_F0(material.base_color, material.metallic, vec3(material.reflectance));
-    let diffuse_weight = select(mix(1.0 - luminance(specular_albedo(F0, NdotV, material.perceptual_roughness)), 0.0, material.metallic), 1.0, material.lommel);
+    let diffuse_weight = diffuse_sampling_probability(NdotV, material);
     let side_weight = select(1.0 - material.diffuse_transmission, material.diffuse_transmission, NdotL < 0.0);
     let diffuse_pdf = diffuse_weight * side_weight * abs(NdotL) / PI;
     // GGX has support only on the reflection hemisphere.
-    if NdotL <= 0.0 { return diffuse_pdf; }
+    if NdotL <= 0.0 || diffuse_weight == 1.0 || material.roughness <= MIRROR_ROUGHNESS_THRESHOLD { return diffuse_pdf; }
     let TBN = orthonormalize(world_normal);
     let wo_tangent = transpose(TBN) * wo;
     let wi_tangent = transpose(TBN) * wi;

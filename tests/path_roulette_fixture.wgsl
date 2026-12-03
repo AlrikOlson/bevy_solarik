@@ -13,7 +13,7 @@ struct ResolvedRayHitFull { world_position: vec3f, geometric_world_normal: vec3f
 struct Intersection { missed: bool, t: f32 }
 struct RawMaterial { flags: u32 }
 struct ResolvedGPixel { world_position: vec3f, world_normal: vec3f, material: Material }
-struct Scatter { wi: vec3f, throughput: vec3f, pdf: f32 }
+struct Scatter { wi: vec3f, throughput: vec3f, solid_angle_pdf: f32, sampled_roughness: f32, is_delta: bool }
 struct Light { wi: vec3f, solid_angle_pdf: f32, brdf_rays_can_hit: bool, radiance: vec3f, inverse_pdf: f32 }
 struct Shadow { light: Light, continuation_probability: f32 }
 
@@ -70,14 +70,11 @@ fn analytic_light_radiance(p: vec3f, wi: vec3f, hi: f32, owns: bool, scatter: ve
 fn random_emissive_light_solid_angle_pdf(hit: ResolvedRayHitFull, p: vec3f) -> f32 { return 0.0; }
 fn power_heuristic(p: f32, q: f32) -> f32 { return 1.0; }
 
-fn orthonormalize(n: vec3f) -> mat3x3f { return mat3x3f(vec3f(1,0,0), vec3f(0,1,0), n); }
-fn sample_ggx_vndf(wo: vec3f, roughness: f32, rng: ptr<function,u32>) -> vec3f { return vec3f(0,0,1); }
-fn ggx_vndf_sample_invalid(wi: vec3f) -> bool { return false; }
-fn ggx_vndf_pdf(wo: vec3f, wi: vec3f, roughness: f32) -> f32 { return 0.125; }
+fn has_continuous_scattering(m: Material) -> bool { return true; }
 fn evaluate_brdf_pdf(wo: vec3f, wi: vec3f, n: vec3f, m: Material) -> f32 { return 0.125; }
 fn evaluate_brdf(wo: vec3f, wi: vec3f, n: vec3f, m: Material) -> vec3f { return m.base_color * 0.125; }
 fn evaluate_and_sample_brdf(wo: vec3f, n: vec3f, m: Material, rng: ptr<function,u32>) -> Scatter {
-    return Scatter(n, m.base_color, 0.125);
+    return Scatter(n, m.base_color, 0.125, m.roughness, false);
 }
 fn get_cell_size(p: vec3f, eye: vec3f, rng: ptr<function,u32>) -> f32 { return 1000.0; }
 fn query_world_cache(p: vec3f, n: vec3f, eye: vec3f, t: f32, life: u32, rng: ptr<function,u32>) -> vec3f { return vec3f(0.0); }
@@ -90,7 +87,7 @@ fn glossy_control(@builtin(global_invocation_id) id: vec3u) {
     var primary: ResolvedGPixel;
     primary.world_normal = vec3f(0,0,1);
     var rng = 0u;
-    let radiance = trace_glossy_path(id.xy, primary, 1.0, primary.world_normal, 1.0, &rng);
+    let radiance = trace_glossy_path(id.xy, primary, 1.0, primary.world_normal, 1.0, false, &rng);
     textureStore(accumulation_texture, id.xy, vec4f(radiance, 1.0));
     textureStore(view_output, id.xy, vec4f(radiance, 1.0));
 }

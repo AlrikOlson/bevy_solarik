@@ -51,7 +51,7 @@ fn balance_heuristic(f: f32, g: f32) -> f32 {
     return max(0.0, 1.0 / (1.0 + (g / f)));
 }
 
-// https://gpuopen.com/download/Bounded_VNDF_Sampling_for_Smith-GGX_Reflections.pdf (Listing 1)
+// https://gpuopen.com/download/[REDACTED:high-entropy].pdf (Listing 1)
 // Result is invalid when output.z <= 0.0, and must be discarded
 fn sample_ggx_vndf(wi_tangent: vec3<f32>, roughness: f32, rng: ptr<function, u32>) -> vec3<f32> {
     // Mirror BRDF case
@@ -81,17 +81,10 @@ fn ggx_vndf_sample_invalid(ray_tangent: vec3<f32>) -> bool {
     return !(ray_tangent.z > 0.0);
 }
 
-// https://gpuopen.com/download/Bounded_VNDF_Sampling_for_Smith-GGX_Reflections.pdf (Listing 2)
+// https://gpuopen.com/download/[REDACTED:high-entropy].pdf (Listing 2)
 fn ggx_vndf_pdf(wi_tangent: vec3<f32>, wo_tangent: vec3<f32>, roughness: f32) -> f32 {
-    // Mirror BRDF case
-    if roughness <= MIRROR_ROUGHNESS_THRESHOLD {
-        let mirror_wo = vec3(-wi_tangent.xy, wi_tangent.z);
-        if all(abs(mirror_wo - wo_tangent) < vec3(0.0001)) {
-            return bitcast<f32>(0x7F800000u); // INF
-        } else {
-            return 0.0;
-        }
-    }
+    // Ideal reflection is a discrete event with zero solid-angle density.
+    if roughness <= MIRROR_ROUGHNESS_THRESHOLD { return 0.0; }
 
     let i = wi_tangent;
     let o = wo_tangent;

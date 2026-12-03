@@ -7,7 +7,6 @@ import bevy_solarik::scene::raytracing_scene_bindings::scene_hit_alpha;
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::scatter_ray_cone;
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::resolve_ray_hit_filtered;
 import bevy_solarik::scene::path_roulette::apply_russian_roulette;
-import bevy_pbr::render::pbr_functions::calculate_F0;
 import bevy_pbr::render::utils::rand_f;
 import bevy_pbr::render::utils::rand_u;
 import bevy_pbr::render::utils::rand_vec2f;
@@ -15,10 +14,10 @@ import bevy_render::view::View;
 import bevy_solarik::scene::brdf::evaluate_brdf;
 import bevy_solarik::scene::brdf::evaluate_and_sample_brdf;
 import bevy_solarik::scene::brdf::evaluate_brdf_pdf;
+import bevy_solarik::scene::brdf::has_continuous_scattering;
 import bevy_solarik::scene::sampling::analytic_light_radiance;
 import bevy_solarik::scene::sampling::sample_random_light_transmitted;
 import bevy_solarik::scene::sampling::random_emissive_light_solid_angle_pdf;
-import bevy_solarik::scene::sampling::ggx_vndf_pdf;
 import bevy_solarik::scene::sampling::power_heuristic;
 import bevy_solarik::scene::raytracing_scene_bindings::emitted_radiance;
 import bevy_solarik::scene::raytracing_scene_bindings::trace_glass_ray;
@@ -32,7 +31,6 @@ import bevy_solarik::scene::raytracing_scene_bindings::sample_sky;
 import bevy_solarik::scene::raytracing_scene_bindings::ResolvedRayHitFull;
 import bevy_solarik::scene::raytracing_scene_bindings::RAY_T_MIN;
 import bevy_solarik::scene::raytracing_scene_bindings::ray_max_distance;
-import bevy_solarik::scene::raytracing_scene_bindings::MIRROR_ROUGHNESS_THRESHOLD;
 import bevy_solarik::scene::thin_glass::thin_glass_weights;
 import bevy_solarik::scene::thin_glass::sample_thin_glass;
 import bevy_solarik::scene::thin_glass::offset_thin_glass_ray;
@@ -152,10 +150,8 @@ fn pathtrace(@builtin(global_invocation_id) global_id: vec3<u32>) {
             }
             radiance += mis_weight * throughput * emitted_radiance(ray_hit.material, wo);
 
-            // Sample direct lighting, but only if the surface is not mirror-like
-            // TODO: randomly choose to use NEE or not with probability proportional to roughness and metallicness
-            let is_perfectly_specular = ray_hit.material.roughness <= MIRROR_ROUGHNESS_THRESHOLD && ray_hit.material.metallic > 0.9999;
-            if !is_perfectly_specular {
+            // Light sampling integrates the continuous part of the BSDF.
+            if has_continuous_scattering(ray_hit.material) {
                 let shadow_sample = sample_random_light_transmitted(ray_hit.world_position,
                     ray_hit.world_normal, ray_hit.geometric_world_normal, &rng);
                 let direct_lighting = shadow_sample.light;
@@ -172,7 +168,7 @@ fn pathtrace(@builtin(global_invocation_id) global_id: vec3<u32>) {
 
             // Sample new ray direction from the material BRDF for next bounce and apply BRDF
             let next_bounce = evaluate_and_sample_brdf(wo, ray_hit.world_normal, ray_hit.material, &rng);
-            if next_bounce.pdf == 0.0 { break; }
+            if all(next_bounce.throughput <= vec3(0.0)) { break; }
 @if(RAY_MATERIAL_FOOTPRINTS) {
             cone = scatter_ray_cone(cone, ray_hit.normal_spread, next_bounce.sampled_roughness);
 }
@@ -180,8 +176,8 @@ fn pathtrace(@builtin(global_invocation_id) global_id: vec3<u32>) {
             ray_origin = offset_thin_glass_ray(ray_hit.world_position, ray_hit.geometric_world_normal, ray_direction, RAY_T_MIN);
             ray_t_min = RAY_T_MIN;
             previous_scatter_position = ray_hit.world_position;
-            p_bounce = select(next_bounce.pdf, 0.0, is_perfectly_specular);
-            analytic_owned = is_perfectly_specular;
+            p_bounce = next_bounce.solid_angle_pdf;
+            analytic_owned = next_bounce.is_delta;
             throughput *= next_bounce.throughput;
 
             scattering_bounces += 1u;

@@ -50,5 +50,5 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {
     output[id.x*4u+3u]=vec4(evaluate_diffuse_brdf(grazing,up,up,m).g,evaluate_diffuse_brdf(grazing,up,up,smooth_material).g,0.0,0.0);
     output[id.x*4u]=vec4(evaluate_diffuse_brdf(wo,wi,n,m),evaluate_brdf_pdf(wo,wi,n,m));
     output[id.x*4u+1u]=vec4(evaluate_diffuse_brdf(wo,wi,mirrored,m),cosine);
-    output[id.x*4u+2u]=vec4(evaluate_brdf_pdf(wo,wi,mirrored,m),dot(mirrored,wi),s.pdf,s.throughput.g);
+    output[id.x*4u+2u]=vec4(evaluate_brdf_pdf(wo,wi,mirrored,m),dot(mirrored,wi),s.solid_angle_pdf,s.throughput.g);
 }
