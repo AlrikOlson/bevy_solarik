@@ -60,6 +60,27 @@ The captures ran on an Apple M5 Max with Metal. The example waits until the ray 
 
 All three use AgX tone mapping at EV100 0.85. The close-up uses Solarik’s cinematic lens with a 24 mm sensor height. The README JPEGs preserve the camera framing and colour. You can change the piece positions, softboxes and camera poses in the [chess example](../tools/reference-capture/examples/guide_frames/chess.rs).
 
+## Open a model from your game
+
+To see the chess set as it comes from the artists, keep `$model` pointed at the download above. To try a prop from your game, set `model` to the path of its rigid GLB. The studio opens the first scene, preserves its materials and the placement of its parts, and fits the camera around it.
+
+Export triangle meshes with positions, normals and one UV set. The studio can generate tangents and prepare unindexed triangles or 16-bit indices for ray tracing.
+
+```sh
+cargo run --locked -p solarik-reference --features showcase --example guide_frames -- \
+  model-live target/source-chess-studio "$model" 1280 96
+cargo run --locked -p solarik-reference --features showcase --example guide_frames -- \
+  model-reference target/source-chess-studio "$model" 1280 384
+```
+
+**1. Check the arrangement in realtime.** Open `model-live.png`. Both ranks of pieces on each side are in their starting squares. Follow the stone edge from the near rook to the corner of the board.
+
+![The full chess set from a low angle, with two ranks of dark pieces at the front and ivory pieces across the board](images/guides/model-studio-live.jpg)
+
+**2. Compare the same view with progressive lighting.** Open `model-reference.png`. Look between the near pieces, where their shadows meet the polished squares. Both images are 1280 × 720 and came from the same M5 Max.
+
+![The progressive view of the same chessboard, with shadows beneath the near rooks and highlights on the polished board](images/guides/model-studio-reference.jpg)
+
 ## Drafting desk
 
 The game-facing desk guide uses a 256 × 160 realtime Metal capture, seed 17, after 16 completed frames. Run the following from this repository and open `desk-realtime-17-display.png` in the new directory.

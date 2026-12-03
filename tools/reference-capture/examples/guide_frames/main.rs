@@ -2,6 +2,8 @@
 #[cfg(feature = "showcase")]
 mod chess;
 mod detail;
+#[cfg(feature = "showcase")]
+mod model;
 mod skies;
 mod studio;
 
@@ -39,22 +41,21 @@ use std::{error::Error, fs::File, path::PathBuf, sync::mpsc, time::Duration};
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 fn main() -> Result<()> {
+    #[cfg(feature = "showcase")]
+    let entered = std::time::Instant::now();
     let mut args = std::env::args().skip(1);
     let name = args
         .next()
         .ok_or("expected a shot name and output directory")?;
     let output = PathBuf::from(args.next().ok_or("expected an output directory")?);
     let (subject, state) = name.rsplit_once('-').ok_or("expected <subject>-<state>")?;
-    let portrait = subject == "chess";
+    let portrait = matches!(subject, "chess" | "model");
     let live = portrait && state == "live";
     let asset = if portrait {
         if !cfg!(feature = "showcase") {
-            return Err("chess captures require --features showcase".into());
+            return Err(format!("{subject} captures require --features showcase").into());
         }
-        Some(
-            PathBuf::from(args.next().ok_or("supply the A Beautiful Game GLB path")?)
-                .canonicalize()?,
-        )
+        Some(PathBuf::from(args.next().ok_or("supply the model file path")?).canonicalize()?)
     } else {
         None
     };
@@ -131,9 +132,34 @@ fn main() -> Result<()> {
     app.cleanup();
 
     #[cfg(feature = "showcase")]
-    if let Some(file) = asset.as_ref() {
-        chess::load(&mut app, file)?;
-    }
+    let measure_model = |stage: &str| {
+        if subject == "model" {
+            let reading = solarik_reference::device_allocation(device.wgpu_device());
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "model_stage": stage,
+                    "ms_since_entry": entered.elapsed().as_secs_f64() * 1000.0,
+                    "device_allocated_bytes": reading.map(|r| r.0),
+                    "allocation_source": reading.map(|r| r.1),
+                })
+            );
+        }
+    };
+    #[cfg(feature = "showcase")]
+    let model_bounds = match (subject, asset.as_deref()) {
+        ("chess", Some(file)) => {
+            chess::load(&mut app, file)?;
+            None
+        }
+        ("model", Some(file)) => {
+            measure_model("before_import");
+            let bounds = model::load(&mut app, file)?;
+            measure_model("scene_loaded");
+            Some(bounds)
+        }
+        _ => None,
+    };
     let world = app.world_mut();
     let mut image = Image::new_target_texture(width, height, TextureFormat::Rgba8UnormSrgb, None);
     image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
@@ -163,8 +189,12 @@ fn main() -> Result<()> {
         .id();
     let samples = match subject {
         #[cfg(feature = "showcase")]
-        "chess" => {
-            chess::camera(world, camera, state)?;
+        "chess" | "model" => {
+            if let Some(bounds) = model_bounds {
+                model::stage(world, camera, bounds, state)?;
+            } else {
+                chess::camera(world, camera, state)?;
+            }
             if live {
                 world.entity_mut(camera).insert((
                     bevy_solarik::realtime::SolarikLighting::default(),
@@ -216,6 +246,8 @@ fn main() -> Result<()> {
                     .entity_mut(camera)
                     .insert(SolarikSamplingSeed(23));
                 scene_ready = true;
+                #[cfg(feature = "showcase")]
+                measure_model("ray_scene_ready");
                 continue;
             }
             count = if live {
@@ -234,6 +266,8 @@ fn main() -> Result<()> {
         return Err(format!("{name} accumulated only {count}/{samples} samples").into());
     }
 
+    #[cfg(feature = "showcase")]
+    measure_model("lighting_budget_reached");
     let (send, receive) = mpsc::channel();
     app.world_mut().spawn(Screenshot::image(target)).observe(
         move |shot: On<ScreenshotCaptured>| {

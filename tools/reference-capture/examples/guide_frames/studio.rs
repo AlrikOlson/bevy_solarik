@@ -17,21 +17,143 @@ use bevy_solarik::{
     },
 };
 
+// The floor curves up beyond the model so the lowest camera can still see the backdrop.
+#[cfg(feature = "showcase")]
+pub(super) fn sweep() -> Mesh {
+    use bevy::mesh::PrimitiveTopology;
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut uvs = Vec::new();
+    let mut indices = Vec::new();
+    let sides = 96u32;
+    let curve = 12u32;
+    for row in 0..=curve + 1 {
+        let a = std::f32::consts::FRAC_PI_2 * row.min(curve) as f32 / curve as f32;
+        let (slope, vertical) = a.sin_cos();
+        let radius = 0.78 + 0.33 * slope;
+        let height = 0.33 * (1.0 - vertical) + if row > curve { 0.45 } else { 0.0 };
+        for col in 0..=sides {
+            let (z, x) = (std::f32::consts::TAU * col as f32 / sides as f32).sin_cos();
+            positions.push([radius * x, height, radius * z]);
+            normals.push([-slope * x, vertical, -slope * z]);
+            uvs.push([col as f32 / sides as f32, row as f32 / (curve + 1) as f32]);
+            if row <= curve && col < sides {
+                let i = row * (sides + 1) + col;
+                indices.extend_from_slice(&[
+                    i,
+                    i + 1,
+                    i + sides + 1,
+                    i + 1,
+                    i + sides + 2,
+                    i + sides + 1,
+                ]);
+            }
+        }
+    }
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+    .with_inserted_indices(Indices::U32(indices))
+}
+
+#[cfg(feature = "showcase")]
+pub(super) fn environment(
+    world: &mut World,
+    size: u32,
+    intensity: f32,
+    radiance: impl Fn(Vec3) -> Vec3,
+) {
+    use bevy::render::render_resource::{TextureViewDescriptor, TextureViewDimension};
+    use bevy_solarik::scene::SolarikSkyLight;
+
+    let mut bytes = Vec::new();
+    for face in 0..6 {
+        for y in 0..size {
+            for x in 0..size {
+                let u = (2.0 * x as f32 + 1.0) / size as f32 - 1.0;
+                let v = (2.0 * y as f32 + 1.0) / size as f32 - 1.0;
+                let cube = match face {
+                    0 => Vec3::new(1.0, -v, -u),
+                    1 => Vec3::new(-1.0, -v, u),
+                    2 => Vec3::new(u, 1.0, v),
+                    3 => Vec3::new(u, -1.0, -v),
+                    4 => Vec3::new(u, -v, 1.0),
+                    _ => Vec3::new(-u, -v, -1.0),
+                };
+                let rgb = radiance((cube * Vec3::new(1.0, 1.0, -1.0)).normalize());
+                for value in rgb.extend(1.0).to_array() {
+                    bytes.extend_from_slice(&half::f16::from_f32(value).to_le_bytes());
+                }
+            }
+        }
+    }
+    let mut cube = Image::new(
+        Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 6,
+        },
+        TextureDimension::D2,
+        bytes,
+        TextureFormat::Rgba16Float,
+        RenderAssetUsages::default(),
+    );
+    cube.texture_view_descriptor = Some(TextureViewDescriptor {
+        dimension: Some(TextureViewDimension::Cube),
+        ..default()
+    });
+    let image = world.resource_mut::<Assets<Image>>().add(cube);
+    world.insert_resource(SolarikSkyLight {
+        image: Some(image),
+        intensity,
+    });
+}
+
+pub(super) fn prepare_ray_mesh(mesh: &mut Mesh) -> Result<()> {
+    if mesh.primitive_topology() != bevy::mesh::PrimitiveTopology::TriangleList {
+        return Err("the ray tracer needs triangle-list geometry".into());
+    }
+    match mesh.indices() {
+        Some(Indices::U16(indices)) => mesh.insert_indices(Indices::U32(
+            indices.iter().copied().map(u32::from).collect(),
+        )),
+        None => {
+            let count = u32::try_from(mesh.count_vertices())?;
+            mesh.insert_indices(Indices::U32((0..count).collect()));
+        }
+        Some(Indices::U32(_)) => {}
+    }
+    if !mesh.contains_attribute(Mesh::ATTRIBUTE_TANGENT) {
+        mesh.generate_tangents()
+            .map_err(|cause| format!("could not build tangents from the first UV set: {cause}"))?;
+    }
+    if !mesh.attributes().map(|(attribute, _)| attribute.id).eq([
+        Mesh::ATTRIBUTE_POSITION.id,
+        Mesh::ATTRIBUTE_NORMAL.id,
+        Mesh::ATTRIBUTE_UV_0.id,
+        Mesh::ATTRIBUTE_TANGENT.id,
+    ]) {
+        let channels: Vec<_> = mesh.attributes().map(|(a, _)| a.name).collect();
+        return Err(format!(
+            "the ray tracer expects positions, normals, one UV set and tangents; the mesh contains {channels:?}"
+        )
+        .into());
+    }
+    mesh.enable_raytracing = true;
+    Ok(())
+}
+
 pub(super) fn put(
     world: &mut World,
     mut mesh: Mesh,
     material: StandardMaterial,
     transform: Transform,
 ) -> Result<(Entity, Handle<StandardMaterial>)> {
-    if let Some(Indices::U16(indices)) = mesh.indices() {
-        mesh.insert_indices(Indices::U32(
-            indices.iter().copied().map(u32::from).collect(),
-        ));
-    }
-    if !mesh.contains_attribute(Mesh::ATTRIBUTE_TANGENT) {
-        mesh.generate_tangents()?;
-    }
-    mesh.enable_raytracing = true;
+    prepare_ray_mesh(&mut mesh)?;
     let mesh = world.resource_mut::<Assets<Mesh>>().add(mesh);
     let base = world
         .resource_mut::<Assets<StandardMaterial>>()

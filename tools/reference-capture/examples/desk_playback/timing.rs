@@ -167,27 +167,6 @@ pub fn open(
     }
 }
 
-fn allocated(device: &RenderDevice) -> Option<(u64, &'static str)> {
-    let gpu = device.wgpu_device();
-    #[cfg(target_vendor = "apple")]
-    {
-        use objc2_metal::MTLDevice;
-        // The HAL guard keeps Bevy's actual Metal device alive throughout this read-only query.
-        if let Some(metal) = unsafe { gpu.as_hal::<wgpu::hal::api::Metal>() } {
-            return Some((
-                metal.raw_device().currentAllocatedSize() as u64,
-                "MTLDevice.currentAllocatedSize sampled after every render, including startup",
-            ));
-        }
-    }
-    gpu.generate_allocator_report().map(|r| {
-        (
-            r.total_allocated_bytes,
-            "wgpu allocator live bytes sampled after every render, including startup",
-        )
-    })
-}
-
 pub fn close(world: &mut World) {
     let device = world.resource::<RenderDevice>().clone();
     let queue = world.resource::<RenderQueue>().clone();
@@ -209,7 +188,7 @@ pub fn close(world: &mut World) {
     let instances = bindings.map_or(0, |b| b.debug.tlas_active);
     let bound = bindings.is_some_and(|b| b.bind_group.is_some());
     let mut run = recorder.lock();
-    let allocation = allocated(&device);
+    let allocation = solarik_reference::device_allocation(device.wgpu_device());
     if let Some((bytes, method)) = allocation {
         run.peak_bytes = Some(run.peak_bytes.unwrap_or_default().max(bytes));
         run.memory_method = method;

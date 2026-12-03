@@ -1,24 +1,15 @@
 //! Photograph the licensed A Beautiful Game set with Solarik's game and reference cameras.
 use super::{Result, studio::put};
 use bevy::{
-    asset::{LoadState, RenderAssetUsages},
+    asset::LoadState,
     camera::Exposure,
     gltf::{Gltf, GltfMaterial, GltfMesh, GltfNode},
     light::SunDisk,
-    mesh::{Indices, PrimitiveTopology},
     pbr::gltf::standard_material_from_gltf_material,
     prelude::*,
-    render::{
-        render_resource::{
-            Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
-        },
-        view::Tonemapping,
-    },
+    render::view::Tonemapping,
 };
-use bevy_solarik::{
-    optics::CinematicLens,
-    scene::{RaytracingMesh3d, SolarikSkyLight},
-};
+use bevy_solarik::{optics::CinematicLens, scene::RaytracingMesh3d};
 use std::{
     collections::HashMap,
     path::Path,
@@ -150,14 +141,7 @@ pub fn load(app: &mut App, file: &Path) -> Result<()> {
                 let mut mesh = meshes
                     .get_mut(&prim.mesh)
                     .ok_or("GLB geometry did not load")?;
-                if let Some(Indices::U16(indices)) = mesh.indices() {
-                    let wide = indices.iter().copied().map(u32::from).collect();
-                    mesh.insert_indices(Indices::U32(wide));
-                }
-                if !mesh.contains_attribute(Mesh::ATTRIBUTE_TANGENT) {
-                    mesh.generate_tangents()?;
-                }
-                mesh.enable_raytracing = true;
+                super::studio::prepare_ray_mesh(&mut mesh)?;
                 triangles += mesh.indices().ok_or("unindexed piece")?.len() / 3;
             }
             world.spawn((
@@ -200,90 +184,8 @@ fn incident(direction: Vec3) -> Vec3 {
         + Vec3::new(3.8, 3.2, 2.4) * panel(Vec3::new(0.78, 0.5, -0.3), 0.03, 0.66)
 }
 
-// The sweep curves up behind the board so a low camera never sees a floor seam.
-fn sweep() -> Mesh {
-    let mut positions = Vec::new();
-    let mut normals = Vec::new();
-    let mut uvs = Vec::new();
-    let mut indices = Vec::new();
-    let sides = 96u32;
-    let curve = 12u32;
-    for row in 0..=curve + 1 {
-        let a = std::f32::consts::FRAC_PI_2 * row.min(curve) as f32 / curve as f32;
-        let (slope, vertical) = a.sin_cos();
-        let radius = 0.78 + 0.33 * slope;
-        let height = 0.33 * (1.0 - vertical) + if row > curve { 0.45 } else { 0.0 };
-        for col in 0..=sides {
-            let (z, x) = (std::f32::consts::TAU * col as f32 / sides as f32).sin_cos();
-            positions.push([radius * x, height, radius * z]);
-            normals.push([-slope * x, vertical, -slope * z]);
-            uvs.push([col as f32 / sides as f32, row as f32 / (curve + 1) as f32]);
-            if row <= curve && col < sides {
-                let i = row * (sides + 1) + col;
-                indices.extend_from_slice(&[
-                    i,
-                    i + 1,
-                    i + sides + 1,
-                    i + 1,
-                    i + sides + 2,
-                    i + sides + 1,
-                ]);
-            }
-        }
-    }
-    Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::default(),
-    )
-    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
-    .with_inserted_indices(Indices::U32(indices))
-}
-
 fn studio(world: &mut World) -> Result<()> {
-    let size = 128;
-    let mut bytes = Vec::new();
-    for face in 0..6 {
-        for y in 0..size {
-            for x in 0..size {
-                let u = (2.0 * x as f32 + 1.0) / size as f32 - 1.0;
-                let v = (2.0 * y as f32 + 1.0) / size as f32 - 1.0;
-                let cube = match face {
-                    0 => Vec3::new(1.0, -v, -u),
-                    1 => Vec3::new(-1.0, -v, u),
-                    2 => Vec3::new(u, 1.0, v),
-                    3 => Vec3::new(u, -1.0, -v),
-                    4 => Vec3::new(u, -v, 1.0),
-                    _ => Vec3::new(-u, -v, -1.0),
-                };
-                let rgb = incident((cube * Vec3::new(1.0, 1.0, -1.0)).normalize());
-                for value in rgb.extend(1.0).to_array() {
-                    bytes.extend_from_slice(&half::f16::from_f32(value).to_le_bytes());
-                }
-            }
-        }
-    }
-    let mut cube = Image::new(
-        Extent3d {
-            width: size,
-            height: size,
-            depth_or_array_layers: 6,
-        },
-        TextureDimension::D2,
-        bytes,
-        TextureFormat::Rgba16Float,
-        RenderAssetUsages::default(),
-    );
-    cube.texture_view_descriptor = Some(TextureViewDescriptor {
-        dimension: Some(TextureViewDimension::Cube),
-        ..default()
-    });
-    let image = world.resource_mut::<Assets<Image>>().add(cube);
-    world.insert_resource(SolarikSkyLight {
-        image: Some(image),
-        intensity: 0.38,
-    });
+    super::studio::environment(world, 128, 0.38, incident);
     let velvet = StandardMaterial {
         base_color: Color::srgb(0.043, 0.115, 0.125),
         perceptual_roughness: 0.85,
@@ -295,7 +197,7 @@ fn studio(world: &mut World) -> Result<()> {
         velvet.clone(),
         Transform::from_xyz(0.0, -0.0151, 0.0),
     )?;
-    put(world, sweep(), velvet, Transform::IDENTITY)?;
+    put(world, super::studio::sweep(), velvet, Transform::IDENTITY)?;
     for (center, size, radiance) in [
         (
             Vec3::new(0.24, 0.32, 0.26),

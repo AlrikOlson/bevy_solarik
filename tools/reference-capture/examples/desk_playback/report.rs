@@ -213,6 +213,14 @@ impl Run {
             capture_bytes += shot.pixels.len();
         }
         let encoding_ms = elapsed(encoding_started);
+        let allocation_method = if self.memory_method.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "{} sampled after every render, including startup",
+                self.memory_method
+            )
+        };
         let mut report = json!({
             "schema":1, "subject":"drafting desk",
             "revision": command_output("git",&["rev-parse","HEAD"]),
@@ -230,7 +238,7 @@ impl Run {
             "gpu_method":"device queue timestamps before renderer preparation and after present submission, including queue idle gaps",
             "startup_first_lit_gpu_complete_ms":self.first_lit_ms.get(),
             "startup_method":"process entry to observed queue completion of the first dispatched window frame with the whole scene bound",
-            "peak_gpu_bytes":self.peak_bytes, "gpu_allocation_method":self.memory_method,
+            "peak_gpu_bytes":self.peak_bytes, "gpu_allocation_method":allocation_method,
             "edit_input_ms":self.edit_ms,"image_response":input, "capture_frames":self.shots,
             "targets_met":{
                 "cpu_p95":pass(&cpu,"p95",budget), "cpu_p99":pass(&cpu,"p99",tail),
