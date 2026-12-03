@@ -45,4 +45,4 @@ cargo test --locked --test surface_detail -- --include-ignored --test-threads=1
 
 Checks cover neighbouring origins at Earth radius, millimetre offsets, constant scan means and GPU surface normals. On NVIDIA driver 616.56, passing a selected texture-array descriptor into a shader function crashed. The ray sampler now passes its index and reads the global array at the sample site. The atlas supports 64 descriptors alongside 5,000 ordinary texture slots.
 
-[Original surface-filter equations and native-driver comparison](https://github.com/AlrikOlson/bevy_solarik/blob/1b271e68f5f6f83eec0a3a3cf09c7eb00529c90b/docs/surface-detail.md).
+[Read the surface filtering equations](../src/surface_detail.wesl) · [Inspect the scale and normal checks](../tests/surface_detail.rs).
