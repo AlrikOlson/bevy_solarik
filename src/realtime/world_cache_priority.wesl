@@ -1,12 +1,8 @@
+import bevy_solarik::realtime::realtime_bindings::world_cache;
 import bevy_solarik::realtime::world_cache_query::WORLD_CACHE_CELL_UPDATES_SOFT_CAP;
 import bevy_solarik::realtime::realtime_bindings::constants;
-import bevy_solarik::realtime::realtime_bindings::world_cache_a;
 import bevy_solarik::realtime::realtime_bindings::world_cache_b;
-import bevy_solarik::realtime::realtime_bindings::world_cache_geometry_data;
-import bevy_solarik::realtime::realtime_bindings::world_cache_radiance;
-import bevy_solarik::realtime::realtime_bindings::world_cache_luminance_deltas;
 import bevy_solarik::realtime::realtime_bindings::view;
-import bevy_solarik::realtime::realtime_bindings::world_cache_active_cell_indices;
 import bevy_solarik::realtime::realtime_bindings::world_cache_active_cells_count;
 
 enable wgpu_ray_query;
@@ -45,21 +41,21 @@ fn selected_world_cache_cell_count() -> u32 {
 }
 
 fn world_cache_cell_age(cell: u32) -> u32 {
-    return constants.render_frame - world_cache_geometry_data[cell].last_traced_frame;
+    return constants.render_frame - world_cache.geometry_data[cell].last_traced_frame;
 }
 
 fn world_cache_priority_bucket(cell: u32) -> u32 {
-    if world_cache_radiance[cell].a == 0.0 { return 0u; }
+    if world_cache.radiance[cell].a == 0.0 { return 0u; }
     let age = world_cache_cell_age(cell);
 @if(ADAPTIVE_CACHE_BUDGET) {
     // Two strata per logarithmic age class: footprint/error only break ties
     // inside a class. Ages >= 32768 saturate; this is not a per-cell deadline.
     // Selected cells still trace complete diffuse work.
     let base = 1u + 2u * min(firstLeadingBit(max(age, 1u)), 15u);
-    let radiance = world_cache_radiance[cell].rgb;
-    let delta = abs(world_cache_luminance_deltas[cell]);
+    let radiance = world_cache.radiance[cell].rgb;
+    let delta = abs(world_cache.luminance_deltas[cell]);
     let intensity = dot(radiance, vec3(0.2126, 0.7152, 0.0722));
-    let distance_to_eye = distance(view.world_position, world_cache_geometry_data[cell].world_position);
+    let distance_to_eye = distance(view.world_position, world_cache.geometry_data[cell].world_position);
     if !(delta >= 0.0 && delta < 3.4e38 && intensity >= 0.0 && intensity < 3.4e38
         && distance_to_eye >= 0.0 && distance_to_eye < 3.4e38) {
         return min(base + 1u, 31u); // Unknown error wins only within its age class.
@@ -103,7 +99,7 @@ fn histogram_world_cache_priority(
     if local == 0u { atomicStore(&priority_oldest, 0u); }
     workgroupBarrier();
     if id.x < world_cache_active_cells_count {
-        let cell = world_cache_active_cell_indices[id.x];
+        let cell = world_cache.active_cell_indices[id.x];
         let bucket = world_cache_priority_bucket(cell);
         atomicAdd(&priority_counts[bucket], 1u);
         if bucket != 0u { atomicMax(&priority_oldest, world_cache_cell_age(cell)); }
@@ -173,7 +169,7 @@ fn select_world_cache_priority(
         // Rotate ties without changing age priority or depending on RNG state.
         let rotation = (constants.render_frame * WORLD_CACHE_CELL_UPDATES_SOFT_CAP)
             % max(world_cache_active_cells_count, 1u);
-        cell = world_cache_active_cell_indices[(id.x + rotation) % world_cache_active_cells_count];
+        cell = world_cache.active_cell_indices[(id.x + rotation) % world_cache_active_cells_count];
         bucket = world_cache_priority_bucket(cell);
         if atomicLoad(&world_cache_b[PRIORITY_QUOTAS + bucket]) != 0u {
             rank = atomicAdd(&priority_counts[bucket], 1u);
@@ -190,6 +186,6 @@ fn select_world_cache_priority(
     workgroupBarrier();
     rank += priority_bases[bucket];
     if valid && rank < atomicLoad(&world_cache_b[PRIORITY_QUOTAS + bucket]) {
-        world_cache_a[atomicLoad(&world_cache_b[PRIORITY_OFFSETS + bucket]) + rank] = cell;
+        world_cache.work_indices[atomicLoad(&world_cache_b[PRIORITY_OFFSETS + bucket]) + rank] = cell;
     }
 }

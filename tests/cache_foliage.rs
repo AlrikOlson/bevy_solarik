@@ -1,4 +1,6 @@
 //! Production cache recurrence with controlled hemisphere irradiance and ray transport.
+#[path = "support/cache_fixture.rs"]
+mod cache_fixture;
 #[path = "support/preprocess.rs"]
 mod preprocess;
 use wgpu::util::DeviceExt;
@@ -39,7 +41,7 @@ async fn probe(source: String, inputs: &[[[f32; 4]; 4]]) -> Vec<Vec<[f32; 4]>> {
         .expect("device");
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("production foliage cache"),
-        source: preprocess::wgsl(preprocess::select(&source, &[]).into()),
+        source: preprocess::wgsl(cache_fixture::separate_buffers(&source).into()),
     });
     let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: None,

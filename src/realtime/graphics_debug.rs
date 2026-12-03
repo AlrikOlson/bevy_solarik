@@ -3,6 +3,16 @@ use alloc::vec::Vec;
 use bevy_ecs::world::World;
 use bevy_render::render_resource::Buffer;
 
+/// Number of base lighting passes recorded since this render-world view was prepared.
+pub fn completed_frames(world: &World, view: bevy_ecs::entity::Entity) -> Option<u32> {
+    let resources = world.get::<super::prepare::SolarikLightingResources>(view)?;
+    Some(
+        resources
+            .completed_frames
+            .load(core::sync::atomic::Ordering::Relaxed),
+    )
+}
+
 /// Return production cache counters and indirect dispatches, without changing lighting.
 pub fn buffers(world: &mut World) -> Vec<(&'static str, Buffer)> {
     let mut result = Vec::new();

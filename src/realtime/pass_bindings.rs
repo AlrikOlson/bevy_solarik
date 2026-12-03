@@ -1,0 +1,50 @@
+//! View resources used by each phase of the lighting pass. Numbers match
+//! `realtime_bindings.wesl` and `sky_sampling.wesl`. The scene group is shared.
+#[cfg(test)]
+#[path = "../../tests/support/lighting_binding_contract.rs"]
+mod tests;
+
+use bevy_render::{
+    render_resource::{
+        BindGroup, BindGroupEntry, BindGroupLayoutDescriptor, BindGroupLayoutEntry, PipelineCache,
+    },
+    renderer::RenderDevice,
+};
+
+pub(super) const DIRECT_BINDINGS: &[u32] = &[0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 24];
+pub(super) const INDIRECT_BINDINGS: &[u32] = &[0, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 24];
+pub(super) const CACHE_BINDINGS: &[u32] = &[2, 12, 14, 21, 23];
+pub(super) const PRIMARY_BINDINGS: &[u32] = &[0, 7, 8, 9, 12, 13, 14];
+
+pub(super) fn pass_layout(
+    label: &'static str,
+    entries: &[BindGroupLayoutEntry],
+    slots: &[u32],
+) -> BindGroupLayoutDescriptor {
+    BindGroupLayoutDescriptor {
+        label: label.into(),
+        entries: entries
+            .iter()
+            .filter(|e| slots.contains(&e.binding))
+            .copied()
+            .collect(),
+    }
+}
+
+pub(super) fn pass_group(
+    device: &RenderDevice,
+    cache: &PipelineCache,
+    layout: &BindGroupLayoutDescriptor,
+    entries: &[BindGroupEntry],
+) -> BindGroup {
+    let selected: Vec<_> = entries
+        .iter()
+        .filter(|e| layout.entries.iter().any(|l| l.binding == e.binding))
+        .cloned()
+        .collect();
+    device.create_bind_group(
+        layout.label.as_ref(),
+        &cache.get_bind_group_layout(layout),
+        &selected,
+    )
+}

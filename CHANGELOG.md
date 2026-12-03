@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A headless command now captures the reference film, realtime HDR lighting and the actual SDR camera target for two reproducible scenes. Independent seeds and a calibrated light panel quantify uncertainty. Compact view bindings also let both cameras run on Apple M5 Max Metal. [Drafting-lamp comparisons and commands](docs/reference-capture.md).
+
 - Each reference camera now retains its own scene-linear samples. Split-screen views draw in the correct viewport, exposure changes apply on the next dispatch, and a camera reset survives a skipped frame. [Workshop screenshot comparison and GPU checks](docs/pathtracer-convergence.md#camera-history-and-exposure).
 
 - Polished dielectrics and partial metals now preserve both their diffuse color and sharp reflections in ray-traced lighting. The reference and realtime paths track each sampled mirror event through straight glass, and rough Fresnel evaluation handles GPU rounding at normal incidence. [Measurements and GPU reproduction](docs/mixed-scattering.md).

@@ -42,7 +42,7 @@ pub mod thin_volume;
 ///
 /// This includes the most common types in this crate, re-exported for your convenience.
 pub mod prelude {
-    pub use super::SolarikPlugins;
+    pub use super::{SolarikPlugins, SolarikSamplingSeed};
     pub use crate::realtime::SolarikLighting;
     pub use crate::scene::{
         RaytracingAssembly3d, RaytracingAssemblyPart, RaytracingMesh3d, SolarikAlphaTesting,
@@ -66,6 +66,20 @@ use bevy_render::settings::WgpuFeatures;
 ///
 /// To get started, add this plugin to your app, and then add `RaytracingMesh3d` and `MeshMaterial3d::<StandardMaterial>` to your entities.
 pub struct SolarikPlugins;
+
+/// Selects a reproducible sampling sequence for one camera. Changing the seed
+/// starts fresh histories. Omit this component to keep the normal frame sequence.
+#[derive(
+    bevy_ecs::component::Component, Clone, Copy, bevy_render::extract_component::ExtractComponent,
+)]
+#[extract_app(bevy_render::RenderApp)]
+pub struct SolarikSamplingSeed(pub u32);
+
+impl SolarikSamplingSeed {
+    pub(crate) fn offset(self) -> u32 {
+        self.0.wrapping_mul(0x9e37_79b9)
+    }
+}
 
 impl PluginGroup for SolarikPlugins {
     fn build(self) -> PluginGroupBuilder {

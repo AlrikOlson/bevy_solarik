@@ -35,10 +35,17 @@ use bevy_render::{
 use bevy_shader::{Shader, ShaderDefVal};
 use bevy_utils::default;
 
+use super::pass_bindings::{
+    CACHE_BINDINGS, DIRECT_BINDINGS, INDIRECT_BINDINGS, PRIMARY_BINDINGS, pass_group, pass_layout,
+};
+
 /// Resource holding the Solarik lighting pipeline configuration.
 #[derive(Resource)]
 pub struct SolarikLightingPipelines {
-    bind_group_layout: BindGroupLayoutDescriptor,
+    direct_layout: BindGroupLayoutDescriptor,
+    cache_layout: BindGroupLayoutDescriptor,
+    indirect_layout: BindGroupLayoutDescriptor,
+    primary_layout: BindGroupLayoutDescriptor,
     bind_group_layout_world_cache_active_cells_dispatch: BindGroupLayoutDescriptor,
     #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
     bind_group_layout_resolve_dlss_rr_textures: BindGroupLayoutDescriptor,
@@ -349,37 +356,32 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     let view_target_attachment = view_target.get_unsampled_color_attachment();
 
     let s = solarik_lighting_resources;
-    let bind_group = render_device.create_bind_group(
-        "solarik_lighting_bind_group",
-        &pipeline_cache.get_bind_group_layout(&pipelines.bind_group_layout),
-        &BindGroupEntries::sequential((
-            view_target_attachment.view,
-            s.light_tile_samples.as_entire_binding(),
-            s.light_tile_resolved_samples.as_entire_binding(),
-            &s.di_reservoirs_a,
-            &s.di_reservoirs_b,
-            s.gi_reservoirs_a.as_entire_binding(),
-            s.gi_reservoirs_b.as_entire_binding(),
-            gbuffer,
-            depth_buffer,
-            motion_vectors,
-            previous_gbuffer,
-            previous_depth_buffer,
-            view_uniforms_binding,
-            previous_view_uniforms_binding,
-            s.world_cache_checksums.as_entire_binding(),
-            s.world_cache_life.as_entire_binding(),
-            s.world_cache_radiance.as_entire_binding(),
-            s.world_cache_geometry_data.as_entire_binding(),
-            s.world_cache_luminance_deltas.as_entire_binding(),
-            s.world_cache_active_cells_new_radiance.as_entire_binding(),
-            s.world_cache_a.as_entire_binding(),
-            s.world_cache_b.as_entire_binding(),
-            s.world_cache_active_cell_indices.as_entire_binding(),
-            s.world_cache_active_cells_count.as_entire_binding(),
-            s.sky_distribution.as_entire_binding(),
-        )),
-    );
+    let entries = BindGroupEntries::with_indices((
+        (0, view_target_attachment.view),
+        (1, s.light_tile_samples.as_entire_binding()),
+        (2, s.light_tile_resolved_samples.as_entire_binding()),
+        (3, &s.di_reservoirs_a),
+        (4, &s.di_reservoirs_b),
+        (5, s.gi_reservoirs_a.as_entire_binding()),
+        (6, s.gi_reservoirs_b.as_entire_binding()),
+        (7, gbuffer),
+        (8, depth_buffer),
+        (9, motion_vectors),
+        (10, previous_gbuffer),
+        (11, previous_depth_buffer),
+        (12, view_uniforms_binding),
+        (13, previous_view_uniforms_binding),
+        (14, s.world_cache.as_entire_binding()),
+        (21, s.world_cache_b.as_entire_binding()),
+        (23, s.world_cache_active_cells_count.as_entire_binding()),
+        (24, s.sky_distribution.as_entire_binding()),
+    ));
+    let group = |layout| pass_group(&render_device, &pipeline_cache, layout, &entries[..]);
+    let bind_group = group(if PRIMARY {
+        &pipelines.primary_layout
+    } else {
+        &pipelines.direct_layout
+    });
     let bind_group_world_cache_active_cells_dispatch = render_device.create_bind_group(
         "solarik_lighting_bind_group_world_cache_active_cells_dispatch",
         &pipeline_cache
@@ -403,9 +405,18 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         )
     });
 
-    // Preserve the stochastic seed; cache scheduling needs a separate clock.
-    let frame_index = frame_count.0.wrapping_mul(5782582);
-    let render_frame = frame_count.0;
+    // A seeded view advances on successful lighting passes, independently of app startup.
+    // Its primary compositor uses the clock value consumed by the base pass.
+    let render_frame = if s.seed.is_some() {
+        s.completed_frames
+            .load(core::sync::atomic::Ordering::Relaxed)
+            .saturating_sub(u32::from(PRIMARY))
+    } else {
+        frame_count.0
+    };
+    let frame_index = render_frame
+        .wrapping_mul(5782582)
+        .wrapping_add(s.seed.unwrap_or(0));
     let stable_radius = s.history.stable_radius(
         scene_bindings.history_generation,
         scene_bindings.history_stable_radius,
@@ -539,7 +550,8 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     d.end(&mut pass);
 
     let d = diagnostics.time_span(&mut pass, "solarik_lighting/world_cache");
-
+    let cache_group = group(&pipelines.cache_layout);
+    pass.set_bind_group(1, &cache_group, &[view_uniform_offset.offset]);
     pass.set_bind_group(2, &bind_group_world_cache_active_cells_dispatch, &[]);
 
     pass.set_pipeline(decay_world_cache_pipeline);
@@ -613,7 +625,14 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     d.end(&mut pass);
 
     let d = diagnostics.time_span(&mut pass, "solarik_lighting/direct_lighting");
-
+    pass.set_bind_group(
+        1,
+        &bind_group,
+        &[
+            view_uniform_offset.offset,
+            previous_view_uniform_offset.offset,
+        ],
+    );
     pass.set_pipeline(di_initial_and_temporal_pipeline);
     pass.set_immediates(
         0,
@@ -642,6 +661,15 @@ pub fn solarik_lighting<const PRIMARY: bool>(
 
     let d = diagnostics.time_span(&mut pass, "solarik_lighting/diffuse_indirect_lighting");
 
+    let indirect_group = group(&pipelines.indirect_layout);
+    pass.set_bind_group(
+        1,
+        &indirect_group,
+        &[
+            view_uniform_offset.offset,
+            previous_view_uniform_offset.offset,
+        ],
+    );
     pass.set_pipeline(gi_initial_and_temporal_pipeline);
     pass.set_immediates(
         0,
@@ -690,6 +718,10 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     // Earlier returns (missing scene/pipelines and the primary compositor)
     // leave both scene events and explicit full resets pending for this view.
     s.history.rendered(scene_bindings.history_generation);
+    if s.seed.is_some() || cfg!(feature = "graphics_debug") {
+        s.completed_frames
+            .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    }
 
     diagnostics.record_u32(
         ctx.command_encoder(),
@@ -734,39 +766,42 @@ pub fn init_solari_lighting_pipelines(
         raster_subpixel_bits,
         "Solarik raster reconstruction precision"
     );
-    let bind_group_layout = BindGroupLayoutDescriptor::new(
-        "solarik_lighting_bind_group_layout",
-        &BindGroupLayoutEntries::sequential(
-            ShaderStages::COMPUTE,
+    let entries = BindGroupLayoutEntries::with_indices(
+        ShaderStages::COMPUTE,
+        (
             (
+                0,
                 texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::ReadWrite),
-                storage_buffer_sized(false, None),
-                storage_buffer_sized(false, None),
-                texture_storage_2d(TextureFormat::Rgba32Uint, StorageTextureAccess::ReadWrite),
-                texture_storage_2d(TextureFormat::Rgba32Uint, StorageTextureAccess::ReadWrite),
-                storage_buffer_sized(false, None),
-                storage_buffer_sized(false, None),
-                texture_2d(TextureSampleType::Uint),
-                texture_depth_2d(),
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                texture_2d(TextureSampleType::Uint),
-                texture_depth_2d(),
-                uniform_buffer::<ViewUniform>(true),
-                uniform_buffer::<PreviousViewData>(true),
-                storage_buffer_sized(false, None),
-                storage_buffer_sized(false, None),
-                storage_buffer_sized(false, None),
-                storage_buffer_sized(false, None),
-                storage_buffer_sized(false, None),
-                storage_buffer_sized(false, None),
-                storage_buffer_sized(false, None),
-                storage_buffer_sized(false, None),
-                storage_buffer_sized(false, None),
-                storage_buffer_sized(false, None),
-                storage_buffer_sized(false, None),
             ),
+            (1, storage_buffer_sized(false, None)),
+            (2, storage_buffer_sized(false, None)),
+            (
+                3,
+                texture_storage_2d(TextureFormat::Rgba32Uint, StorageTextureAccess::ReadWrite),
+            ),
+            (
+                4,
+                texture_storage_2d(TextureFormat::Rgba32Uint, StorageTextureAccess::ReadWrite),
+            ),
+            (5, storage_buffer_sized(false, None)),
+            (6, storage_buffer_sized(false, None)),
+            (7, texture_2d(TextureSampleType::Uint)),
+            (8, texture_depth_2d()),
+            (9, texture_2d(TextureSampleType::Float { filterable: true })),
+            (10, texture_2d(TextureSampleType::Uint)),
+            (11, texture_depth_2d()),
+            (12, uniform_buffer::<ViewUniform>(true)),
+            (13, uniform_buffer::<PreviousViewData>(true)),
+            (14, storage_buffer_sized(false, None)),
+            (21, storage_buffer_sized(false, None)),
+            (23, storage_buffer_sized(false, None)),
+            (24, storage_buffer_sized(false, None)),
         ),
     );
+    let direct_layout = pass_layout("solarik_direct", &entries[..], DIRECT_BINDINGS);
+    let cache_layout = pass_layout("solarik_cache", &entries[..], CACHE_BINDINGS);
+    let indirect_layout = pass_layout("solarik_indirect", &entries[..], INDIRECT_BINDINGS);
+    let primary_layout = pass_layout("solarik_primary", &entries[..], PRIMARY_BINDINGS);
 
     let bind_group_layout_world_cache_active_cells_dispatch = BindGroupLayoutDescriptor::new(
         "solarik_lighting_bind_group_layout_world_cache_active_cells_dispatch",
@@ -796,14 +831,15 @@ pub fn init_solari_lighting_pipelines(
     .then(|| {
         super::query_capture::PrimaryQueryCapture::new(&device, &pipeline_cache, direct_capture)
     });
-    let pipeline_descriptor = |label: &'static str,
+    let pipeline_descriptor = |view_layout: &BindGroupLayoutDescriptor,
+                               label: &'static str,
                                entry_point: &'static str,
                                shader: Handle<Shader>,
                                extra_bind_group_layout: Option<&BindGroupLayoutDescriptor>,
                                extra_shader_defs: Vec<ShaderDefVal>| {
         let mut layout = vec![
             scene_bindings.bind_group_layout.clone(),
-            bind_group_layout.clone(),
+            view_layout.clone(),
         ];
         if let Some(extra_bind_group_layout) = extra_bind_group_layout {
             layout.push(extra_bind_group_layout.clone());
@@ -873,22 +909,39 @@ pub fn init_solari_lighting_pipelines(
         }
     };
 
-    let create_pipeline = |label, entry, shader, layout, defs| {
-        pipeline_cache
-            .queue_compute_pipeline(pipeline_descriptor(label, entry, shader, layout, defs))
+    let create_pipeline = |view_layout, label, entry, shader, extra_layout, defs| {
+        pipeline_cache.queue_compute_pipeline(pipeline_descriptor(
+            view_layout,
+            label,
+            entry,
+            shader,
+            extra_layout,
+            defs,
+        ))
     };
-    let deferred_pipeline = |label, entry, shader, layout, defs| {
-        DeferredPipeline::new(pipeline_descriptor(label, entry, shader, layout, defs))
+    let deferred_pipeline = |view_layout, label, entry, shader, layout, defs| {
+        DeferredPipeline::new(pipeline_descriptor(
+            view_layout,
+            label,
+            entry,
+            shader,
+            layout,
+            defs,
+        ))
     };
 
     commands.insert_resource(SolarikLightingPipelines {
-        bind_group_layout: bind_group_layout.clone(),
+        direct_layout: direct_layout.clone(),
+        cache_layout: cache_layout.clone(),
+        indirect_layout: indirect_layout.clone(),
+        primary_layout: primary_layout.clone(),
         bind_group_layout_world_cache_active_cells_dispatch:
             bind_group_layout_world_cache_active_cells_dispatch.clone(),
         #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
         bind_group_layout_resolve_dlss_rr_textures: bind_group_layout_resolve_dlss_rr_textures
             .clone(),
         build_sky_rows_pipeline: create_pipeline(
+            &direct_layout,
             "solarik_lighting_build_sky_rows_pipeline",
             "build_sky_rows",
             load_embedded_asset!(asset_server.as_ref(), "sky_sampling.wesl"),
@@ -896,6 +949,7 @@ pub fn init_solari_lighting_pipelines(
             vec![],
         ),
         build_sky_marginal_pipeline: create_pipeline(
+            &direct_layout,
             "solarik_lighting_build_sky_marginal_pipeline",
             "build_sky_marginal",
             load_embedded_asset!(asset_server.as_ref(), "sky_sampling.wesl"),
@@ -903,6 +957,7 @@ pub fn init_solari_lighting_pipelines(
             vec![],
         ),
         decay_world_cache_pipeline: create_pipeline(
+            &cache_layout,
             "solarik_lighting_decay_world_cache_pipeline",
             "decay_world_cache",
             load_embedded_asset!(asset_server.as_ref(), "world_cache_compact.wesl"),
@@ -910,6 +965,7 @@ pub fn init_solari_lighting_pipelines(
             vec!["WORLD_CACHE_NON_ATOMIC_LIFE_BUFFER".into()],
         ),
         compact_world_cache_single_block_pipeline: create_pipeline(
+            &cache_layout,
             "solarik_lighting_compact_world_cache_single_block_pipeline",
             "compact_world_cache_single_block",
             load_embedded_asset!(asset_server.as_ref(), "world_cache_compact.wesl"),
@@ -917,6 +973,7 @@ pub fn init_solari_lighting_pipelines(
             vec!["WORLD_CACHE_NON_ATOMIC_LIFE_BUFFER".into()],
         ),
         compact_world_cache_blocks_pipeline: create_pipeline(
+            &cache_layout,
             "solarik_lighting_compact_world_cache_blocks_pipeline",
             "compact_world_cache_blocks",
             load_embedded_asset!(asset_server.as_ref(), "world_cache_compact.wesl"),
@@ -924,6 +981,7 @@ pub fn init_solari_lighting_pipelines(
             vec![],
         ),
         compact_world_cache_write_active_cells_pipeline: create_pipeline(
+            &cache_layout,
             "solarik_lighting_compact_world_cache_write_active_cells_pipeline",
             "compact_world_cache_write_active_cells",
             load_embedded_asset!(asset_server.as_ref(), "world_cache_compact.wesl"),
@@ -931,6 +989,7 @@ pub fn init_solari_lighting_pipelines(
             vec!["WORLD_CACHE_NON_ATOMIC_LIFE_BUFFER".into()],
         ),
         clear_world_cache_priority_pipeline: create_pipeline(
+            &cache_layout,
             "solarik_lighting_clear_world_cache_priority_pipeline",
             "clear_world_cache_priority",
             load_embedded_asset!(asset_server.as_ref(), "world_cache_priority.wesl"),
@@ -938,6 +997,7 @@ pub fn init_solari_lighting_pipelines(
             vec!["WORLD_CACHE_PRIORITY_ATOMIC_BUFFER".into()],
         ),
         histogram_world_cache_priority_pipeline: create_pipeline(
+            &cache_layout,
             "solarik_lighting_histogram_world_cache_priority_pipeline",
             "histogram_world_cache_priority",
             load_embedded_asset!(asset_server.as_ref(), "world_cache_priority.wesl"),
@@ -945,6 +1005,7 @@ pub fn init_solari_lighting_pipelines(
             vec!["WORLD_CACHE_PRIORITY_ATOMIC_BUFFER".into()],
         ),
         budget_world_cache_priority_pipeline: create_pipeline(
+            &cache_layout,
             "solarik_lighting_budget_world_cache_priority_pipeline",
             "budget_world_cache_priority",
             load_embedded_asset!(asset_server.as_ref(), "world_cache_priority.wesl"),
@@ -952,6 +1013,7 @@ pub fn init_solari_lighting_pipelines(
             vec!["WORLD_CACHE_PRIORITY_ATOMIC_BUFFER".into()],
         ),
         select_world_cache_priority_pipeline: create_pipeline(
+            &cache_layout,
             "solarik_lighting_select_world_cache_priority_pipeline",
             "select_world_cache_priority",
             load_embedded_asset!(asset_server.as_ref(), "world_cache_priority.wesl"),
@@ -959,6 +1021,7 @@ pub fn init_solari_lighting_pipelines(
             vec!["WORLD_CACHE_PRIORITY_ATOMIC_BUFFER".into()],
         ),
         sample_di_for_world_cache_pipeline: create_pipeline(
+            &cache_layout,
             "solarik_lighting_sample_di_for_world_cache_pipeline",
             "sample_di",
             load_embedded_asset!(asset_server.as_ref(), "world_cache_update.wesl"),
@@ -966,6 +1029,7 @@ pub fn init_solari_lighting_pipelines(
             vec!["WORLD_CACHE_PRIORITY_ATOMIC_BUFFER".into()],
         ),
         sample_gi_for_world_cache_pipeline: create_pipeline(
+            &cache_layout,
             "solarik_lighting_sample_gi_for_world_cache_pipeline",
             "sample_gi",
             load_embedded_asset!(asset_server.as_ref(), "world_cache_update.wesl"),
@@ -977,6 +1041,7 @@ pub fn init_solari_lighting_pipelines(
             ],
         ),
         blend_new_world_cache_samples_pipeline: create_pipeline(
+            &cache_layout,
             "solarik_lighting_blend_new_world_cache_samples_pipeline",
             "blend_new_samples",
             load_embedded_asset!(asset_server.as_ref(), "world_cache_update.wesl"),
@@ -984,6 +1049,7 @@ pub fn init_solari_lighting_pipelines(
             vec!["WORLD_CACHE_PRIORITY_ATOMIC_BUFFER".into()],
         ),
         presample_light_tiles_pipeline: create_pipeline(
+            &direct_layout,
             "solarik_lighting_presample_light_tiles_pipeline",
             "presample_light_tiles",
             load_embedded_asset!(asset_server.as_ref(), "presample_light_tiles.wesl"),
@@ -991,6 +1057,7 @@ pub fn init_solari_lighting_pipelines(
             vec![],
         ),
         di_initial_and_temporal_pipeline: create_pipeline(
+            &direct_layout,
             "solarik_lighting_di_initial_and_temporal_pipeline",
             "initial_and_temporal",
             load_embedded_asset!(asset_server.as_ref(), "restir_di.wesl"),
@@ -998,6 +1065,7 @@ pub fn init_solari_lighting_pipelines(
             vec![],
         ),
         di_spatial_and_shade_pipeline: create_pipeline(
+            &direct_layout,
             "solarik_lighting_di_spatial_and_shade_pipeline",
             "spatial_and_shade",
             load_embedded_asset!(asset_server.as_ref(), "restir_di.wesl"),
@@ -1005,6 +1073,7 @@ pub fn init_solari_lighting_pipelines(
             vec![],
         ),
         gi_initial_and_temporal_pipeline: create_pipeline(
+            &indirect_layout,
             "solarik_lighting_gi_initial_and_temporal_pipeline",
             "initial_and_temporal",
             load_embedded_asset!(asset_server.as_ref(), "restir_gi.wesl"),
@@ -1015,6 +1084,7 @@ pub fn init_solari_lighting_pipelines(
             ],
         ),
         gi_spatial_and_shade_pipeline: create_pipeline(
+            &indirect_layout,
             "solarik_lighting_gi_spatial_and_shade_pipeline",
             "spatial_and_shade",
             load_embedded_asset!(asset_server.as_ref(), "restir_gi.wesl"),
@@ -1024,6 +1094,7 @@ pub fn init_solari_lighting_pipelines(
         view_pipelines: ViewPipelineVariants {
             standard: ViewPipelineSet {
                 foliage: deferred_pipeline(
+                    &primary_layout,
                     "solarik_primary_foliage",
                     "primary_foliage",
                     load_embedded_asset!(asset_server.as_ref(), "primary_foliage.wesl"),
@@ -1031,6 +1102,7 @@ pub fn init_solari_lighting_pipelines(
                     vec!["FOLIAGE_TRANSMISSION".into()],
                 ),
                 glass: deferred_pipeline(
+                    &primary_layout,
                     "solarik_primary_glass",
                     "primary_glass",
                     load_embedded_asset!(asset_server.as_ref(), "primary_glass.wesl"),
@@ -1038,6 +1110,7 @@ pub fn init_solari_lighting_pipelines(
                     vec!["FOLIAGE_TRANSMISSION".into()],
                 ),
                 specular: deferred_pipeline(
+                    &indirect_layout,
                     "solarik_lighting_specular_gi_pipeline",
                     "specular_gi",
                     load_embedded_asset!(asset_server.as_ref(), "specular_gi.wesl"),
@@ -1049,6 +1122,7 @@ pub fn init_solari_lighting_pipelines(
             #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
             ray_reconstruction: ViewPipelineSet {
                 foliage: deferred_pipeline(
+                    &primary_layout,
                     "solarik_primary_foliage_rr",
                     "primary_foliage",
                     load_embedded_asset!(asset_server.as_ref(), "primary_foliage.wesl"),
@@ -1059,6 +1133,7 @@ pub fn init_solari_lighting_pipelines(
                     ],
                 ),
                 glass: deferred_pipeline(
+                    &primary_layout,
                     "solarik_primary_glass_rr",
                     "primary_glass",
                     load_embedded_asset!(asset_server.as_ref(), "primary_glass.wesl"),
@@ -1069,6 +1144,7 @@ pub fn init_solari_lighting_pipelines(
                     ],
                 ),
                 specular: deferred_pipeline(
+                    &indirect_layout,
                     "solarik_lighting_specular_gi_with_psr_pipeline",
                     "specular_gi",
                     load_embedded_asset!(asset_server.as_ref(), "specular_gi.wesl"),
@@ -1079,6 +1155,7 @@ pub fn init_solari_lighting_pipelines(
                     ],
                 ),
                 guides: Some(deferred_pipeline(
+                    &direct_layout,
                     "solarik_lighting_resolve_dlss_rr_textures_pipeline",
                     "resolve_dlss_rr_textures",
                     load_embedded_asset!(asset_server.as_ref(), "resolve_dlss_rr_textures.wesl"),

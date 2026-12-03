@@ -12,7 +12,7 @@ pub struct Scene {
     pub device: wgpu::Device,
     pub size: [u32; 2],
     queue: wgpu::Queue,
-    has_restart_uniform: bool,
+    has_sampling_uniform: bool,
     trace: wgpu::ComputePipeline,
     read: wgpu::ComputePipeline,
     target: wgpu::TextureView,
@@ -102,7 +102,7 @@ impl Scene {
         Self {
             device,
             size,
-            has_restart_uniform: kernel.contains("var<uniform> restart_history"),
+            has_sampling_uniform: kernel.contains("@group(1) @binding(3)"),
             queue,
             trace,
             read,
@@ -156,10 +156,6 @@ impl Scene {
                 visits.as_entire_binding(),
             )),
         });
-        let restart = buffer(
-            bytemuck::bytes_of(&u32::from(history.reset_pending)),
-            wgpu::BufferUsages::UNIFORM,
-        );
         let mut entries = BindGroupEntries::sequential((
             &history.view,
             &self.target,
@@ -167,10 +163,10 @@ impl Scene {
         ))
         .to_vec();
         // Archived reference shaders predate the explicit first-sample uniform.
-        if self.has_restart_uniform {
+        if self.has_sampling_uniform {
             entries.push(wgpu::BindGroupEntry {
                 binding: 3,
-                resource: restart.as_entire_binding(),
+                resource: history.sampling_uniform().as_entire_binding(),
             });
         }
         let view = self.device.create_bind_group(&wgpu::BindGroupDescriptor {

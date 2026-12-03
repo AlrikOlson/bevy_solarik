@@ -1,14 +1,8 @@
+import bevy_solarik::realtime::realtime_bindings::world_cache;
 import bevy_pbr::render::utils::rand_f;
 import bevy_pbr::render::utils::rand_vec2f;
 import bevy_render::maths::orthonormalize;
-import bevy_solarik::realtime::realtime_bindings::world_cache_life;
-import bevy_solarik::realtime::realtime_bindings::world_cache_checksums;
-import bevy_solarik::realtime::realtime_bindings::world_cache_radiance;
-import bevy_solarik::realtime::realtime_bindings::world_cache_geometry_data;
-import bevy_solarik::realtime::realtime_bindings::world_cache_luminance_deltas;
-import bevy_solarik::realtime::realtime_bindings::world_cache_a;
 import bevy_solarik::realtime::realtime_bindings::world_cache_b;
-import bevy_solarik::realtime::realtime_bindings::world_cache_active_cell_indices;
 import bevy_solarik::realtime::realtime_bindings::world_cache_active_cells_count;
 import bevy_solarik::realtime::realtime_bindings::WorldCacheGeometryData;
 
@@ -104,32 +98,32 @@ fn query_world_cache_with_support(world_position_in: vec3<f32>, world_normal: ve
     let checksum = compute_checksum(world_position_quantized, world_normal_quantized);
 
     for (var i = 0u; i < WORLD_CACHE_MAX_SEARCH_STEPS; i++) {
-        let existing_checksum = atomicCompareExchangeWeak(&world_cache_checksums[key], WORLD_CACHE_EMPTY_CELL, checksum).old_value;
+        let existing_checksum = atomicCompareExchangeWeak(&world_cache.checksums[key], WORLD_CACHE_EMPTY_CELL, checksum).old_value;
 
         // Cell already exists or is empty - reset lifetime
         if existing_checksum == checksum || existing_checksum == WORLD_CACHE_EMPTY_CELL {
 @if(!WORLD_CACHE_QUERY_ATOMIC_MAX_LIFETIME) {
-            atomicStore(&world_cache_life[key], cell_lifetime);
+            atomicStore(&world_cache.life[key], cell_lifetime);
 }
 @if(!(!WORLD_CACHE_QUERY_ATOMIC_MAX_LIFETIME)) {
-            atomicMax(&world_cache_life[key], cell_lifetime);
+            atomicMax(&world_cache.life[key], cell_lifetime);
 }
         }
 
         if existing_checksum == checksum {
             // Cache entry already exists - get radiance
-            let geometry = world_cache_geometry_data[key];
+            let geometry = world_cache.geometry_data[key];
             // A checksum reserves an entry before the deferred update fills it.
             // Jitter distance alone is not evidence of a completed sample.
             if geometry.last_traced_frame == 0u { return vec4(0.0, 0.0, 0.0, -1.0); }
-            return vec4(world_cache_radiance[key].rgb,
+            return vec4(world_cache.radiance[key].rgb,
                 geometry.support_radius + distance(world_position_in, geometry.world_position));
         } else if existing_checksum == WORLD_CACHE_EMPTY_CELL {
             // Cell is empty - initialize it
-            world_cache_geometry_data[key].world_position = world_position;
-            world_cache_geometry_data[key].world_normal = world_normal;
-            world_cache_geometry_data[key].last_traced_frame = 0u;
-            world_cache_geometry_data[key].support_radius = 0.0;
+            world_cache.geometry_data[key].world_position = world_position;
+            world_cache.geometry_data[key].world_normal = world_normal;
+            world_cache.geometry_data[key].last_traced_frame = 0u;
+            world_cache.geometry_data[key].support_radius = 0.0;
             return vec4(0.0, 0.0, 0.0, -1.0);
         } else {
             // Collision - linear probe to next entry

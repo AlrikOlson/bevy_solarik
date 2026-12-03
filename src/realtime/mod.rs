@@ -2,6 +2,7 @@ mod extract;
 #[cfg(feature = "graphics_debug")]
 pub mod graphics_debug;
 mod node;
+mod pass_bindings;
 mod prepare;
 #[cfg(feature = "graphics_debug")]
 pub mod query_capture;

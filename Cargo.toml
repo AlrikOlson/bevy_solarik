@@ -1,5 +1,5 @@
 [workspace]
-members = ["vendor/bevy_render", "vendor/bevy_pbr"]
+members = ["vendor/bevy_render", "vendor/bevy_pbr", "tools/reference-capture"]
 exclude = ["vendor/wgpu-core", "vendor/wgpu-hal", "vendor/meshopt"]
 resolver = "3"
 

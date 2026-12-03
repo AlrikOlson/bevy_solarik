@@ -46,6 +46,8 @@ pub const LIGHT_TILE_SAMPLES_PER_BLOCK: u64 = 1024;
 
 /// Amount of entries in the world cache (must be a power of 2, and >= 2^10)
 pub const WORLD_CACHE_SIZE: u64 = 2u64.pow(20);
+// Parallel arrays in the WESL WorldCacheStorage, ordered by declaration.
+pub(super) const WORLD_CACHE_BYTES: u64 = WORLD_CACHE_SIZE * (4 + 4 + 16 + 32 + 4 + 16 + 4 + 4);
 
 /// Internal rendering resources used for Solarik lighting.
 #[derive(Component)]
@@ -57,18 +59,13 @@ pub struct SolarikLightingResources {
     pub di_reservoirs_b: TextureView,
     pub gi_reservoirs_a: Buffer,
     pub gi_reservoirs_b: Buffer,
-    pub world_cache_checksums: Buffer,
-    pub world_cache_life: Buffer,
-    pub world_cache_radiance: Buffer,
-    pub world_cache_geometry_data: Buffer,
-    pub world_cache_luminance_deltas: Buffer,
-    pub world_cache_active_cells_new_radiance: Buffer,
-    pub world_cache_a: Buffer,
+    pub world_cache: Buffer,
     pub world_cache_b: Buffer,
-    pub world_cache_active_cell_indices: Buffer,
     pub world_cache_active_cells_count: Buffer,
     pub world_cache_active_cells_dispatch: Buffer,
     pub view_size: UVec2,
+    pub(crate) seed: Option<u32>,
+    pub(crate) completed_frames: core::sync::atomic::AtomicU32,
     pub(crate) history: crate::scene::history::ViewHistory,
 }
 
@@ -79,6 +76,7 @@ pub fn prepare_solari_lighting_resources(
             &ExtractedCamera,
             Option<&SolarikLightingResources>,
             Option<&MainPassResolutionOverride>,
+            Option<&crate::SolarikSamplingSeed>,
         ),
         With<SolarikLighting>,
     >,
@@ -88,6 +86,7 @@ pub fn prepare_solari_lighting_resources(
             &ExtractedCamera,
             Option<&SolarikLightingResources>,
             Option<&MainPassResolutionOverride>,
+            Option<&crate::SolarikSamplingSeed>,
             Has<Dlss<DlssRayReconstructionFeature>>,
         ),
         With<SolarikLighting>,
@@ -97,9 +96,9 @@ pub fn prepare_solari_lighting_resources(
 ) {
     for query_item in &query {
         #[cfg(any(not(feature = "dlss"), feature = "force_disable_dlss"))]
-        let (entity, camera, solarik_lighting_resources, resolution_override) = query_item;
+        let (entity, camera, solarik_lighting_resources, resolution_override, seed) = query_item;
         #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
-        let (entity, camera, solarik_lighting_resources, resolution_override, has_dlss_rr) =
+        let (entity, camera, solarik_lighting_resources, resolution_override, seed, has_dlss_rr) =
             query_item;
 
         let Some(mut view_size) = camera.physical_viewport_size else {
@@ -109,7 +108,8 @@ pub fn prepare_solari_lighting_resources(
             view_size = *resolution_override;
         }
 
-        if solarik_lighting_resources.map(|r| r.view_size) == Some(view_size) {
+        let seed = seed.map(|s| s.offset());
+        if solarik_lighting_resources.is_some_and(|r| r.view_size == view_size && r.seed == seed) {
             continue;
         }
 
@@ -164,52 +164,11 @@ pub fn prepare_solari_lighting_resources(
         let gi_reservoirs_a = gi_reservoirs("solarik_lighting_gi_reservoirs_a");
         let gi_reservoirs_b = gi_reservoirs("solarik_lighting_gi_reservoirs_b");
 
-        let world_cache_checksums = render_device.create_buffer(&BufferDescriptor {
-            label: Some("solarik_lighting_world_cache_checksums"),
-            size: WORLD_CACHE_SIZE * size_of::<u32>() as u64,
-            usage: BufferUsages::STORAGE,
-            mapped_at_creation: false,
-        });
-
-        let world_cache_life = render_device.create_buffer(&BufferDescriptor {
-            label: Some("solarik_lighting_world_cache_life"),
-            size: WORLD_CACHE_SIZE * size_of::<u32>() as u64,
-            usage: BufferUsages::STORAGE,
-            mapped_at_creation: false,
-        });
-
-        let world_cache_radiance = render_device.create_buffer(&BufferDescriptor {
-            label: Some("solarik_lighting_world_cache_radiance"),
-            size: WORLD_CACHE_SIZE * size_of::<[f32; 4]>() as u64,
-            usage: BufferUsages::STORAGE,
-            mapped_at_creation: false,
-        });
-
-        let world_cache_geometry_data = render_device.create_buffer(&BufferDescriptor {
-            label: Some("solarik_lighting_world_cache_geometry_data"),
-            size: WORLD_CACHE_SIZE * size_of::<[f32; 8]>() as u64,
-            usage: BufferUsages::STORAGE,
-            mapped_at_creation: false,
-        });
-
-        let world_cache_luminance_deltas = render_device.create_buffer(&BufferDescriptor {
-            label: Some("solarik_lighting_world_cache_luminance_deltas"),
-            size: WORLD_CACHE_SIZE * size_of::<f32>() as u64,
-            usage: BufferUsages::STORAGE,
-            mapped_at_creation: false,
-        });
-
-        let world_cache_active_cells_new_radiance =
-            render_device.create_buffer(&BufferDescriptor {
-                label: Some("solarik_lighting_world_cache_active_cells_new_radiance"),
-                size: WORLD_CACHE_SIZE * size_of::<[f32; 4]>() as u64,
-                usage: BufferUsages::STORAGE,
-                mapped_at_creation: false,
-            });
-
-        let world_cache_a = render_device.create_buffer(&BufferDescriptor {
-            label: Some("solarik_lighting_world_cache_a"),
-            size: WORLD_CACHE_SIZE * size_of::<u32>() as u64,
+        // Byte lengths of the eight fixed arrays in WorldCacheStorage. All
+        // boundaries are aligned because WORLD_CACHE_SIZE is a multiple of 16.
+        let world_cache = render_device.create_buffer(&BufferDescriptor {
+            label: Some("solarik_world_cache"),
+            size: WORLD_CACHE_BYTES,
             usage: BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
@@ -219,14 +178,6 @@ pub fn prepare_solari_lighting_resources(
             usage: BufferUsages::STORAGE | BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
-
-        let world_cache_active_cell_indices = render_device.create_buffer(&BufferDescriptor {
-            label: Some("solarik_lighting_world_cache_active_cell_indices"),
-            size: WORLD_CACHE_SIZE * size_of::<u32>() as u64,
-            usage: BufferUsages::STORAGE,
-            mapped_at_creation: false,
-        });
-
         let world_cache_active_cells_count = render_device.create_buffer(&BufferDescriptor {
             label: Some("solarik_lighting_world_cache_active_cells_count"),
             size: size_of::<u32>() as u64,
@@ -255,18 +206,13 @@ pub fn prepare_solari_lighting_resources(
             di_reservoirs_b,
             gi_reservoirs_a,
             gi_reservoirs_b,
-            world_cache_checksums,
-            world_cache_life,
-            world_cache_radiance,
-            world_cache_geometry_data,
-            world_cache_luminance_deltas,
-            world_cache_active_cells_new_radiance,
-            world_cache_a,
+            world_cache,
             world_cache_b,
-            world_cache_active_cell_indices,
             world_cache_active_cells_count,
             world_cache_active_cells_dispatch,
             view_size,
+            seed,
+            completed_frames: Default::default(),
             history: Default::default(),
         });
 

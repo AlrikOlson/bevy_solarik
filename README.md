@@ -70,7 +70,7 @@ The [capture record](docs/readme-captures.md) documents the remaining settling.
 - Point and spot lights use Bevy's light units and falloff.
 - Alpha masks let rays pass through gaps in leaves. Authored double-sided masked leaf transmission is supported by the reference pathtracer, primary-foliage realtime pass and bounded glossy/glass reflections. World-cache propagation and ReSTIR GI secondary endpoints also combine both leaf hemispheres; [foliage notes](docs/foliage.md#restir-gi-endpoints) describe side-safe reuse and the remaining primary receiver integration.
 - Development builds resolve [tinted thin glass](docs/glass.md) in reference, realtime camera and glossy paths. Camera panes replace their raster draws when ready. Opaque walls behind glass block the distant background even when raster culling omits them. Direct-light shadows and GI connections include straight pane tint and Fresnel loss.
-- The reference pathtracer keeps accumulating while the camera is still.
+- The reference pathtracer keeps accumulating while the camera is still. Capture the reference film and realtime HDR buffer with the [headless scene capture guide](docs/reference-capture.md).
 - Development builds expose the reference pathtracer's CPU/GPU dispatch timing through Bevy's optional `RenderDiagnosticsPlugin`, under `render/pathtracer`. Enable render diagnostics in the application and read its `DiagnosticsStore`; timing is unavailable when diagnostics or the backend's timestamp support are absent. The span measures the pathtrace dispatch, not total frame time or accumulation-texture clearing.
 - Light selection favors brighter lights and larger emitters. This reduced reference-render noise in the Bistro tests; it did not measurably improve the raw realtime output.
 
@@ -160,7 +160,7 @@ Imported glTF may need its u16 indices converted to u32 and tangents generated f
 
 ## Requirements
 
-- A GPU with Vulkan ray query support. `SolarikPlugins::required_wgpu_features()` lists the required features.
+- A GPU and backend with ray queries and bindless resources. Native Metal on Apple M5 Max runs the complete [reference and realtime capture](docs/reference-capture.md). `SolarikPlugins::required_wgpu_features()` lists the required feature flags.
 - Bevy 0.20.0 and wgpu 30.0.1, with Rust 1.98.0 pinned by this checkout (Bevy requires at least 1.97.1). Use this crate in place of `bevy_solari`. Development checkouts require all root patches shown above; the historical `v0.1.0` setup does not.
 - A zstd decoder for Bevy's KTX2 lookup tables. The default `zstd_rust` feature supplies one. For the C decoder, use `default-features = false` and enable `zstd_c`.
 - For the optional `dlss` feature: NVIDIA DLSS SDK 310.9.1 (`DLSS_SDK`), `VULKAN_SDK` and libclang at build time, plus `nvngx_dlssd.dll` next to the executable. `dlss_wgpu` 6 requires the complete SDK including its D3D helper header even for Vulkan builds. Without this feature, the output is raw ReSTIR lighting with no denoiser.

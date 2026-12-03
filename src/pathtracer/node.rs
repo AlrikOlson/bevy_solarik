@@ -5,10 +5,9 @@ use bevy_ecs::{prelude::*, resource::Resource, system::Commands};
 use bevy_render::{
     diagnostic::RecordDiagnostics,
     render_resource::{
-        BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer,
-        BufferInitDescriptor, BufferUsages, CachedComputePipelineId, ComputePassDescriptor,
-        ComputePipelineDescriptor, PipelineCache, ShaderStages, StorageTextureAccess,
-        TextureFormat,
+        BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
+        CachedComputePipelineId, ComputePassDescriptor, ComputePipelineDescriptor, PipelineCache,
+        ShaderStages, StorageTextureAccess, TextureFormat,
         binding_types::{texture_storage_2d, uniform_buffer},
     },
     renderer::{RenderContext, RenderDevice, ViewQuery},
@@ -21,7 +20,6 @@ use bevy_utils::default;
 pub struct PathtracerPipelines {
     bind_group_layout: BindGroupLayoutDescriptor,
     pipeline: CachedComputePipelineId,
-    history_modes: [Buffer; 2],
 }
 
 /// Initializes the pathtracer pipelines at render startup.
@@ -30,7 +28,6 @@ pub fn init_pathtracer_pipelines(
     pipeline_cache: Res<PipelineCache>,
     scene_bindings: Res<RaytracingSceneBindings>,
     asset_server: Res<AssetServer>,
-    device: Res<RenderDevice>,
 ) {
     let bind_group_layout = BindGroupLayoutDescriptor::new(
         "pathtracer_bind_group_layout",
@@ -40,7 +37,7 @@ pub fn init_pathtracer_pipelines(
                 texture_storage_2d(TextureFormat::Rgba32Float, StorageTextureAccess::ReadWrite),
                 texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
                 uniform_buffer::<ViewUniform>(true),
-                uniform_buffer::<u32>(false),
+                uniform_buffer::<bevy_math::UVec2>(false),
             ),
         ),
     );
@@ -68,16 +65,7 @@ pub fn init_pathtracer_pipelines(
         ..default()
     });
 
-    // Immutable bindings let different cameras restart in the same submission.
-    let history_modes = [0u32, 1].map(|restart| {
-        device.create_buffer_with_data(&BufferInitDescriptor {
-            label: Some("pathtracer history mode"),
-            contents: bytemuck::bytes_of(&restart),
-            usage: BufferUsages::UNIFORM,
-        })
-    });
     commands.insert_resource(PathtracerPipelines {
-        history_modes,
         bind_group_layout,
         pipeline,
     });
@@ -114,8 +102,7 @@ pub fn pathtracer(
             &history.view,
             view_target.get_unsampled_color_attachment().view,
             view_uniforms_binding,
-            pathtracer_pipelines.history_modes[usize::from(history.reset_pending)]
-                .as_entire_binding(),
+            history.sampling_uniform().as_entire_binding(),
         )),
     );
 

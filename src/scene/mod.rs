@@ -53,6 +53,9 @@ pub struct RaytracingScenePlugin;
 
 impl Plugin for RaytracingScenePlugin {
     fn build(&self, app: &mut App) {
+        app.add_plugins(bevy_render::extract_component::ExtractComponentPlugin::<
+            crate::SolarikSamplingSeed,
+        >::default());
         if !app.is_plugin_added::<crate::surface_detail::SurfaceDetailPlugin>() {
             app.add_plugins(crate::surface_detail::SurfaceDetailPlugin);
         }

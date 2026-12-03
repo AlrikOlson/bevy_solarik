@@ -197,10 +197,19 @@ async fn find_adapter_by_name(
 
 /// Initialize a headless device through the same feature and backend policy as native rendering.
 pub async fn initialize_headless_renderer(options: &WgpuSettings) -> RenderResources {
-    initialize_renderer(
+    try_initialize_headless_renderer(options)
+        .await
+        .unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// Select a headless adapter and device, returning their initialization errors to the caller.
+pub async fn try_initialize_headless_renderer(
+    options: &WgpuSettings,
+) -> Result<RenderResources, String> {
+    try_initialize_renderer(
         options
             .backends
-            .expect("headless initialization requires a backend"),
+            .ok_or("headless initialization requires a backend")?,
         None,
         options,
         #[cfg(feature = "raw_vulkan_init")]
@@ -218,6 +227,24 @@ pub async fn initialize_renderer(
     #[cfg(feature = "raw_vulkan_init")]
     raw_vulkan_init_settings: raw_vulkan_init::RawVulkanInitSettings,
 ) -> RenderResources {
+    try_initialize_renderer(
+        backends,
+        primary_window,
+        options,
+        #[cfg(feature = "raw_vulkan_init")]
+        raw_vulkan_init_settings,
+    )
+    .await
+    .unwrap_or_else(|error| panic!("{error}"))
+}
+
+async fn try_initialize_renderer(
+    backends: Backends,
+    primary_window: Option<RawHandleWrapperHolder>,
+    options: &WgpuSettings,
+    #[cfg(feature = "raw_vulkan_init")]
+    raw_vulkan_init_settings: raw_vulkan_init::RawVulkanInitSettings,
+) -> Result<RenderResources, String> {
     let instance_descriptor = wgpu::InstanceDescriptor {
         backends,
         flags: options.instance_flags,
@@ -320,7 +347,7 @@ pub async fn initialize_renderer(
             .ok();
     }
 
-    let adapter = selected_adapter.expect(GPU_NOT_FOUND_ERROR_MESSAGE);
+    let adapter = selected_adapter.ok_or(GPU_NOT_FOUND_ERROR_MESSAGE)?;
     let adapter_info = adapter.get_info();
     info!("{:?}", adapter_info);
 
@@ -376,7 +403,15 @@ pub async fn initialize_renderer(
     };
 
     #[cfg(not(feature = "raw_vulkan_init"))]
-    let (device, queue) = adapter.request_device(&device_descriptor).await.unwrap();
+    let (device, queue) = adapter
+        .request_device(&device_descriptor)
+        .await
+        .map_err(|error| {
+            format!(
+                "{} ({:?}): {error}",
+                adapter_info.name, adapter_info.backend
+            )
+        })?;
 
     #[cfg(feature = "raw_vulkan_init")]
     let (device, queue) = raw_vulkan_init::create_raw_device(
@@ -386,12 +421,17 @@ pub async fn initialize_renderer(
         &mut additional_vulkan_features,
     )
     .await
-    .unwrap();
+    .map_err(|error| {
+        format!(
+            "{} ({:?}): {error}",
+            adapter_info.name, adapter_info.backend
+        )
+    })?;
 
     debug!("Configured wgpu adapter Limits: {:#?}", device.limits());
     debug!("Configured wgpu adapter Features: {:#?}", device.features());
 
-    RenderResources(
+    Ok(RenderResources(
         RenderDevice::from(device),
         RenderQueue::new(queue),
         RenderAdapterInfo::new(adapter_info),
@@ -399,5 +439,5 @@ pub async fn initialize_renderer(
         RenderInstance::new(instance),
         #[cfg(feature = "raw_vulkan_init")]
         additional_vulkan_features,
-    )
+    ))
 }

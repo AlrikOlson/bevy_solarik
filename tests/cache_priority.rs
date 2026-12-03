@@ -1,4 +1,6 @@
 //! Actual production scheduling, indirect blending and readbacks on Vulkan.
+#[path = "support/cache_fixture.rs"]
+mod cache_fixture;
 #[path = "support/preprocess.rs"]
 mod preprocess;
 const CAPACITY: usize = 1 << 20;
@@ -81,7 +83,7 @@ fn luminance(v:vec3<f32>)->f32 {{ return dot(v,vec3(0.2126,0.7152,0.0722)); }}
         item(update, "fn cache_blend_amount("),
         item(update, "fn blend_new_samples(")
     );
-    preprocess(&code, adaptive)
+    preprocess(&cache_fixture::separate_buffers(&code), adaptive)
 }
 
 struct Fixture {

@@ -44,7 +44,7 @@ enable wgpu_ray_query;
 @group(1) @binding(0) var accumulation_texture: texture_storage_2d<rgba32float, read_write>;
 @group(1) @binding(1) var view_output: texture_storage_2d<rgba16float, write>;
 @group(1) @binding(2) var<uniform> view: View;
-@group(1) @binding(3) var<uniform> restart_history: u32;
+@group(1) @binding(3) var<uniform> sampling: vec2u; // restart, seed offset
 
 @compute @workgroup_size(8, 8, 1)
 fn pathtrace(@builtin(global_invocation_id) global_id: vec3<u32>) {
@@ -53,13 +53,13 @@ fn pathtrace(@builtin(global_invocation_id) global_id: vec3<u32>) {
     }
 
     var old_color = vec4f(0.0);
-    if restart_history == 0u {
+    if sampling.x == 0u {
         old_color = textureLoad(accumulation_texture, global_id.xy);
     }
 
     // Setup RNG
     let pixel_index = global_id.x + global_id.y * u32(view.viewport.z);
-    let frame_index = u32(old_color.a) * 5782582u;
+    let frame_index = u32(old_color.a) * 5782582u + sampling.y;
     var rng = pixel_index + frame_index;
     forest_set_seed(vec2u(pixel_index,frame_index));
 

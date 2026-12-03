@@ -1,0 +1,90 @@
+#[path = "shader_graph.rs"]
+mod shader_graph;
+use super::{CACHE_BINDINGS, DIRECT_BINDINGS, INDIRECT_BINDINGS, PRIMARY_BINDINGS};
+use bevy_shader::ShaderDefVal;
+
+#[test]
+fn every_lighting_entry_point_fits_its_view_layout() {
+    let mut graph = shader_graph::Graph::load();
+    let stages = &[
+        ("sky_sampling", DIRECT_BINDINGS),
+        ("presample_light_tiles", DIRECT_BINDINGS),
+        ("world_cache_compact", CACHE_BINDINGS),
+        ("world_cache_priority", CACHE_BINDINGS),
+        ("world_cache_update", CACHE_BINDINGS),
+        ("restir_di", DIRECT_BINDINGS),
+        ("restir_gi", INDIRECT_BINDINGS),
+        ("specular_gi", INDIRECT_BINDINGS),
+        ("primary_glass", PRIMARY_BINDINGS),
+        ("primary_foliage", PRIMARY_BINDINGS),
+        ("resolve_dlss_rr_textures", DIRECT_BINDINGS),
+    ];
+    for &(stage, slots) in stages {
+        for extended in [false, true] {
+            if stage == "resolve_dlss_rr_textures" && !extended {
+                continue;
+            }
+            let mut defs = vec![
+                ShaderDefVal::UInt(
+                    "WORLD_CACHE_SIZE".into(),
+                    super::super::prepare::WORLD_CACHE_SIZE as u32,
+                ),
+                ShaderDefVal::UInt("RASTER_SUBPIXEL_BITS".into(), 8),
+                "BINDLESS_SURFACE_DETAIL".into(),
+                "FOLIAGE_TRANSMISSION".into(),
+            ];
+            if extended {
+                defs.extend(
+                    [
+                        "RAY_MATERIAL_FOOTPRINTS",
+                        "REGIONAL_HISTORY",
+                        "ADAPTIVE_CACHE_BUDGET",
+                        "DLSS_RR_GUIDE_BUFFERS",
+                    ]
+                    .map(Into::into),
+                );
+            }
+            if matches!(stage, "world_cache_priority" | "world_cache_update") {
+                defs.push("WORLD_CACHE_PRIORITY_ATOMIC_BUFFER".into());
+            }
+            if stage == "world_cache_compact" {
+                defs.push("WORLD_CACHE_NON_ATOMIC_LIFE_BUFFER".into());
+            }
+            if stage == "world_cache_update" {
+                defs.push("WORLD_CACHE_QUERY_ATOMIC_MAX_LIFETIME".into());
+            }
+            if stage == "restir_gi" {
+                defs.push("WORLD_CACHE_FIRST_BOUNCE_LIGHT_LEAK_PREVENTION".into());
+            }
+            let (module, info) = graph.validate(&format!("bevy_solarik::realtime::{stage}"), &defs);
+            for (idx, ep) in module.entry_points.iter().enumerate() {
+                let uses = info.get_entry_point(idx);
+                for (handle, global) in module.global_variables.iter() {
+                    let Some(binding) = global.binding else {
+                        continue;
+                    };
+                    if binding.group == 1 && !uses[handle].is_empty() {
+                        assert!(
+                            slots.contains(&binding.binding),
+                            "{stage} {} needs view binding {}",
+                            ep.name,
+                            binding.binding
+                        );
+                        if binding.binding == 14 {
+                            let wgpu::naga::TypeInner::Struct { span, .. } =
+                                module.types[global.ty].inner
+                            else {
+                                panic!("expected world-cache storage struct")
+                            };
+                            assert_eq!(
+                                u64::from(span),
+                                super::super::prepare::WORLD_CACHE_BYTES,
+                                "GPU array offsets must fit the host allocation"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

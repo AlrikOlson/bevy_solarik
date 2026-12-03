@@ -1,4 +1,6 @@
 //! Production cache blending bounds expected decay in frames under update throttling.
+#[path = "support/cache_fixture.rs"]
+mod cache_fixture;
 #[path = "support/preprocess.rs"]
 mod preprocess;
 use wgpu::util::DeviceExt;
@@ -103,7 +105,7 @@ fn probe() {
         ));
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("production cache temporal response"),
-            source: preprocess::wgsl(source.into()),
+            source: preprocess::wgsl(cache_fixture::separate_buffers(&source).into()),
         });
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: None,

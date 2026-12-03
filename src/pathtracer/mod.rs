@@ -2,6 +2,17 @@ mod extract;
 mod node;
 mod prepare;
 
+/// Borrow the retained scene-linear RGBA32F film and the number of submitted
+/// samples for this render-world view. Alpha stores the GPU's per-pixel count.
+#[cfg(feature = "graphics_debug")]
+pub fn reference_film(
+    world: &bevy_ecs::world::World,
+    view: bevy_ecs::entity::Entity,
+) -> Option<(&bevy_render::render_resource::TextureView, u32)> {
+    let history = world.get::<prepare::PathtracerHistory>(view)?;
+    Some((&history.view, history.samples))
+}
+
 #[cfg(test)]
 #[path = "../../tests/support/reference_view_history.rs"]
 mod history_tests;

@@ -52,6 +52,7 @@ impl Rig {
         ));
         app.add_plugins((
             ExtractComponentPlugin::<Pathtracer>::default(),
+            ExtractComponentPlugin::<crate::SolarikSamplingSeed>::default(),
             ExtractComponentPlugin::<CameraMainTextureUsages>::default(),
         ));
         let render = app.sub_app_mut(RenderApp);
@@ -231,6 +232,16 @@ fn independent_camera_films() {
     rig.prepare();
     rig.sample(a, green);
     rig.expect("stationary lens", a, green, 2.0);
+    rig.app
+        .world_mut()
+        .entity_mut(main)
+        .insert(crate::SolarikSamplingSeed(73));
+    rig.prepare();
+    rig.sample(a, green);
+    rig.expect("new sampling seed", a, green, 1.0);
+    rig.prepare();
+    rig.sample(a, green);
+    rig.expect("same sampling seed", a, green, 2.0);
 
     // Pipeline or scene bindings can miss several frames. Run extraction and preparation normally without recording a dispatch.
     rig.app

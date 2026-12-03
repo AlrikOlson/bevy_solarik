@@ -1,0 +1,346 @@
+use super::Result;
+use bevy::{
+    asset::RenderAssetUsages,
+    light::SunDisk,
+    mesh::{Indices, PrimitiveTopology},
+    prelude::*,
+};
+use bevy_solarik::scene::RaytracingMesh3d;
+use std::f32::consts::TAU;
+
+pub const PANEL: Vec2 = Vec2::new(1.7, 1.1);
+pub const RADIANCE: [f32; 3] = [8.0, 2.0, 0.5];
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Subject {
+    Calibration,
+    Desk,
+}
+
+impl Subject {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Calibration => "calibration",
+            Self::Desk => "desk",
+        }
+    }
+
+    pub fn camera(self) -> (Vec3, Vec3, f32) {
+        match self {
+            Self::Calibration => (Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO, 45.0),
+            Self::Desk => (Vec3::new(1.85, 1.55, 3.25), Vec3::new(0.0, 0.74, 0.0), 35.0),
+        }
+    }
+}
+
+/// Entities are released together when the same renderer advances to the next subject.
+#[derive(Component)]
+pub struct SceneObject;
+
+fn ray_mesh(world: &mut World, mut mesh: Mesh) -> Result<Handle<Mesh>> {
+    if let Some(Indices::U16(indices)) = mesh.indices() {
+        mesh.insert_indices(Indices::U32(
+            indices.iter().copied().map(u32::from).collect(),
+        ));
+    }
+    if !mesh.contains_attribute(Mesh::ATTRIBUTE_TANGENT) {
+        mesh.generate_tangents()?;
+    }
+    mesh.enable_raytracing = true;
+    Ok(world.resource_mut::<Assets<Mesh>>().add(mesh))
+}
+
+fn place(
+    world: &mut World,
+    mesh: &Handle<Mesh>,
+    material: &Handle<StandardMaterial>,
+    transform: Transform,
+) {
+    world.spawn((
+        SceneObject,
+        Mesh3d(mesh.clone()),
+        RaytracingMesh3d(mesh.clone()),
+        MeshMaterial3d(material.clone()),
+        transform,
+    ));
+}
+
+fn material(
+    world: &mut World,
+    rgb: [f32; 3],
+    roughness: f32,
+    metallic: f32,
+) -> Handle<StandardMaterial> {
+    world
+        .resource_mut::<Assets<StandardMaterial>>()
+        .add(StandardMaterial {
+            base_color: Color::srgb(rgb[0], rgb[1], rgb[2]),
+            perceptual_roughness: roughness,
+            metallic,
+            ..default()
+        })
+}
+
+fn emissive(world: &mut World, rgb: [f32; 3]) -> Handle<StandardMaterial> {
+    world
+        .resource_mut::<Assets<StandardMaterial>>()
+        .add(StandardMaterial {
+            base_color: Color::BLACK,
+            emissive: LinearRgba::rgb(rgb[0], rgb[1], rgb[2]),
+            reflectance: 0.0,
+            perceptual_roughness: 0.0,
+            ..default()
+        })
+}
+
+pub fn setup(world: &mut World, subject: Subject) -> Result<usize> {
+    match subject {
+        Subject::Calibration => {
+            let mesh = ray_mesh(world, Mesh::from(Rectangle::new(PANEL.x, PANEL.y)))?;
+            let glow = emissive(world, RADIANCE);
+            place(world, &mesh, &glow, Transform::IDENTITY);
+        }
+        Subject::Desk => desk(world)?,
+    }
+    Ok(world
+        .query_filtered::<Entity, (With<SceneObject>, With<RaytracingMesh3d>)>()
+        .iter(world)
+        .count())
+}
+
+/// A surface of revolution with a rolled edge and a visible, hollow interior.
+fn shade_surface(profile: &[(f32, f32)]) -> Mesh {
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut uvs = Vec::new();
+    let mut indices = Vec::new();
+    let segments = 48u32;
+    for (ring, band) in profile.windows(2).enumerate() {
+        let [(r0, h0), (r1, h1)] = [band[0], band[1]];
+        let slope = Vec2::new(h1 - h0, r0 - r1).normalize();
+        for side in 0..=segments {
+            let u = side as f32 / segments as f32;
+            let (sin, cos) = (TAU * u).sin_cos();
+            for (radius, height) in band {
+                positions.push([radius * cos, *height, radius * sin]);
+                normals.push([slope.x * cos, slope.y, slope.x * sin]);
+                uvs.push([u, *height]);
+            }
+            if side < segments {
+                let i = ring as u32 * 2 * (segments + 1) + side * 2;
+                indices.extend([i, i + 1, i + 2, i + 2, i + 1, i + 3]);
+            }
+        }
+    }
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+    .with_inserted_indices(Indices::U32(indices))
+}
+
+fn between(start: Vec3, end: Vec3, radius: f32) -> Transform {
+    let axis = end - start;
+    Transform::from_translation((start + end) * 0.5)
+        .with_rotation(Quat::from_rotation_arc(Vec3::Y, axis.normalize()))
+        .with_scale(Vec3::new(radius, axis.length(), radius))
+}
+
+fn desk(world: &mut World) -> Result<()> {
+    let cube = ray_mesh(world, Cuboid::new(1.0, 1.0, 1.0).into())?;
+    let cylinder = ray_mesh(world, Cylinder::new(1.0, 1.0).mesh().resolution(32).build())?;
+    let sphere = ray_mesh(world, Sphere::new(1.0).mesh().uv(24, 16))?;
+    let shade = ray_mesh(
+        world,
+        shade_surface(&[
+            (0.326, 0.012),
+            (0.333, 0.0),
+            (0.343, 0.004),
+            (0.344, 0.017),
+            (0.331, 0.025),
+            (0.25, 0.14),
+            (0.15, 0.24),
+            (0.075, 0.27),
+            (0.046, 0.28),
+        ]),
+    )?;
+    let lining = ray_mesh(
+        world,
+        shade_surface(&[
+            (0.046, 0.267),
+            (0.146, 0.227),
+            (0.243, 0.128),
+            (0.326, 0.012),
+        ]),
+    )?;
+    let enamel = material(world, [0.12, 0.40, 0.34], 0.24, 0.32);
+    let iron = material(world, [0.17, 0.18, 0.18], 0.33, 0.68);
+    let brass = material(world, [0.76, 0.56, 0.29], 0.30, 0.72);
+    let ivory = material(world, [0.88, 0.83, 0.68], 0.48, 0.08);
+    let wood = material(world, [0.45, 0.31, 0.20], 0.55, 0.0);
+    let wall = material(world, [0.31, 0.38, 0.41], 0.81, 0.0);
+    let paper = material(world, [0.80, 0.79, 0.68], 0.85, 0.0);
+    let red = material(world, [0.48, 0.17, 0.11], 0.64, 0.0);
+    let ink = material(world, [0.22, 0.30, 0.34], 0.73, 0.0);
+    let pencil = material(world, [0.94, 0.62, 0.13], 0.50, 0.0);
+    let bulb = emissive(world, [16.0, 9.0, 3.0]);
+    let block = |world: &mut World,
+                 mat: &Handle<StandardMaterial>,
+                 xyz: [f32; 3],
+                 scale: [f32; 3],
+                 angle: f32| {
+        place(
+            world,
+            &cube,
+            mat,
+            Transform::from_translation(xyz.into())
+                .with_rotation(Quat::from_rotation_y(angle))
+                .with_scale(scale.into()),
+        );
+    };
+    block(world, &wood, [0.0, -0.12, 0.0], [14.0, 0.24, 4.0], 0.0);
+    block(world, &wall, [0.0, 2.4, -1.65], [24.0, 5.0, 0.1], 0.0);
+    for (y, r, h, mat) in [
+        (0.048, 0.36, 0.09, &iron),
+        (0.104, 0.34, 0.044, &enamel),
+        (0.141, 0.22, 0.035, &enamel),
+        (0.21, 0.076, 0.115, &brass),
+    ] {
+        place(
+            world,
+            &cylinder,
+            mat,
+            Transform::from_xyz(-0.51, y, 0.02).with_scale(Vec3::new(r, h, r)),
+        );
+    }
+    let foot = Vec3::new(-0.51, 0.26, 0.02);
+    let elbow = Vec3::new(-0.90, 0.95, 0.02);
+    let wrist = Vec3::new(-0.19, 1.56, 0.02);
+    for dz in [-0.056, 0.056] {
+        let off = Vec3::Z * dz;
+        for (a, b) in [(foot, elbow), (elbow, wrist)] {
+            place(world, &cylinder, &enamel, between(a + off, b + off, 0.032));
+            let tie = Vec3::new(0.065, 0.015, 0.0);
+            place(
+                world,
+                &cylinder,
+                &iron,
+                between(a + off + tie, b + off + tie, 0.012),
+            );
+        }
+    }
+    for p in [foot, elbow, wrist] {
+        place(
+            world,
+            &cylinder,
+            &iron,
+            between(p - 0.095 * Vec3::Z, p + 0.095 * Vec3::Z, 0.076),
+        );
+        for sign in [-1.0, 1.0] {
+            place(
+                world,
+                &cylinder,
+                &brass,
+                between(
+                    p + sign * 0.095 * Vec3::Z,
+                    p + sign * 0.109 * Vec3::Z,
+                    0.039,
+                ),
+            );
+        }
+    }
+    let mouth = Vec3::new(0.18, 1.27, 0.16);
+    let axis = Vec3::new(-0.54, 0.76, -0.36).normalize();
+    let mount =
+        Transform::from_translation(mouth).with_rotation(Quat::from_rotation_arc(Vec3::Y, axis));
+    place(world, &shade, &enamel, mount);
+    place(world, &lining, &ivory, mount);
+    place(
+        world,
+        &cylinder,
+        &iron,
+        between(wrist, mouth + 0.32 * axis, 0.048),
+    );
+    place(
+        world,
+        &cylinder,
+        &brass,
+        between(mouth + 0.22 * axis, mouth + 0.33 * axis, 0.065),
+    );
+    place(
+        world,
+        &sphere,
+        &bulb,
+        Transform::from_translation(mouth + axis * 0.077).with_scale(Vec3::splat(0.076)),
+    );
+    // A drafting pad with a ruled sheet, a pencil and two clothbound notebooks.
+    block(world, &ink, [0.38, 0.022, 0.26], [0.89, 0.04, 0.64], 0.0);
+    block(world, &paper, [0.38, 0.048, 0.26], [0.85, 0.014, 0.61], 0.0);
+    for i in 0..5 {
+        block(
+            world,
+            &ink,
+            [0.27, 0.0555, 0.10 + 0.053 * i as f32],
+            [0.42, 0.001, 0.004],
+            0.0,
+        );
+    }
+    let a = Vec3::new(0.27, 0.071, 0.47);
+    let b = Vec3::new(0.77, 0.071, 0.38);
+    place(world, &cylinder, &pencil, between(a, b, 0.012));
+    place(
+        world,
+        &cylinder,
+        &iron,
+        between(b, b + 0.027 * (b - a).normalize(), 0.008),
+    );
+    for (x, y, angle, mat) in [(0.84, 0.01, -0.15, &red), (0.79, 0.107, 0.13, &enamel)] {
+        block(world, mat, [x, y, -0.47], [0.63, 0.018, 0.46], angle);
+        block(
+            world,
+            &paper,
+            [x, y + 0.046, -0.47],
+            [0.60, 0.075, 0.43],
+            angle,
+        );
+        block(
+            world,
+            mat,
+            [x, y + 0.089, -0.47],
+            [0.63, 0.018, 0.46],
+            angle,
+        );
+    }
+    for (position, color, illuminance, angle) in [
+        (
+            Vec3::new(-2.0, 3.7, 2.0),
+            Color::srgb(1.0, 0.91, 0.79),
+            5.2,
+            0.24,
+        ),
+        (
+            Vec3::new(2.0, 2.4, -0.9),
+            Color::srgb(0.73, 0.86, 1.0),
+            2.1,
+            0.33,
+        ),
+    ] {
+        world.spawn((
+            SceneObject,
+            DirectionalLight {
+                color,
+                illuminance,
+                ..default()
+            },
+            SunDisk {
+                angular_size: angle,
+                ..default()
+            },
+            Transform::from_translation(position).looking_at(Vec3::ZERO, Vec3::Y),
+        ));
+    }
+    Ok(())
+}

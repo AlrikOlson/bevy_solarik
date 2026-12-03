@@ -21,21 +21,25 @@ enable wgpu_ray_query;
 @group(1) @binding(12) var<uniform> view: View;
 @group(1) @binding(13) var<uniform> previous_view: PreviousViewUniforms;
 
-@group(1) @binding(14) var<storage, read_write> world_cache_checksums: array<atomic<u32>, constants::WORLD_CACHE_SIZE>;
-@if((WORLD_CACHE_NON_ATOMIC_LIFE_BUFFER))
-@group(1) @binding(15) var<storage, read_write> world_cache_life: array<u32, constants::WORLD_CACHE_SIZE>;
-@if((!(WORLD_CACHE_NON_ATOMIC_LIFE_BUFFER)))
-@group(1) @binding(15) var<storage, read_write> world_cache_life: array<atomic<u32>, constants::WORLD_CACHE_SIZE>;
-@group(1) @binding(16) var<storage, read_write> world_cache_radiance: array<vec4<f32>, constants::WORLD_CACHE_SIZE>;
-@group(1) @binding(17) var<storage, read_write> world_cache_geometry_data: array<WorldCacheGeometryData, constants::WORLD_CACHE_SIZE>;
-@group(1) @binding(18) var<storage, read_write> world_cache_luminance_deltas: array<f32, constants::WORLD_CACHE_SIZE>;
-@group(1) @binding(19) var<storage, read_write> world_cache_active_cells_new_radiance: array<vec4<f32>, constants::WORLD_CACHE_SIZE>;
-@group(1) @binding(20) var<storage, read_write> world_cache_a: array<u32, constants::WORLD_CACHE_SIZE>;
+// These fixed arrays share one allocation and lifetime per view. Their
+// structure-of-arrays layout keeps each compute pass's accesses contiguous.
+struct WorldCacheStorage {
+    checksums: array<atomic<u32>, constants::WORLD_CACHE_SIZE>,
+    @if(WORLD_CACHE_NON_ATOMIC_LIFE_BUFFER) life: array<u32, constants::WORLD_CACHE_SIZE>,
+    @if(!(WORLD_CACHE_NON_ATOMIC_LIFE_BUFFER)) life: array<atomic<u32>, constants::WORLD_CACHE_SIZE>,
+    radiance: array<vec4f, constants::WORLD_CACHE_SIZE>,
+    geometry_data: array<WorldCacheGeometryData, constants::WORLD_CACHE_SIZE>,
+    luminance_deltas: array<f32, constants::WORLD_CACHE_SIZE>,
+    active_cells_new_radiance: array<vec4f, constants::WORLD_CACHE_SIZE>,
+    work_indices: array<u32, constants::WORLD_CACHE_SIZE>,
+    active_cell_indices: array<u32, constants::WORLD_CACHE_SIZE>,
+}
+@group(1) @binding(14) var<storage, read_write> world_cache: WorldCacheStorage;
 @if((WORLD_CACHE_PRIORITY_ATOMIC_BUFFER))
 @group(1) @binding(21) var<storage, read_write> world_cache_b: array<atomic<u32>, 1024u>;
 @if((!(WORLD_CACHE_PRIORITY_ATOMIC_BUFFER)))
 @group(1) @binding(21) var<storage, read_write> world_cache_b: array<u32, 1024u>;
-@group(1) @binding(22) var<storage, read_write> world_cache_active_cell_indices: array<u32, constants::WORLD_CACHE_SIZE>;
+
 @group(1) @binding(23) var<storage, read_write> world_cache_active_cells_count: u32;
 
 @if((DLSS_RR_GUIDE_BUFFERS))

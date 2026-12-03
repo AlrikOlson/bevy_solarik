@@ -1,0 +1,220 @@
+//! Capture the reference film and the realtime HDR target through Bevy's game-facing plugins.
+mod capture;
+mod output;
+mod scene;
+
+use bevy::prelude::UVec2;
+use capture::{EXPOSURE, Mode, Renderer};
+use output::Replicates;
+use scene::Subject;
+use serde_json::{Value, json};
+use std::{
+    env,
+    error::Error,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+const USAGE: &str = concat!(
+    "solarik-reference --out DIRECTORY [--scene calibration|desk|all] ",
+    "[--mode reference|realtime|both] [--size WIDTHxHEIGHT] [--samples N] ",
+    "[--seeds 17,811,...]\nDefaults: both scenes and renderers, 256x160, ",
+    "16 samples, two seeds (17,811). Output must be a new directory."
+);
+
+struct Options {
+    out: PathBuf,
+    scenes: Vec<Subject>,
+    modes: Vec<Mode>,
+    size: UVec2,
+    samples: u32,
+    seeds: Vec<u32>,
+}
+impl Options {
+    fn parse() -> Result<Option<Self>> {
+        let mut args = env::args().skip(1);
+        let mut out = None;
+        let mut scenes = vec![Subject::Calibration, Subject::Desk];
+        let mut modes = vec![Mode::Reference, Mode::Realtime];
+        let mut size = UVec2::new(256, 160);
+        let mut samples = 16;
+        let mut seeds = vec![17, 811];
+        while let Some(key) = args.next() {
+            if key == "--help" || key == "-h" {
+                println!("{USAGE}");
+                return Ok(None);
+            }
+            let value = args
+                .next()
+                .ok_or_else(|| format!("missing value for {key}\n{USAGE}"))?;
+            match key.as_str() {
+                "--out" => out = Some(PathBuf::from(value)),
+                "--scene" => {
+                    scenes = match value.as_str() {
+                        "calibration" => vec![Subject::Calibration],
+                        "desk" => vec![Subject::Desk],
+                        "all" => vec![Subject::Calibration, Subject::Desk],
+                        _ => return Err("unknown scene".into()),
+                    }
+                }
+                "--mode" => {
+                    modes = match value.as_str() {
+                        "reference" => vec![Mode::Reference],
+                        "realtime" => vec![Mode::Realtime],
+                        "both" => vec![Mode::Reference, Mode::Realtime],
+                        _ => return Err("unknown renderer".into()),
+                    }
+                }
+                "--size" => {
+                    let (w, h) = value.split_once('x').ok_or("expected WIDTHxHEIGHT")?;
+                    size = UVec2::new(w.parse()?, h.parse()?);
+                    if size.min_element() < 8 || size.max_element() > 4096 {
+                        return Err("dimensions must be in 8..=4096".into());
+                    }
+                }
+                "--samples" => {
+                    samples = value.parse()?;
+                    if !(1..=65536).contains(&samples) {
+                        return Err("samples must be in 1..=65536".into());
+                    }
+                }
+                "--seeds" => {
+                    seeds = value
+                        .split(',')
+                        .map(str::parse)
+                        .collect::<std::result::Result<Vec<_>, _>>()?;
+                    let distinct: std::collections::HashSet<_> = seeds.iter().collect();
+                    if seeds.len() < 2 || distinct.len() != seeds.len() {
+                        return Err("supply at least two distinct u32 seeds".into());
+                    }
+                }
+                _ => return Err(format!("unknown option {key}\n{USAGE}").into()),
+            }
+        }
+        let out = out.ok_or(USAGE)?;
+        Ok(Some(Self {
+            out,
+            scenes,
+            modes,
+            size,
+            samples,
+            seeds,
+        }))
+    }
+}
+
+fn checkout_revision() -> Value {
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .args(args)
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let status = git(&["status", "--porcelain", "--untracked-files=normal"]);
+    json!({
+        "git_head": git(&["rev-parse", "HEAD"]),
+        "dirty": status.map(|changes| !changes.is_empty())
+    })
+}
+
+fn main() -> Result<()> {
+    let Some(options) = Options::parse()? else {
+        return Ok(());
+    };
+    if options.out.exists() {
+        return Err(format!("output already exists: {}", options.out.display()).into());
+    }
+    let mut renderer = Renderer::new(&options.modes)?;
+    let parent = options
+        .out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)?;
+    let staging = tempfile::Builder::new()
+        .prefix(".solarik-capture-")
+        .tempdir_in(parent)?;
+    let mut images = Vec::new();
+    let mut uncertainty = Vec::new();
+    let revision = checkout_revision();
+    for &mode in &options.modes {
+        for &subject in &options.scenes {
+            // Changing away from the warm-up seed resets history on the first measured frame.
+            let warm_seed = !options.seeds[0];
+            let run = renderer.start(subject, mode, options.size, warm_seed)?;
+            let mut replicates = Replicates::default();
+            for &seed in &options.seeds {
+                let film = renderer.measure(&run, seed, options.samples)?;
+                let stem = format!("{}-{}-{seed}", subject.name(), mode.name());
+                let control = if subject == Subject::Calibration {
+                    Some(output::calibration(
+                        &film,
+                        options.size,
+                        options.samples,
+                        mode,
+                    )?)
+                } else {
+                    None
+                };
+                output::save(staging.path(), &stem, options.size, &film)?;
+                replicates.add(&film.pixels);
+                let (eye, look, fov) = subject.camera();
+                let stats = output::statistics(&film);
+                eprintln!(
+                    "Captured {stem}: peak {}, median frame {} ms",
+                    stats["peak_channel"], stats["frame_ms_median"]
+                );
+                images.push(json!({
+                    "file": format!("{stem}.exr"),
+                    "preview": format!("{stem}.png"),
+                    "display_frame": format!("{stem}-display.png"),
+                    "scene": subject.name(),
+                    "renderer": mode.name(),
+                    "seed": seed,
+                    "samples": options.samples,
+                    "eye": eye.to_array(),
+                    "look_at": look.to_array(),
+                    "vertical_fov_degrees": fov,
+                    "measurements": stats,
+                    "analytic_control": control
+                }));
+            }
+            uncertainty.push(json!({
+                "scene": subject.name(),
+                "renderer": mode.name(),
+                "seeds": options.seeds,
+                "rms_standard_error_of_seed_mean": replicates.standard_error()
+            }));
+            renderer.finish(run)?;
+        }
+    }
+    let manifest = json!({
+        "schema": 1,
+        "adapter": renderer.adapter,
+        "source_checkout": revision,
+        "dimensions": options.size.to_array(),
+        "ev100": EXPOSURE.ev100,
+        "exposure": EXPOSURE.exposure(),
+        "rgb": "scene-linear Rec.709/sRGB primaries, FLOAT EXR channels; unclamped",
+        "reference_samples": "per-pixel path count from RGBA32Float accumulation alpha, UINT in EXR",
+        "realtime_samples": "count of completed base lighting frames in the exported temporal mean; RGB read from RGBA16Float before display mapping and divided by camera exposure",
+        "timing": "wall milliseconds for one Bevy app update plus GPU queue completion, excluding capture readback and encoding; modes run separately",
+        "display_frame": "final frame from the actual RGBA8 sRGB camera target, Tonemapping::None, dithering disabled",
+        "preview": "per-channel Reinhard x/(1+x), then sRGB transfer",
+        "images": images,
+        "uncertainty": uncertainty
+    });
+    fs::write(
+        staging.path().join("manifest.json"),
+        serde_json::to_vec_pretty(&manifest)?,
+    )?;
+    fs::rename(staging.path(), &options.out)?;
+    println!("Saved {}", options.out.join("manifest.json").display());
+    Ok(())
+}

@@ -77,18 +77,23 @@ impl Graph {
             .map_err(|error| error.to_string())
     }
 
-    pub fn validate(&mut self, module: &str, defs: &[ShaderDefVal]) {
+    pub fn validate(
+        &mut self,
+        module: &str,
+        defs: &[ShaderDefVal],
+    ) -> (wgpu::naga::Module, wgpu::naga::valid::ModuleInfo) {
         let source = self
             .compile(module, defs)
             .unwrap_or_else(|e| panic!("{module}: {e}"));
         let parsed = wgpu::naga::front::wgsl::parse_str(&source)
             .unwrap_or_else(|e| panic!("{module}: {}", e.emit_to_string(&source)));
-        wgpu::naga::valid::Validator::new(
+        let info = wgpu::naga::valid::Validator::new(
             wgpu::naga::valid::ValidationFlags::all(),
             wgpu::naga::valid::Capabilities::all(),
         )
         .validate(&parsed)
         .unwrap_or_else(|e| panic!("{module}: {}", e.emit_to_string(&source)));
+        (parsed, info)
     }
 }
 fn collect(path: &Path, files: &mut Vec<PathBuf>) {
