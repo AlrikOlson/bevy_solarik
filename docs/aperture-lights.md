@@ -20,6 +20,14 @@ At 640 × 360 and EV100 2, the reference accumulated 4,096 warm-up frames and re
 
 The floor just below the lantern measured 2.2916 cd/m² in the reference. All three realtime patches were within 0.03 stops. The target in this fixture was 0.25 stops.
 
+**1. Find the opening.** A dim backdrop outlines the five black panels around the source. Look just under the housing for the opening.
+
+![The black lantern housing hangs above a lit square on the floor](images/guides/lantern-housing.png)
+
+**2. Measure the floor.** The backdrop is removed for this view. The 800 lm point and its housing stay 2 m above the grey floor. The September measurements above used their own camera.
+
+![A square footprint on the grey floor has a bright middle and softer edges](images/guides/lantern-floor.png)
+
 ## Bistro
 
 The historical Bistro comparison reported a 0.6–1.2-stop deficit without recording exact rectangles. The September 6, 2026 rerun used these explicit regions at frame 400. It held the camera and lighting fixed and raised the exposure setting to EV100 8 to avoid clipping the sampled pavement.

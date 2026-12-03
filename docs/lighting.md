@@ -19,6 +19,14 @@ fn hang_lamp(mut commands: Commands) {
 
 On a grey floor, the patch directly below the lamp should be brighter than a patch farther away. If the camera needs to see the bulb itself, give it emissive geometry. The analytic light supplies the illumination. [Lantern measurements](aperture-lights.md) · [Specular reflections of finite lights](glass.md#analytic-light-reflections).
 
+**1. Place the point light on the left.** The upright block casts its shadow to the right across the floor.
+
+![A block lit from the left casts a rightward shadow](images/guide-lamp-left.png)
+
+**2. Move the same light to the right.** The shadow crosses the block’s base. Press Space in the README example to make this change during play.
+
+![The block now casts a shadow in the other direction](images/guide-lamp-right.png)
+
 ## Let the sky light the scene
 
 Give Solarik an HDR cubemap in the same linear radiance units as the other lights. A ray that leaves the scene can then bring skylight back to a leaf, a mirror or a patch of floor.

@@ -10,6 +10,14 @@ If only a small piece of the sky is bright, a random direction above a surface r
 
 A black sky falls back to cosine sampling. The per-view distribution uses 396,288 bytes and 6 × 128 × 128 cells. This affects the first realtime GI bounce. Other paths retain their existing sky sampling. [Infinite area light sampling](https://pbr-book.org/4ed/Light_Sources/Infinite_Area_Lights).
 
+**1. Start with an evenly bright sky.** Each dot is a direction chosen by the GPU. The horizontal line is the receiver’s horizon. Even a uniform sky has more draws above it because half the proposals use the surface hemisphere.
+
+![Longitude and latitude plot of 2,500 sampled directions for a uniform sky](images/guides/sky-draws-uniform.png)
+
+**2. Put the light in one cap.** The orange dots bunch around longitude zero when only that cap emits. The other proposals still follow the surface. Both plots show the first 2,500 draws from the same seeded fixture.
+
+![The identical plot with sampled directions concentrated in the orange bright cap](images/guides/sky-draws-cap.png)
+
 ## Brightness
 
 Bistro frame 140, 1920 × 1080, EV100 11.74. The measured patches used 60 warm-up frames on Windows, RTX 4090, driver 591.86 and Vulkan. RR means Ray Reconstruction.

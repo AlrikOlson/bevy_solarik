@@ -25,11 +25,31 @@ The centre’s `w` is half-thickness in metres. Zero disables the ring. Supply o
 | Input | What it means |
 | --- | --- |
 | `normal.w`, `axis.w` | Inner and outer radius in metres. |
-| `planet.w`, `profile.x` | Radius of the first sample and uniform radial spacing in metres. |
+| `planet.w`, `profile.x` | Radius of the first sample and uniform radial spacing in metres. The shader uses a minimum spacing of 1 m. |
 | Each `samples` element | Normal optical depth, particle albedo (0–1), phase asymmetry (−1 to 1, exclusive), padding. |
 | `irradiance.w`, `profile.z` | Enable the planet’s shadow on the ring and the ring’s shadow on surfaces, respectively. |
 
 The finite annulus clips the ray at the rim, the central hole and the top or bottom of the layer. Single scattering with Beer–Lambert transmission describes the light along each crossed cell. Dense wakes and multiple scattering need a different model. [Ring photometry](https://www.sciencedirect.com/science/article/pii/S0019103513001681).
+
+**1. Open up the view.** At a 50° tilt, follow the dark radial gap around the blue foreground sphere. The rear part of the ring disappears behind it.
+
+![A banded annulus seen obliquely around a blue sphere](images/guides/ring-open.png)
+
+**2. Tilt the ring to 78°.** The same gap narrows into an ellipse. The foreground arc crosses the sphere. The radial samples and camera stayed fixed.
+
+![The ring appears much thinner and crosses in front of the lower part of the sphere](images/guides/ring-grazing.png)
+
+## See the shadow on a surface
+
+These close-ups leave the visible ring out of the camera. That makes the light reaching the sphere easier to compare. The sphere, directional source and camera are identical in both frames.
+
+**1. Start with the lit sphere.** At this sun angle the lower edge remains blue-grey. The ring shadow flag is zero.
+
+![A pale blue sphere with a continuous lit lower edge](images/guides/ring-lit.png)
+
+**2. Enable the ring shadow.** Set `profile.z` to 1 in the world-space `RingShadow`. The dense bands cut a stripe across the lower limb. Light gets through the gap between them.
+
+![A dark stripe and a thin lit gap appear across the lower limb of the same sphere](images/guides/ring-shadow.png)
 
 ## Check a grazing view
 

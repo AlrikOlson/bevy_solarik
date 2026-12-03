@@ -28,6 +28,14 @@ Perspective LOD converts error into world units. The regression checks equal pro
 
 Disconnected foliage uses balanced spatial splits to keep redistribution local. Meshlets retain the 126-triangle limit and groups the eight-meshlet limit. Native near/far crown coverage measured 98.95% and 98.24%. Total triangle area alone cannot establish projected alpha coverage. [meshopt backport](../meshopt/SOLARIK_PATCH.md).
 
+**1. Simplify the geometry alone.** On this flat square the centre vertex shifts the texture coordinates. With UV weights at zero, the simplified result has two triangles and the stripes run straight.
+
+![Two triangles sharing a diagonal with straight vertical texture bands](../../docs/images/guides/uv-unweighted.png)
+
+**2. Give UV error a weight.** Run the same simplifier with the chart-density weights from this fork. It keeps the centre vertex and the bend in the bands. The images plot the actual output indices from the planar-texture regression input.
+
+![Four triangles meet at a centre vertex where the texture stripes bend](../../docs/images/guides/uv-weighted.png)
+
 ## Inspect work and storage
 
 `meshlet_count`, `storage_bytes` and `bvh_node_count()` report stored data across all LODs, including the BVH root. `workset_profile` bounds queue writes for perspective projections without assuming occlusion or frustum savings. Use all-LOD admission for unsupported views. Payload bytes and queue bounds answer different questions from driver residency and frame time.

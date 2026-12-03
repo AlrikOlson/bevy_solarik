@@ -1,6 +1,6 @@
 # Match a visible star to the light on the ground
 
-Use `StellarDisksPlugin` for a finite star in an HDR camera, including in an airless scene. Set the direction toward the star, its apparent angular radius in radians and the incoming RGB illuminance in lux.
+The example below uses an HDR camera in an airless scene. Install `RadianceSkyPlugin`, `AtmospherePlugin` and `StellarDisksPlugin`. On this checkout the atmosphere plugin registers the shared disk shader, and the radiance sky orders the background after opaque geometry. Add `AtmosphereCamera` only when the view has air. Set the direction toward the star, its apparent angular radius in radians and the incoming RGB illuminance in lux.
 
 ## Place one star
 
@@ -24,6 +24,14 @@ The zero irradiance in the second slot disables it. Feed the same direction and 
 Geometry can occlude the star. As its edge becomes smaller than a pixel, angular coverage distributes its flux across the footprint. Radii must be positive and at most 0.1 radians. Within that range the small-angle approximation differs from the projected integral by less than 0.5%.
 
 The atmosphere can attenuate two coloured sources independently. Source values are linear, without camera exposure. The uniform disk model omits limb darkening.
+
+**1. Look at the nearer star.** The warm disk has an angular radius of 0.055 rad. The faint band is a fixed background field that makes its position easy to track.
+
+![A resolved warm stellar disk against a faint violet background](images/guides/star-near.png)
+
+**2. View it from four times as far away.** Use a quarter of the angular radius and about one sixteenth of the illuminance. The centre stays bright while the disk covers fewer pixels.
+
+![A smaller, equally bright-centred disk at the same point on the sky](images/guides/star-far.png)
 
 ## Verify total flux
 

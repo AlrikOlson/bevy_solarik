@@ -12,6 +12,14 @@ Development uses Bevy 0.20.0. Applications need the [root dependency patches and
 - Thin glass panes show tinted transmission, cast coloured shadows and reflect the room. Camera-visible panes are composited after opaque rendering. [Glass material and limits](docs/glass.md).
 - Backlit, double-sided leaf cards scatter light through the sheet. Realtime cameras, bounded reflections, the cache and secondary indirect samples handle their respective parts of that path. [Foliage setup](docs/foliage.md).
 
+**1. Before the reflection sampler.** At the centre of the dressing-room mirror, small bulbs drop between the fixed pixel centres.
+
+![The original fixed-raster view of small bulbs in a dressing-room mirror](docs/images/guides/coverage-fixed.png)
+
+**2. With four samples per mirror pixel.** The row reads more clearly at the same lighting-time budget. The enlargement uses the same pixel boundaries as the first frame.
+
+![The same mirror bulbs after enabling four spatial reflection samples](docs/images/guides/coverage-spatial.png)
+
 ### Sky and atmosphere
 
 - A GPU atmosphere supplies skylight, aerial perspective and attenuated sun and moon. The environment cubemap excludes the visible source disks. [Atmosphere setup](docs/atmosphere.md#application-setup).

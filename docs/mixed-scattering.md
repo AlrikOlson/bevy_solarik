@@ -20,6 +20,18 @@ fn polished_paint() -> StandardMaterial {
 
 Put the material on a ray-enabled object. With a uniform white sky, the base remains coloured under a sharp reflection. Raising `metallic` to `1.0` removes the diffuse lobe. Moving a small light out of the mirror direction removes its ideal reflected highlight.
 
+**1. Look at the painted base.** At metalness 0 the copper-coloured diffuse surface sits underneath a small rectangular studio reflection.
+
+![A warm painted sphere with a rectangular studio light reflected near the top](images/guides/studio-paint.png)
+
+**2. Set metalness to 0.5.** The diffuse body darkens and the reflected panel picks up colour. The light rig, view and display transform stay fixed.
+
+![The same sphere at half metalness with a darker body and a brighter coloured panel reflection](images/guides/studio-alloy.png)
+
+**3. Set metalness to 1.** The body now shows the studio through reflection. All three crops come from the same 4,096-path-per-pixel shader preview.
+
+![A fully metallic sphere reflecting the warm panel and a narrow fill strip](images/guides/studio-metal.png)
+
 ## What a sample represents
 
 A perfect mirror has one possible ray direction. Its weight is Fresnel reflectance divided by the probability of choosing reflection. Diffuse and rough events cover a range of directions and use a density over solid angle.

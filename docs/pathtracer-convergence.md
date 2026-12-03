@@ -25,6 +25,14 @@ cargo run --locked -p solarik-reference -- --scene desk --mode reference \
 
 For the historical Bistro comparison, the separate rig used `SCENE_PATHTRACE=1`, `SCENE_LINEAR=1`, `NR_RES=320x180`, frame 140 or 400, and warm-ups of 128, 512, 2,048 and 8,192. Keep the pose and exposure from the capture log.
 
+**1. Save the first sample.** On the drafting desk the pool of light on the paper is broken up by individual bright paths.
+
+![One-sample desk reference with speckled reflections and paper](images/guides/desk-one.png)
+
+**2. Accumulate 1,024 samples.** The paper and the shade are easier to read at the same exposure. The pose and seed match the first frame. Use a second seed to estimate how much uncertainty remains.
+
+![The same drafting desk with smoother paper and a better-defined lamp after 1,024 samples](images/guides/desk-settled.png)
+
 ## Interpretation limits
 
 On the September 6, 2026 RTX 4090/Vulkan test, the 8,192-warm-up capture supplied the comparison. Smaller RMSE means the image was closer. Clipping affects a much larger area in the night scene.

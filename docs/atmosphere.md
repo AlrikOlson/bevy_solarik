@@ -24,6 +24,14 @@ fn add_daylight(world: &mut World, camera: Entity) {
 
 Look at the horizon and at the shaded side of a building. If only the background changes, check the cubemap handle in `SolarikSkyLight`. The GPU needs filterable RGBA32F and RGBA16F read/write storage. The camera uses HDR, a depth prepass and MSAA off.
 
+**1. Set the sun to 32°.** At EV100 13 the clear sky is blue above a pale horizon. The sun is above this camera’s top edge.
+
+![A blue daytime sky meets a pale horizon above level ground](images/guides/atmosphere-day.png)
+
+**2. Lower the sun to 3°.** Keep the camera and exposure fixed. The warm band now sits at the horizon and the sun is visible on the right.
+
+![The same horizon turns amber around a low bright sun](images/guides/atmosphere-sunset.png)
+
 ## Units and light consumers
 
 | Input or output | Units and use |

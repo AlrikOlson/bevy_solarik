@@ -22,6 +22,14 @@ fn aim_display(
 
 The material’s emissive RGB sets peak radiance. Its alpha still controls coverage. Use a finite, nonzero world axis and an angular radius between zero and 0.1 radians, exclusive. Update the axis when the surface rotates and remove the registration when retiring the material.
 
+**1. Aim along the centre line.** In this reference render each point on the flat display has the same emission axis. Only a round patch sends light toward this camera.
+
+![A round amber spot in the middle of a framed black display](images/guides/display-aimed.png)
+
+**2. Rotate the emission axis.** The camera and frame stay still. The bright patch moves left and the centre goes dark once it falls outside the cone.
+
+![The amber spot shifts to the left side of the same display](images/guides/display-turned.png)
+
 ## Match raster and ray shading
 
 The shared shader helper `collimated_weight` leaves the inner 90% of the tangent radius at full brightness and fades to zero at the edge. Only front-facing triangles emit. Custom raster materials must apply the same angular weight to their emission.

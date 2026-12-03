@@ -33,6 +33,14 @@ Use a ray-enabled mesh. The mask alpha selects the finish. RGB may still hold it
 
 The deferred buffer stores reflectance, roughness and coverage at 8-bit precision. Bevy’s forward path retains its standard GGX response. Clearcoat and multiple-scattering compensation are outside this model.
 
+**1. Start with an RMS slope of 0.06.** A small, bright reflection of the source sits near the top left of the blue sphere.
+
+![A blue dielectric sphere with one compact bright highlight](images/guides/gaussian-smooth.png)
+
+**2. Raise the slope to 0.35.** The reflection spreads into a wider, softer patch. The sphere, light and index of refraction (1.5) stay fixed.
+
+![The highlight spreads across the upper-left face of the same sphere](images/guides/gaussian-rough.png)
+
 ## Check a grazing highlight
 
 The shader evaluates a Gaussian slope distribution, correlated Smith masking and exact unpolarized dielectric Fresnel. A GGX visible-normal proposal samples directions. The GPU checks normalization, slope variance, reciprocity and Fresnel. [Masking model](https://jcgt.org/published/0003/02/03/paper.pdf) · [Fresnel equations](https://www.pbr-book.org/4ed/Reflection_Models/Specular_Reflection_and_Transmission).

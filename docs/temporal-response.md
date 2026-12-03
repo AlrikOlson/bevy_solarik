@@ -19,6 +19,14 @@ fn reset_after_cut(world: &mut World, camera: Entity) {
 
 Indirect samples now expire after 16 temporal transfers. The world cache adjusts its blending to how often it refreshes a cell, targeting a 16-frame time constant. A rarely visited cell and the denoiser can take longer to settle.
 
+**1. Follow a hard cut frame by frame.** Read the dressing-room strip from left to right. The mirrors are lit, then all emitters switch off with a history reset. The first reset frame and the following frame are both black.
+
+![Three successive game frames showing the lit dressing room, first black reset frame and next black frame](images/guides/room-light-cut.png)
+
+**2. For a sunset, capture a settled night control.** Hold the sun at −14° and compare the pavement and facade against the end of the moving sunset described below. This image shows the fixed night control.
+
+![The fixed Bistro night view with illuminated pavement and a darker cafe facade](images/guides/night-control.png)
+
 ## Earlier Bistro capture protocol
 
 The sun moved from 5° to −14° over 240 frames, then stayed there for 240 frames. The camera stayed at `(4, 1.6, 12)` looking at `(−3, 3, −3)` with a 50° vertical field of view. A separate night run supplied the control.

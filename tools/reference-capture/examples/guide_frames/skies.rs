@@ -10,7 +10,7 @@ use bevy_solarik::{
     atmosphere::{AtmosphereCamera, AtmosphereEnvironment, AtmosphereState},
     point_sky::{PhotometricPoint, PointSky},
     radiance_sky::RadianceSky,
-    rings::{RingData, RingParameters, RingView},
+    rings::{RingData, RingParameters, RingShadow, RingView},
     stellar_disks::StellarDisks,
     thin_volume::{GaussianKernel, ThinVolumes},
 };
@@ -150,8 +150,13 @@ pub fn setup(world: &mut World, camera: Entity, subject: &str, state: &str) -> R
                 );
             }
         }
-        ("ring", "open" | "grazing") => {
-            let tilt = if state == "open" { 50.0_f32 } else { 78.0_f32 }.to_radians();
+        ("ring", "open" | "grazing" | "lit" | "shadow") => {
+            let tilt = if state == "grazing" {
+                78.0_f32
+            } else {
+                50.0_f32
+            }
+            .to_radians();
             let normal = Vec3::new(0.0, tilt.sin(), tilt.cos());
             let centre = Vec3::new(0.0, 0.0, -1200.0);
             let samples = (0..96)
@@ -165,24 +170,62 @@ pub fn setup(world: &mut World, camera: Entity, subject: &str, state: &str) -> R
                     Vec4::new(tau, 0.75, 0.12, 0.0)
                 })
                 .collect();
-            world.entity_mut(camera).insert(RingView(RingData {
+            let shadow_control = matches!(state, "lit" | "shadow");
+            let light = if shadow_control {
+                Vec3::new(-0.62, -0.32, 0.72)
+            } else {
+                Vec3::new(-0.6, 0.5, 0.6)
+            }
+            .normalize();
+            let ring = RingData {
                 p: RingParameters {
                     centre: centre.extend(3.0),
                     normal: normal.extend(165.0),
                     axis: Vec3::X.extend(390.0),
-                    sun: Vec3::new(-0.6, 0.5, 0.6).normalize().extend(0.005),
+                    sun: light.extend(0.005),
                     irradiance: Vec4::new(35.0, 24.0, 15.0, 1.0),
                     planet: Vec4::new(110.0, 110.0, 110.0, 165.0),
                     profile: Vec4::new((390.0 - 165.0) / 95.0, 0.0, 0.0, 0.0),
                 },
                 samples,
-            }));
-            opaque(
-                world,
-                Mesh::from(Sphere::new(110.0)),
-                Color::srgb(0.30, 0.38, 0.46),
-                Transform::from_translation(centre),
-            );
+            };
+            if shadow_control {
+                // Isolate light reaching the sphere. The foreground ring is omitted from both close-ups.
+                let mut shadow = ring;
+                shadow.p.profile.z = f32::from(state == "shadow");
+                world.insert_resource(RingShadow(shadow));
+                super::studio::put(
+                    world,
+                    Sphere::new(110.0).mesh().uv(128, 80),
+                    StandardMaterial::from(Color::linear_rgb(0.19, 0.28, 0.38)),
+                    Transform::from_translation(centre),
+                )?;
+                world.spawn((
+                    DirectionalLight {
+                        illuminance: 22.0,
+                        ..default()
+                    },
+                    bevy::light::SunDisk {
+                        angular_size: 0.01,
+                        ..default()
+                    },
+                    Transform::from_translation(light).looking_at(Vec3::ZERO, Vec3::Y),
+                ));
+                world
+                    .entity_mut(camera)
+                    .insert(Projection::Perspective(PerspectiveProjection {
+                        fov: 15.0_f32.to_radians(),
+                        ..default()
+                    }));
+            } else {
+                world.entity_mut(camera).insert(RingView(ring));
+                opaque(
+                    world,
+                    Mesh::from(Sphere::new(110.0)),
+                    Color::srgb(0.30, 0.38, 0.46),
+                    Transform::from_translation(centre),
+                );
+            }
         }
         _ => return Err(format!("unknown sky control {subject}-{state}").into()),
     }

@@ -126,7 +126,7 @@ fn add_scene(
 
 ## Move the lamp during play
 
-Add this last function and run `cargo run` from the game directory. Press **Space**. The lamp moves across the block, and its shadow falls on the other side of the floor.
+Add this last function and run `cargo run` from the game directory. Press **Space** once the window opens.
 
 ```rust
 fn move_lamp(keys: Res<ButtonInput<KeyCode>>, mut lamps: Query<&mut Transform, With<Lamp>>) {
@@ -138,11 +138,15 @@ fn move_lamp(keys: Res<ButtonInput<KeyCode>>, mut lamps: Query<&mut Transform, W
 }
 ```
 
-| Lamp on the left | After pressing Space |
-| --- | --- |
-| ![The cube casts a long shadow to the right](docs/images/guide-lamp-left.png) | ![The cube's shadow has moved to the left](docs/images/guide-lamp-right.png) |
+**1. Start the game.** With the lamp on the left, follow the long shadow to the right of the block.
 
-These are individual camera frames from the example on an Apple M5 Max. The camera stayed in place. The speckle on the floor is visible in the raw realtime output.
+![The lit block casts a long shadow to the right](docs/images/guide-lamp-left.png)
+
+**2. Press Space.** The lamp moves to the other side. The shadow now falls to the left while the camera stays still.
+
+![The same block now casts its shadow to the left](docs/images/guide-lamp-right.png)
+
+These are individual camera frames from the example on an Apple M5 Max. The speckle on the floor is visible in the raw realtime output.
 
 If a mesh is missing from reflections, check the imported geometry. Solarik accepts a triangle list with exactly positions, normals, UV set 0 and tangents, `u32` indices, and `enable_raytracing = true`. A mesh can still appear in the raster image when it fails one of those checks.
 
@@ -161,9 +165,15 @@ If a mesh is missing from reflections, check the imported geometry. Solarik acce
 | A camera turns toward a bright window | [Exposure and optical scatter](docs/camera-optics.md) |
 | You need the actual light level at a pixel | [Scene-linear capture](docs/reference-capture.md) · [Lantern measurements](docs/aperture-lights.md) |
 
+[Recreate the guide screenshots with the bundled capture example](docs/readme-captures.md#recreate-the-guide-screenshots).
+
 ## Bistro in Solarik
 
+**Daylight.** Look for the sunlit pavement and the shadows under the awnings.
+
 ![Daylight on the Bistro street](docs/images/bistro-day.png)
+
+**Dusk.** The terrace lights pick out the tables as the sky dims.
 
 ![The Bistro terrace at dusk](docs/images/bistro-night.png)
 

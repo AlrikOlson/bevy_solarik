@@ -27,6 +27,14 @@ At full phase the outgoing radiance is `ρE / π`. Each channel of `ρ` is clamp
 
 Use Solarik’s deferred opaque path for this response. The model omits an opposition surge, spectral phase behaviour and smooth-interface highlights. [Hicks et al., 2011](https://doi.org/10.1029/2010JE003733).
 
+**1. Light the regolith from the camera direction.** At full phase the linear-grey sphere reads as an almost evenly bright disk. Look at its centre and limb.
+
+![An almost uniformly grey full-phase regolith disk](images/guides/regolith-full.png)
+
+**2. Move the source to one side.** The left side disappears into shadow. Compare the lit limb with the gradual falloff toward the day–night boundary.
+
+![A side-lit grey regolith sphere with a curved day–night boundary](images/guides/regolith-side.png)
+
 ## Verify energy and reciprocity
 
 ```sh

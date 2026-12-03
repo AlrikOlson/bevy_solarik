@@ -20,6 +20,14 @@ fn window_material() -> StandardMaterial {
 
 Attach the material to a ray-enabled mesh as in the [game setup](../README.md#give-the-light-something-to-hit). In glTF, use `alphaMode: "BLEND"` and `KHR_materials_transmission.transmissionFactor: 1`. Two modeled pane faces count as two panes.
 
+**1. Look through a clear pane.** Follow one of the vertical bars through the frame. It stays visible through the single glass face.
+
+![A clear, dark-framed pane in front of a white panel with vertical bars](images/guides/glass-clear.png)
+
+**2. Give the glass a tint.** Set linear RGB to (0.25, 0.50, 0.75). Only the area inside the frame takes on the blue tint. The bars outside give you a reference.
+
+![The pane looks blue while the surrounding barred panel stays neutral](images/guides/glass-tint.png)
+
 ## Diffuse alpha coverage
 
 | Authored material | What happens at a hit |

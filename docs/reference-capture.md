@@ -12,6 +12,14 @@ cargo run --locked -p solarik-reference -- --scene desk --mode both --out target
 
 Open `target/desk-pair/desk-realtime-17-display.png`. The default is 256 × 160, 16 samples per seed, with seeds 17 and 811. Use a new output directory for each run. The exporter publishes it after writing the manifest.
 
+**1. Open the displayed frame.** The drafting lamp and paper show what the player’s camera actually wrote to its 8-bit target.
+
+![The green drafting lamp above a pencil and a sheet of paper](images/first-desk-display.png)
+
+**2. Inspect the film behind that frame.** In the recorded comparison below, look at the bright bulb after re-exposure. The floating-point reference film retains light values above the display ceiling.
+
+![Camera display beside a re-exposure of the unclamped HDR film of the lamp](images/reference-desk-hdr.png)
+
 ## Choose a budget
 
 | Flag | What to choose |
@@ -40,8 +48,6 @@ The tool waits for the ray scene and a completed lighting dispatch before measur
 ## Drafting lamp
 
 The bulb on this 43-instance desk measured scene-linear RGB **(16, 9, 3)**. Its display PNG recorded **(255, 255, 255)**. Reduce exposure by four stops and the EXR still has an amber bulb. The clipped PNG has lost the channel ratios.
-
-![An 8-bit camera capture and the new floating-point film re-exposed on the same drafting lamp](images/reference-desk-hdr.png)
 
 To reproduce the published comparison, keep the desk, lens and pose fixed.
 

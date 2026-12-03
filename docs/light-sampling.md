@@ -8,6 +8,14 @@ Imagine two emitters whose power estimates are 1 and 9. Out of ten draws, expect
 
 The CPU builds a Walker alias table each frame. Triangle area follows instance scale. Points use emitted power, spots include their cone, and directional lights use a nominal 1 m² collection area. Texture luminance is not averaged into the estimate. [Power sampler](https://www.pbr-book.org/4ed/Light_Sources/Light_Sampling) · [Alias construction](https://pbr-book.org/4ed/Sampling_Algorithms/The_Alias_Method).
 
+**1. Give two panels different power.** These equal-area panels share one view. The right panel emits nine times the radiance of the left.
+
+![Two equal rectangular emitters, with the right one brighter](images/guides/emitters-pair.png)
+
+**2. Count the selections.** With weights 1 and 9, a seeded run of the production alias table chose the dim source 1,019 times in 10,000 draws. These are selection counts before visibility and shading.
+
+![Bar chart showing 1,019 selections for the dim panel and 8,981 for the bright one](images/guides/emitter-draws.png)
+
 ## Mean brightness
 
 Bistro frame 140, 1920 × 1080, EV100 11.74. The September 6, 2026 run used an RTX 4090 with Vulkan and Bevy 0.19.1. The comparison reference is the **uniform 8,192-frame** capture. Regions are in pixels from the upper left.

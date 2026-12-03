@@ -2,8 +2,6 @@
 
 Look at one mirror through the other. A bulb’s reflection should shrink into the distance. An earlier realtime build replaced deeper reflections with diffuse cached light, leaving grey patches where bright bulbs should have been.
 
-![Original realtime, revised realtime and an independent path trace of the dressing mirrors, with enlarged views at a common exposure](images/glossy-cache-vanity.png)
-
 ## Reproduce
 
 Capture the furnished dressing table in this checkout. Keep the view fixed when comparing the realtime image to its progressive reference.
@@ -14,6 +12,14 @@ cargo run --locked -p solarik-reference -- --scene vanity --mode both \
 ```
 
 The scene has 74 ray instances. To build a more settled reference, use `--mode reference --samples 2048 --seeds 1019,2027,3121,4079` and a fresh output path. [Reading a capture](reference-capture.md#reading-a-capture).
+
+**1. Find the deep bulbs in the original mirror.** This enlargement shows the mirror aperture from the older realtime build. Follow the bulb row toward the centre where it gives way to grey.
+
+![Enlarged mirror crop with lost or greyed-out deeper bulb reflections](images/guides/mirror-old.png)
+
+**2. Trace the sharp reflection farther.** With up to 24 sharp hits, the small lights continue farther down the row. Both enlargements use seed 17, the same exposure and 900 ms of base lighting time.
+
+![The same enlarged mirror crop with a longer row of small reflected bulbs](images/guides/mirror-sharp.png)
 
 ## What the cache represents
 
@@ -33,6 +39,13 @@ These historical Apple M5 Max Metal runs each used 900 ms of base lighting time 
 | Realtime, up to 64 sharp hits | 6.003 | 141–158 | 0.2296 | 0.06366 | 0.10197 |
 | Reference path tracer, same 900 ms | 2.430 | 364–379 | 0.0159 | 0.00419 | 0.10241 |
 | Held-out reference, 8,192 paths/pixel | — | 2,048 | — | — | 0.10243 |
+
+<details>
+<summary>Open the full room and the reference comparison</summary>
+
+![Original realtime, revised realtime and an independent path trace of the dressing mirrors, with enlarged views at a common exposure](images/glossy-cache-vanity.png)
+
+</details>
 
 Going from eight to 24 sharp hits helped the 4 × 4 area average and brought the mean closer to the independent reference. Going from 24 to 64 raised pass time with little change in error. At this fixed camera the progressive path tracer was also cheaper per pass and more accurate.
 

@@ -119,6 +119,11 @@ fn main() -> Result<()> {
         ))
         .id();
     let samples = match subject {
+        "ring" if matches!(state, "lit" | "shadow") => {
+            world.entity_mut(camera).insert(Pathtracer::default());
+            skies::setup(world, camera, subject, state)?;
+            48
+        }
         "atmosphere" | "ring" | "star" | "photometry" | "volume" => {
             skies::setup(world, camera, subject, state)?;
             0

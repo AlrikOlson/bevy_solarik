@@ -2,8 +2,6 @@
 
 A dressing-room bulb can fall between pixel centres in a sharp reflection. As the player moves, it can blink out. Spatial reflection sampling traces four positions inside each mirror pixel during the same frame.
 
-![Fixed raster, four spatial samples and a path-traced reference of a dressing-room mirror, including enlarged bulbs at equal time and a single moving-camera frame](images/vanity-subpixel-coverage.png)
-
 ## Enable it on a camera
 
 Add the component to a realtime camera that already has `SolarikLighting`. The change is per camera.
@@ -19,6 +17,14 @@ fn sample_mirror(world: &mut World, camera: Entity) {
 
 The sampler takes one position in each quarter of the pixel. When Bevy TAA or DLSS already supplies `TemporalJitter`, the camera keeps its temporal sampling pattern and submits one reflection sample per frame.
 
+**1. Look at the bulb row with fixed raster sampling.** A bulb can fall between sample centres. This enlargement keeps the original square pixels visible.
+
+![Pixel enlargement of unevenly sampled bright bulbs in the mirror](images/guides/coverage-fixed.png)
+
+**2. Sample four positions per mirror pixel.** Compare the spacing and brightness in the same row. Both crops show a seed-17 realtime mean at 900 ms of base lighting time.
+
+![The same row of reflected bulbs sampled at four positions per pixel](images/guides/coverage-spatial.png)
+
 ## Static camera
 
 Each realtime seed received 900 ms of base lighting GPU time on Apple M5 Max Metal. The table compares a crop of the reflected lights with a separate progressive reference. RGB RMSE is a scene-linear error, so smaller is closer.
@@ -31,6 +37,13 @@ Each realtime seed received 900 ms of base lighting GPU time on Apple M5 Max Met
 | Four spatial samples per mirror pixel | 4 | 87–94 | 9.98 | 0.01288 | 0.00715 | 0.10085 |
 | Progressive path trace at the same time budget | 4 | 196–378 | 3.31 | 0.01393 | 0.00361 | 0.10237 |
 | Independent native path trace | 4 | 2,048 | — | — | — | 0.10243 |
+
+<details>
+<summary>Open the full room and the reference comparison</summary>
+
+![Fixed raster, four spatial samples and a path-traced reference of a dressing-room mirror, including enlarged bulbs at equal time and a single moving-camera frame](images/vanity-subpixel-coverage.png)
+
+</details>
 
 The four spatial samples increased cost from 6.67 to 9.98 ms per pass. At equal lighting time, average native-pixel error in the mirror fell from 0.22886 to 0.01288. These timings exclude rasterization, postprocessing and CPU work.
 

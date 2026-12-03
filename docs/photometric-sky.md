@@ -31,6 +31,14 @@ The conversion vector is an example. Supply the physical calibration for your fi
 
 An unresolved point spreads over a normalized 9 × 9 footprint. Offscreen and depth-occluded samples contribute no flux. The accumulation buffer costs 12 bytes per output pixel. Half-float output clips above 65,000.
 
+**1. Draw the diffuse field.** A smooth diagonal band comes from a known input texture in cd/m². This calibration sky uses a generated field.
+
+![A smooth violet band crossing a dark calibration sky](images/guides/photometry-field.png)
+
+**2. Add nine catalogue directions.** The small spots now sit on top of the same band. No change to the field texture was needed.
+
+![Nine compact white point sources over the same violet band](images/guides/photometry-catalogue.png)
+
 ## Check seams, overlap and occlusion
 
 ```sh

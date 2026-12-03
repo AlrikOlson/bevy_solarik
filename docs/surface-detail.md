@@ -27,6 +27,14 @@ This gives each of eight layers a 1 m fine scan and a 20 m coarse scan. Use `Det
 
 Build a `SurfaceDetail` with those handles. Bind it through `MaterialRegistration::new(world, base, MaterialModel::Detailed(Box::new(detail)))`, then call `bind` on the mesh. The registration retains the inputs for the deferred and ray material.
 
+**1. Give the test swatch a 0.25 m width.** A procedural striped texture makes its scale easy to count across the 3.4 m slab. Both faces use the same material coordinates.
+
+![Closely spaced irregular bands across the front of a brown test slab](images/guides/detail-fine.png)
+
+**2. Change only the width to 1 m.** Each texture feature now spans four times the distance. The slab and its outline occupy the same pixels.
+
+![Fewer, wider bands cross the same slab without changing its outline](images/guides/detail-broad.png)
+
 ## Sampling model
 
 Three projections weight samples by the fourth power of the absolute surface normal. Within each projection, three translated patches blend across a triangular cell. This preserves the mean but can reduce variance. [Burley, 2019](https://jcgt.org/published/0008/04/02/).

@@ -4,6 +4,15 @@
 //! or let skylight through a leaf. Add [`SolarikPlugins`] to use the realtime
 //! renderer. For a reference image, add [`pathtracer::PathtracingPlugin`] and
 //! let the same camera accumulate samples.
+//!
+//! **1. Run the desk scene.** The green lamp lights the paper beneath its shade.
+//!
+//! ![Green drafting lamp lighting paper on a wooden desk](https://raw.githubusercontent.com/AlrikOlson/bevy_solarik/0eb64911be6f72aabde61d6b8a097d4cb4dfcd91/docs/images/first-desk-display.png)
+//!
+//! **2. Try a light you can move.** The small game in the README gives the block a
+//! shadow you can move across the floor with Space. Here the lamp starts on the left.
+//!
+//! ![A block lit by one point light casts a shadow to the right](https://raw.githubusercontent.com/AlrikOlson/bevy_solarik/0eb64911be6f72aabde61d6b8a097d4cb4dfcd91/docs/images/guide-lamp-left.png)
 
 extern crate alloc;
 

@@ -20,6 +20,14 @@ fn set_window_exposure(world: &mut World, camera: Entity) {
 
 The example permits up to one stop per second when the room needs to brighten and four when the window needs to darken. Positive compensation brightens the image. Manual mode takes effect immediately.
 
+**1. Start at manual EV100 0.** The bright window washes out much of the area between the vertical bars. The dark panel on the left is still readable.
+
+![A bright window behind dark bars and a brown panel](images/guides/optics-manual.png)
+
+**2. Let the meter settle.** With automatic exposure enabled, the window turns brown-grey and the panel on the left falls into shadow. Scattering is off in both captures.
+
+![The same barred window after adaptation, with a much darker foreground panel](images/guides/optics-adapted.png)
+
 ## Understand the meter
 
 The meter removes Bevy’s pre-exposure and reads scene-linear luminance. At ISO 100 it uses `EV100 = log₂(8 × luminance in cd/m²)`. A 64 × 64 grid covers the central half of the sensor. A small centre spot keeps a bright source under the aim from falling between samples. [Meter calibration](https://sekonic.com/faqs/).

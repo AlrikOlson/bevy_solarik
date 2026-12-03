@@ -28,6 +28,14 @@ The last vector gives the volume integral of RGB radiance density. To keep the g
 
 Density is in cd/m³. Integrating along a camera ray gives cd/m² up to the first opaque surface. A normalized half-pixel filter keeps an unresolved core from disappearing between pixels. The renderer adds this light after the stellar and diffuse sky and before atmosphere and camera optics.
 
+**1. Look through the whole volume.** The long vertical axis makes a soft amber column. Its edges fade as each ray crosses less of the glow.
+
+![A vertical amber glow fading smoothly into black on either side](images/guides/volume-open.png)
+
+**2. Move an opaque slab in front.** The slab cuts off the glow on its right half at a straight edge. The uncovered side keeps its original profile.
+
+![A blue-grey slab occludes the right side of the glowing column](images/guides/volume-occluded.png)
+
 ## Check the approximation
 
 ```sh

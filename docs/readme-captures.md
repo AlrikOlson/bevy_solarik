@@ -16,6 +16,57 @@ cargo run --locked -p solarik-reference -- --scene desk --mode realtime --out ta
 
 The two block-and-floor images in the README are actual camera frames from its Rust example. A headless Bevy run triggered the same Space-key system the interactive game uses. Both positions were sampled for 64 completed frames at 320 × 200, EV100 4 and seed 17 on native Metal (Apple M5 Max). The saved PNG is the last displayed frame for the position.
 
+**1. Identify the bundled scene.** The green shade, paper and pencil identify the desk in the first capture command. Its camera and materials ship with this checkout.
+
+![The drafting-desk frame produced by the bundled headless capture tool](images/first-desk-display.png)
+
+**2. Identify the interactive example.** The block and its long shadow belong to the small game in the README. Its lamp position can change while the app is running.
+
+![The README game frame with the block casting its shadow to the right](images/guide-lamp-left.png)
+
+## Recreate the guide screenshots
+
+From the repository root, run the same shot twice with a different setting. These commands render the masked leaf with a white panel behind it and save two camera PNGs.
+
+```sh
+cargo run --locked -p solarik-reference --example guide_frames -- leaf-opaque target/guide-frames
+cargo run --locked -p solarik-reference --example guide_frames -- leaf-transmitting target/guide-frames
+```
+
+Open `leaf-opaque.png`, then `leaf-transmitting.png`. The outline should stay put as the leaf turns green. The example uses a 512 × 288 camera, Reinhard tone mapping and seed 17 for the progressive path tracer. Sky and volume controls read the actual camera background and depth passes. The published examples were captured on an Apple M5 Max with Metal.
+
+<details>
+<summary>Shot names for the other guides</summary>
+
+| Subject | First shot | Next shot |
+| --- | --- | --- |
+| Lantern housing and footprint | `lantern-housing` | `lantern-floor` |
+| Sun elevation | `atmosphere-day` | `atmosphere-sunset` |
+| Exposure meter | `optics-manual` | `optics-adapted` |
+| Emission direction | `display-aimed` | `display-turned` |
+| Dielectric roughness | `gaussian-smooth` | `gaussian-rough` |
+| Window tint | `glass-clear` | `glass-tint` |
+| Dusty surface at two phases | `regolith-full` | `regolith-side` |
+| Calibrated sky and point sources | `photometry-field` | `photometry-catalogue` |
+| Ring inclination | `ring-open` | `ring-grazing` |
+| Ring shadow on a surface | `ring-lit` | `ring-shadow` |
+| Apparent stellar radius | `star-near` | `star-far` |
+| Width of a texture swatch | `detail-fine` | `detail-broad` |
+| Glow with a depth occluder | `volume-open` | `volume-occluded` |
+| Two emitters with power in a 1-to-9 ratio | `emitters-pair` | The light-sampling guide plots 10,000 selections. |
+
+The leaf mask, scan swatch, test sky and other calibration inputs are generated in the [capture example](../tools/reference-capture/examples/guide_frames/). Their known inputs make it possible to change just one variable.
+
+</details>
+
+### Where the other figures come from
+
+- The desk comparison uses the reference camera at one and 1,024 samples. The mirror enlargements use matching regions of the seed-17 realtime means. They preserve native pixel boundaries. [Desk and film](reference-capture.md) · [Mirror transport](glossy-cache.md) · [Reflection sampling](reflection-antialiasing.md).
+- The three polished spheres are crops from one linear GPU preview, all displayed with the same Reinhard and sRGB transform. Set `SOLARIK_MIXED_PREVIEW` when running the mixed-material fixture to save the original floating-point image. [Studio shader](../tests/mixed_scattering_preview.wgsl).
+- The light-selection plot counts seeded draws from the CPU alias table. The sky plots show the first 2,500 directions from a 65,536-ray GPU control run on Metal. Orange marks the cap `z > 0.5` in both plots. [Alias table](../src/scene/light_sampling.rs) · [Sky fixture and input fields](../tests/sky_sampling.rs).
+- The mesh diagrams draw the indices returned by the local simplifier for the UV fixtures. The instance readouts show the Vulkan writer’s bytes for two sample records. The forest charts plot the historical CPU timing ranges. [Mesh fixtures](../vendor/bevy_pbr/src/meshlet/lod_attributes.rs) · [Instance writer](../vendor/wgpu-hal/LOCAL_PATCH.md) · [Forest workload](../vendor/wgpu-core/LOCAL_PATCH.md).
+- The scooter close-up is a crop of the corrected Bistro capture at `fbcabb3`. The fixed night view is reduced from the README image. The scene is Amazon Lumberyard Bistro, distributed under CC BY 4.0. [Original corrected view](https://github.com/AlrikOlson/bevy_solarik/blob/fbcabb3/docs/images/bistro-day.png) · [Bistro asset and attribution](../README.md#credits-and-license).
+
 ## Current Bistro images
 
 | README image | Resolution | Pose | Warmup frames |

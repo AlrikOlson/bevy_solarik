@@ -47,6 +47,14 @@ cargo test --locked -p bevy_render --lib visibility_retry_tests
 
 In the regression the old lookup retained one of four visible meshes. The corrected version retained all four and rejected stale IDs.
 
+**1. Check which renderer the game loads.** This excerpt is from the dependency tree for the bundled consumer. Both patched Bevy crates resolve inside the workspace.
+
+![Cargo output with bevy_pbr and bevy_render at 0.20.0 under vendor](images/guides/renderer-tree.png)
+
+**2. Check a mesh that used to go missing.** This crop from the archived fixed Bistro view shows the blue Vespa’s body beneath its headlamp and the pots beside the cafe. The two visibility tests above exercise the retry logic.
+
+![Crop of a blue scooter parked outside the Bistro with its body present beneath the headlamp](images/guides/bistro-scooter.png)
+
 ## GPU preparation diagnostics
 
 The diagnostics recorder starts before `RenderSystems::ExtractCommands`. This keeps the atmosphere and environment-filter passes that run before the render graph begins. Timestamp spans for a lighting pass and the application frame measure different work.

@@ -137,6 +137,15 @@ pub struct SolarikReflectionAntialiasing;
 /// allow storage writes when you add the camera. Solarik supplies HDR, depth,
 /// motion vectors and the deferred prepass.
 ///
+/// **1. Place a point light to the left of a block.** Its shadow falls to the right.
+///
+/// ![A block casting a shadow to the right](https://raw.githubusercontent.com/AlrikOlson/bevy_solarik/0eb64911be6f72aabde61d6b8a097d4cb4dfcd91/docs/images/guide-lamp-left.png)
+///
+/// **2. Move the light to the right.** The next capture shows the shadow on the left
+/// from the same camera. The README game binds this move to Space.
+///
+/// ![The same block with its shadow on the left](https://raw.githubusercontent.com/AlrikOlson/bevy_solarik/0eb64911be6f72aabde61d6b8a097d4cb4dfcd91/docs/images/guide-lamp-right.png)
+///
 /// ```
 /// use bevy_camera::{Camera3d, CameraMainTextureUsages};
 /// use bevy_render::{render_resource::TextureUsages, view::Msaa};

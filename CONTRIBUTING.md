@@ -22,6 +22,14 @@ cargo run --locked -p solarik-reference -- --scene desk --mode both --out target
 
 Use a fresh output path on the other revision. Include the camera PNG for appearance or the EXR for light levels. Refresh affected README images and check the full-resolution frames. [Capture formats](docs/reference-capture.md#reading-a-capture).
 
+**1. Show the symptom.** This is the old realtime result. A reviewer can see where the reflected bulbs end inside the mirror.
+
+![Enlargement of the old mirror aperture where the bulb row fades out](docs/images/guides/mirror-old.png)
+
+**2. Show the same pixels after the change.** The deeper bulbs return. Both crops use the same camera, exposure, seed and 900 ms lighting budget. Include those settings so someone else can make the comparison.
+
+![The identical mirror crop with the deeper bulb reflections restored](docs/images/guides/mirror-sharp.png)
+
 ## Run the checks
 
 ```sh

@@ -20,7 +20,7 @@ fn leaf_material(texture: Handle<Image>) -> StandardMaterial {
 }
 ```
 
-Apply it to a [ray-enabled mesh](../README.md#give-the-light-something-to-hit). Keeping the material deferred matters here. Bevy’s automatic choice can route a transmitting material through forward shading.
+Apply it to a [ray-enabled mesh](../README.md#give-the-light-something-to-hit). A realtime Solarik camera already supplies the deferred prepass. On a standalone reference camera, add Bevy’s `DeferredPrepass` for the masked, deferred card. Keeping the material deferred matters here. Bevy’s automatic choice can route a transmitting material through forward shading.
 
 ## Check the silhouette and the back of the leaf
 
@@ -29,6 +29,14 @@ Apply it to a [ray-enabled mesh](../README.md#give-the-light-something-to-hit). 
 3. Set it to `0.5`. Half of that diffuse energy goes to each side. The material’s base colour tints both sides. A value of `1.0` sends all of the diffuse lobe through.
 
 A camera-visible leaf is matched to the raster depth and normal, then shaded with four paths of up to four scattering events each. The leaf keeps its own depth, normal, colour and movement for reconstruction.
+
+**1. Check the cutout with transmission at zero.** The white panel behind the card shows through its transparent texels. The covered leaf is a dark silhouette.
+
+![A dark serrated leaf silhouetted against a white emitter](images/guides/leaf-opaque.png)
+
+**2. Set diffuse transmission to 0.5.** The same edge stays in place. Light crossing the covered surface reveals the green blade and its veins.
+
+![Backlighting reveals green veins inside the same serrated silhouette](images/guides/leaf-transmitting.png)
 
 ## Reflected foliage validation
 

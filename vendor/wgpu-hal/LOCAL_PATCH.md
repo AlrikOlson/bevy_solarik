@@ -8,6 +8,14 @@ In a large instanced scene, one allocation per tree becomes expensive even when 
 2. The `Device` and dynamic `Device` interfaces expose the append operation. The default delegates to the backend’s existing writer.
 3. Vulkan writes the same native bytes directly into the output vector. The instance layout, synchronization and build mode are preserved.
 
+**1. Append the first instance.** A host-side probe of this checkout’s Vulkan writer supplies ID 7, mask 0xff and a sample BLAS address of 0x1000. Its first record occupies bytes 0–63.
+
+![Readout of bytes 0–63 showing ID 7, mask ff and BLAS address 0x1000](../../docs/images/guides/instance-first.png)
+
+**2. Append another instance of the same mesh.** The vector now holds two 64-byte records. The second ID and mask change while the BLAS address stays the same. The probe exercises byte packing on the CPU.
+
+![Two consecutive byte records with different IDs and masks and the same example BLAS address](../../docs/images/guides/instance-second.png)
+
 ## Verify the change
 
 Run the ordinary instance and lifetime controls from the Solarik root. The forest comparison reports end-to-end CPU stages for the coordinated core and HAL patches. [Measurements and controls](../wgpu-core/LOCAL_PATCH.md).
