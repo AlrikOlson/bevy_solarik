@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[features]
+showcase = ["bevy/bevy_gltf", "bevy/bevy_post_process", "bevy/jpeg", "bevy/tonemapping_luts"]
+
 [dependencies]
 bevy = { version = "=0.20.0", default-features = false, features = ["std", "async_executor", "bevy_asset", "bevy_window", "bevy_pbr", "bevy_anti_alias", "bevy_render", "bevy_core_pipeline", "bevy_mikktspace", "bevy_log"] }
 bevy_solarik = { path = "../..", features = ["graphics_debug"] }

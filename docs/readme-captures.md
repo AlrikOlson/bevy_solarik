@@ -1,6 +1,64 @@
-# Which build produced the README images
+# Recreate the images in the guides and README
 
-The drafting desk ships in this checkout. The Bistro pictures come from an integrated Windows game build with its own scene import and capture rig. Use the filename to find the camera, warm-up and source revision.
+The chess set, drafting desk and small lamp example can all run from this checkout. The Bistro archive records the Windows build used to make those street scenes.
+
+## Render the knight fork
+
+The three shots use the same chess position, materials and lights. Start with the elevated camera, then move down beside the knight to see the stone up close.
+
+**1. Look across the board in realtime.** The green enamel caps reflect the studio lights. This is a single displayed frame after 128 lighting frames, with Bevy’s temporal antialiasing enabled.
+
+![A realtime view across a marble board with emerald pawn caps and two opposing knights](images/chess-live.jpg)
+
+**2. Hold the camera still.** With the progressive path tracer, the reflection along the brass trim settles and the checker pattern is easier to follow beneath the pieces.
+
+![The same position from the same angle after the progressive path tracer has settled](images/chess-fork.jpg)
+
+**3. Move to board height.** Focus on the grooves just behind the knight’s ears. The other pieces fall out of focus as they get farther from the camera.
+
+![Close view of the knight’s carved mane, with an enamel pawn and a second knight beyond the focus plane](images/chess-knight.jpg)
+
+### Get the chess set
+
+Moeen and Mujtaba Sayed made *A Beautiful Game*. The MaterialX model is © 2020 Academy Software Foundation. The glTF conversion is © 2022 Ed Mackey. This scene moves the pieces into a knight fork, finishes the round pawn caps in enamel and adds the table, backdrop and lighting. [Model and credits](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea/Models/ABeautifulGame/README.md) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+From the root of this checkout, download the GLB into a local asset directory.
+
+```sh
+mkdir -p target/chess-assets
+model=target/chess-assets/A-Beautiful-Game.glb
+source_url=https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets
+revision=e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea
+curl --fail --location \
+  "$source_url/$revision/Models/ABeautifulGame/glTF-Binary/ABeautifulGame.glb" \
+  --output "$model"
+openssl dgst -sha256 "$model"
+```
+
+The file’s SHA-256 is `bd7133b4b322aae97c589b8839dae8155ad2546acb35ae32a127e722a959d007`.
+
+### Run the cameras
+
+Keep the same shell open so `$model` points to the download. The final arguments set the width and the lighting budget. Each command saves a camera PNG in `target/chess-captures`.
+
+```sh
+cargo run --locked -p solarik-reference --features showcase --example guide_frames -- \
+  chess-live target/chess-captures "$model" 1600 128
+cargo run --locked -p solarik-reference --features showcase --example guide_frames -- \
+  chess-wide target/chess-captures "$model" 1920 1536
+cargo run --locked -p solarik-reference --features showcase --example guide_frames -- \
+  chess-knight target/chess-captures "$model" 1920 1536
+```
+
+The captures ran on an Apple M5 Max with Metal. The example waits until the ray scene contains all 28 instances, changes the sample seed to 23, then requests Bevy’s next display frame when the camera reaches its budget.
+
+| Output | Display size | What the camera does |
+| --- | --- | --- |
+| `chess-live.png` | 1600 × 900 | Realtime lighting and Bevy TAA at the elevated camera |
+| `chess-wide.png` | 1920 × 1080 | Progressive lighting at the same position and 28° vertical field of view |
+| `chess-knight.png` | 1920 × 1080 | Progressive lighting and a 30° lens at f/4, focused on the near knight |
+
+All three use AgX tone mapping at EV100 0.85. The close-up uses Solarik’s cinematic lens with a 24 mm sensor height. The README JPEGs preserve the camera framing and colour. You can change the piece positions, softboxes and camera poses in the [chess example](../tools/reference-capture/examples/guide_frames/chess.rs).
 
 ## Drafting desk
 
@@ -26,7 +84,7 @@ The two block-and-floor images in the README are actual camera frames from its R
 
 ## Recreate the guide screenshots
 
-From the repository root, run the same shot twice with a different setting. These commands render the masked leaf with a white panel behind it and save two camera PNGs.
+From the repository root, run the same shot twice with a different setting. These commands render the masked leaf against a light panel and save two camera PNGs.
 
 ```sh
 cargo run --locked -p solarik-reference --example guide_frames -- leaf-opaque target/guide-frames
@@ -75,7 +133,7 @@ The leaf mask, scan swatch, test sky and other calibration inputs are generated 
 | bistro-night.png (dusk) | 3840×2160 | Timeline 1520 / 1800 | 1024 |
 | bistro-temporal-response.png | 1280×720 | Static -14° sun control | 4096 |
 
-All three were captured on an RTX 4090, Vulkan, Studio driver 616.56, on September 7, 2026. The filenames say “night” for the dusk terrace. Only the third image holds the sun at −14°.
+All three were captured on an RTX 4090, Vulkan, Studio driver 616.56, on September 7, 2026. The file named “night” shows the terrace at dusk. The third image holds the sun at −14°.
 
 - **Renderer and game** — Solarik `c531ee0`, playground `fc946ff`, DLSS5 `ee359d5`, plus integration changes. Executable SHA-256 `44d81039a0bb8c47cd5cc61dddf11f794ebfdaa46e1c4a0a9bfd75b2e62bb0c1`.
 - **Light and lens** — High atmosphere quality, density scales 1, Mie asymmetry 0.8, aerial distance 2,000 m, IBL scale 1, day/night EV100 12.5/5.0.

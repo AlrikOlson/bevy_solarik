@@ -1,6 +1,27 @@
 # bevy_solarik
 
-Solarik is a realtime ray tracer for Bevy games. A point light can cast a shadow across a floor, show up in a mirror and shine through a tinted window. The same scene can also run through a progressive path tracer when you want a reference image.
+Solarik is a realtime ray tracer for Bevy games. Move a light, turn a mirror or tint a window and the lighting follows. A progressive path tracer lets you study the same scene one sample at a time.
+
+## The knight on e6
+
+**1. Come down to board height.** In this progressive render, the studio lights pick out the grooves in the knight’s mane. Look just behind its ear for the veins in the stone.
+
+![The nearest knight’s carved mane and stone veins in focus, with a second knight and enamel pawns behind](docs/images/chess-knight.jpg)
+
+**2. Pull back to see the move.** The knight on e6 threatens the king on g7 and the rook on c7. Follow the narrow reflection along the board’s brass rim.
+
+![A carved knight on e6 forks a rook and king on a brass-trimmed marble board](docs/images/chess-fork.jpg)
+
+<details>
+<summary>See the elevated view through the realtime game camera</summary>
+
+This is a single displayed frame on an Apple M5 Max with Bevy’s temporal antialiasing. Look at the reflection under the rook and the texture of the marble squares.
+
+![The realtime camera looks across the same chess position, with light reflecting off the brass and stone](docs/images/chess-live.jpg)
+
+</details>
+
+For each large portrait, the path tracer accumulated 1,536 samples before the display capture. [Recreate the three shots and get the chess set](docs/readme-captures.md#render-the-knight-fork).
 
 ## Render a drafting desk
 
@@ -169,6 +190,11 @@ If a mesh is missing from reflections, check the imported geometry. Solarik acce
 
 ## Bistro in Solarik
 
+The same street was captured in daylight, at dusk and after the night lighting settled on an RTX 4090. [Camera settings and frame comparisons](docs/readme-captures.md#current-bistro-images).
+
+<details>
+<summary>See the three Bistro captures</summary>
+
 **Daylight.** Look for the sunlit pavement and the shadows under the awnings.
 
 ![Daylight on the Bistro street](docs/images/bistro-day.png)
@@ -181,11 +207,15 @@ These 4K development captures use an RTX 4090 with Vulkan and DLSS Ray Reconstru
 
 The import converts the materials, corrects the interior scale and adds lamps, leaf transmission and a procedural sky. [Amazon Lumberyard Bistro via NVIDIA ORCA](https://developer.nvidia.com/orca/amazon-lumberyard-bistro) · [glTF conversion](https://github.com/qian-o/GLTF-Assets) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
-## Day-to-night response
+<a id="day-to-night-response"></a>
+
+**Night.**
 
 ![Bistro at a fixed night state after the indirect lighting settled](docs/images/bistro-temporal-response.png)
 
 This 1280 × 720 night view accumulated 4,096 warm-up frames. For the moving sunset, see the pavement and wall measurements in the [transition test](docs/temporal-response.md).
+
+</details>
 
 ## Requirements
 
@@ -219,4 +249,6 @@ cargo test --workspace
 
 Solarik began with `bevy_solari` 0.19.1 by JMS55 and the Bevy contributors. [Historical source comparison](docs/upstream-0.19.1.diff).
 
-Choose either the [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE) license.
+The chess set is *A Beautiful Game* by Moeen and Mujtaba Sayed, © 2020 Academy Software Foundation. Ed Mackey made the 2022 glTF conversion. The captures use a new position, studio lights and enamel pawn caps. [Model credits](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea/Models/ABeautifulGame/README.md) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+For the Solarik code, choose either the [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE) license.

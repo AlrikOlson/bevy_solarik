@@ -1,4 +1,6 @@
 //! Render one documentation control with the same plugins an application installs.
+#[cfg(feature = "showcase")]
+mod chess;
 mod detail;
 mod skies;
 mod studio;
@@ -35,8 +37,6 @@ use bevy_solarik::{
 use std::{error::Error, fs::File, path::PathBuf, sync::mpsc, time::Duration};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
-const WIDTH: u32 = 512;
-const HEIGHT: u32 = 288;
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
@@ -45,6 +45,41 @@ fn main() -> Result<()> {
         .ok_or("expected a shot name and output directory")?;
     let output = PathBuf::from(args.next().ok_or("expected an output directory")?);
     let (subject, state) = name.rsplit_once('-').ok_or("expected <subject>-<state>")?;
+    let portrait = subject == "chess";
+    let live = portrait && state == "live";
+    let asset = if portrait {
+        if !cfg!(feature = "showcase") {
+            return Err("chess captures require --features showcase".into());
+        }
+        Some(
+            PathBuf::from(args.next().ok_or("supply the A Beautiful Game GLB path")?)
+                .canonicalize()?,
+        )
+    } else {
+        None
+    };
+    let width: u32 = args
+        .next()
+        .map(|s| s.parse())
+        .transpose()?
+        .unwrap_or(if portrait { 1600 } else { 512 });
+    let height = width.checked_mul(9).ok_or("image width too large")? / 16;
+    let budget: u32 = args
+        .next()
+        .map(|s| s.parse())
+        .transpose()?
+        .unwrap_or(if live { 128 } else { 256 });
+    if !(64..=4096).contains(&width) || !(1..=16384).contains(&budget) || args.next().is_some() {
+        return Err("expected width 64..4096 and sample count 1..16384".into());
+    }
+    let mut asset_plugin = AssetPlugin::default();
+    if let Some(file) = &asset {
+        asset_plugin.file_path = file
+            .parent()
+            .ok_or("GLB directory")?
+            .to_string_lossy()
+            .into_owned();
+    }
     let settings = WgpuSettings {
         disabled_features: Some(wgpu::Features::EXPERIMENTAL_COOPERATIVE_MATRIX),
         ..default()
@@ -55,6 +90,7 @@ fn main() -> Result<()> {
     let mut app = App::new();
     app.add_plugins(
         DefaultPlugins
+            .set(asset_plugin)
             .set(WindowPlugin {
                 primary_window: None,
                 exit_condition: ExitCondition::DontExit,
@@ -67,6 +103,9 @@ fn main() -> Result<()> {
             }),
     )
     .add_plugins((RaytracingScenePlugin, PathtracingPlugin));
+    if live {
+        app.add_plugins(bevy_solarik::realtime::SolarikLightingPlugin);
+    }
     match subject {
         "atmosphere" => {
             app.add_plugins(AtmospherePlugin);
@@ -91,8 +130,12 @@ fn main() -> Result<()> {
     app.finish();
     app.cleanup();
 
+    #[cfg(feature = "showcase")]
+    if let Some(file) = asset.as_ref() {
+        chess::load(&mut app, file)?;
+    }
     let world = app.world_mut();
-    let mut image = Image::new_target_texture(WIDTH, HEIGHT, TextureFormat::Rgba8UnormSrgb, None);
+    let mut image = Image::new_target_texture(width, height, TextureFormat::Rgba8UnormSrgb, None);
     image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
     let target = world.resource_mut::<Assets<Image>>().add(image);
     let camera = world
@@ -119,6 +162,19 @@ fn main() -> Result<()> {
         ))
         .id();
     let samples = match subject {
+        #[cfg(feature = "showcase")]
+        "chess" => {
+            chess::camera(world, camera, state)?;
+            if live {
+                world.entity_mut(camera).insert((
+                    bevy_solarik::realtime::SolarikLighting::default(),
+                    bevy::anti_alias::taa::TemporalAntiAliasing::default(),
+                ));
+            } else {
+                world.entity_mut(camera).insert(Pathtracer::default());
+            }
+            budget
+        }
         "ring" if matches!(state, "lit" | "shadow") => {
             world.entity_mut(camera).insert(Pathtracer::default());
             skies::setup(world, camera, subject, state)?;
@@ -133,6 +189,11 @@ fn main() -> Result<()> {
             studio::setup(world, camera, subject, state)?
         }
     };
+    let expected_instances = world
+        .query::<&bevy_solarik::scene::RaytracingMesh3d>()
+        .iter(world)
+        .count();
+    let mut scene_ready = !portrait;
     let mut count = 0;
     let mut ready = false;
     for frame in 0..(samples + 250) {
@@ -141,8 +202,28 @@ fn main() -> Result<()> {
         if samples > 0
             && let Some(view) = app.world().get::<RenderEntity>(camera)
         {
-            count = reference_film(app.sub_app(RenderApp).world(), view.id())
-                .map_or(0, |(_, samples)| samples);
+            let render_world = app.sub_app(RenderApp).world();
+            if !scene_ready {
+                let scene = render_world.resource::<bevy_solarik::scene::RaytracingSceneBindings>();
+                if scene.debug.tlas_active != expected_instances || scene.bind_group.is_none() {
+                    continue;
+                }
+                eprintln!(
+                    "Published {} ray instances, including the studio geometry",
+                    scene.debug.tlas_active
+                );
+                app.world_mut()
+                    .entity_mut(camera)
+                    .insert(SolarikSamplingSeed(23));
+                scene_ready = true;
+                continue;
+            }
+            count = if live {
+                bevy_solarik::realtime::graphics_debug::completed_frames(render_world, view.id())
+                    .unwrap_or(0)
+            } else {
+                reference_film(render_world, view.id()).map_or(0, |(_, samples)| samples)
+            };
         }
         if frame >= 16 && count >= samples {
             ready = true;
@@ -177,13 +258,13 @@ fn main() -> Result<()> {
             }
             std::fs::create_dir_all(&output)?;
             let file = File::create(output.join(format!("{name}.png")))?;
-            let mut encoder = png::Encoder::new(file, WIDTH, HEIGHT);
+            let mut encoder = png::Encoder::new(file, width, height);
             encoder.set_color(png::ColorType::Rgba);
             encoder.set_depth(png::BitDepth::Eight);
             encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
             encoder.write_header()?.write_image_data(pixels)?;
             println!(
-                "{name} | {adapter} | {WIDTH} × {HEIGHT} | {count} reference samples before capture"
+                "{name} | {adapter} | {width} × {height} | {count} completed lighting frames before capture"
             );
             return Ok(());
         }
