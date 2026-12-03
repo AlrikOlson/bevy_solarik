@@ -42,11 +42,13 @@ Building the cumulative distribution added about 0.12 ms. The indirect pass vari
 
 ## Validation and reproduction
 
-The local GPU fixture tests zero radiance, uniform illumination and a bright cap with known energy. It checks the production sampling code directly.
+Run the sampler on your GPU. It prints the device name and compares 65,536 sampled directions per sky with the light expected at the surface.
 
 ```sh
-cargo test --locked --test sky_sampling -- --ignored --test-threads=1
+cargo test --locked --test sky_sampling -- --ignored --nocapture
 ```
+
+The dark sky should read zero. An evenly bright sky gives about 3.14, and a bright cap on an otherwise dark sky gives about 12.28. The test repeats the dark sky at the end to catch any light left over from the previous frame.
 
 The original comparison used the separate Bistro rig and baseline `d6c22c7`. Its commands are retained for reproducing the two measurements.
 

@@ -2,6 +2,8 @@
 
 Solarik is a realtime ray tracer for Bevy games. Move a light, turn a mirror or tint a window and the lighting follows. A progressive path tracer lets you study the same scene one sample at a time.
 
+Start with a red block on a white floor. Press **Space** to move the light and watch the shadow change sides. [Build the lamp game](#light-a-scene-in-your-game) · [Render the drafting desk](#render-a-drafting-desk).
+
 ## The knight on e6
 
 **1. Come down to board height.** In this progressive render, the studio lights pick out the grooves in the knight’s mane. Look just behind its ear for the veins in the stone.
@@ -60,10 +62,10 @@ wgpu-core = { path = "../bevy_solarik/vendor/wgpu-core" }
 wgpu-hal = { path = "../bevy_solarik/vendor/wgpu-hal" }
 ```
 
-For a **new game**, start with the checkout’s lockfile. The patched renderer is Bevy 0.20.0. A fresh resolve can otherwise select 0.20.1 for some of Bevy’s internal crates and produce incompatible types. Run this once from the new game directory before the first build.
+Before building a **new game**, copy the checkout’s Rust toolchain and lockfile into the game directory. Rustup will select Rust 1.98.0 there. The lockfile keeps Bevy’s internal crates at versions that match the patched renderer.
 
 ```sh
-cp ../bevy_solarik/Cargo.lock ./Cargo.lock
+cp ../bevy_solarik/rust-toolchain.toml ../bevy_solarik/Cargo.lock .
 ```
 
 In an existing game, keep its lockfile and check the selected versions with `cargo tree -d`. Align the Bevy dependencies to the checkout before building with the patches.

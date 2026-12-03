@@ -4,29 +4,29 @@ mod preprocess;
 use wgpu::util::DeviceExt;
 
 #[test]
-#[ignore = "requires a Vulkan GPU; run separately from builds and scene captures"]
+#[ignore = "runs the sky sampling shader on a local GPU"]
+#[expect(
+    clippy::print_stdout,
+    reason = "the sky guide shows readers how to compare the printed measurements"
+)]
 fn sky_distribution_gpu() {
     futures_lite::future::block_on(async {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::VULKAN,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
         let adapter = instance
             .request_adapter(&Default::default())
             .await
-            .expect("Vulkan adapter");
+            .expect("GPU adapter for the sky sampler");
+        let info = adapter.get_info();
+        println!("Sky sampler on {} ({:?})", info.name, info.backend);
         let (device, queue) = adapter
             .request_device(&Default::default())
             .await
             .expect("device");
-        let source = include_str!("../src/realtime/sky_sampling.wesl")
-            .lines()
-            .filter(|line| !line.starts_with('#'))
-            .collect::<Vec<_>>()
-            .join("\n");
-        // Substitute only the external scene, RNG and cosine sampler imports.
+        // WESL imports belong before the fixture declarations that supply their values.
         let source = format!(
             "{}\n{}\n{}",
+            include_str!("../src/realtime/sky_sampling.wesl"),
             r#"
 const PI: f32 = 3.141592653589793;
 @group(0) @binding(0) var<storage> sky_case: u32;
@@ -48,7 +48,6 @@ fn sample_cosine_hemisphere(n: vec3<f32>, rng: ptr<function, u32>) -> vec3<f32> 
     return vec3(r * cos(phi), sqrt(1.0 - r * r), r * sin(phi));
 }
 "#,
-            source,
             r#"
 @compute @workgroup_size(64)
 fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -131,7 +130,13 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
             }],
         });
         // End with black again to catch stale data after a bright frame.
-        for case in [0u32, 1, 2, 3, 0] {
+        for (case, sky) in [
+            (0u32, "dark sky"),
+            (1, "uniform sky"),
+            (2, "bright cap over a uniform sky"),
+            (3, "bright cap alone"),
+            (0, "dark sky after the cap"),
+        ] {
             let input = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: None,
                 contents: bytemuck::bytes_of(&case),
@@ -201,6 +206,7 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
                 2 => core::f64::consts::PI + 19.0 * segment,
                 _ => 20.0 * segment,
             };
+            println!("{sky}  measured {mean:.4}  expected {expected:.4}");
             assert!(
                 (mean - expected).abs() < 0.02 * expected.max(1.0),
                 "case {case}: {mean} versus {expected}"
