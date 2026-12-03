@@ -45,7 +45,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 ## Write about what changed
 
-In a guide, put the call or command next to the step that needs it. Tell the reader what they should see and what input they can change. Keep measured costs and known limits near the feature they describe.
+In a guide, put the call or command next to the step that needs it. Give the reader something to follow in the picture. “Press Space and watch the block’s shadow move to the left” connects a visible result to an action they can try. When a result depends on the scene, camera or device, name the one you measured.
 
 In code, explain a reason the next maintainer needs, such as which frame owns a GPU buffer or why a pass must run before transparency. Judge a change against Solarik’s documented behaviour, physical controls and repeatable scene measurements.
 

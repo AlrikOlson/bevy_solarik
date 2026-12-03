@@ -19,9 +19,9 @@ fn reset_after_cut(world: &mut World, camera: Entity) {
 
 Indirect samples now expire after 16 temporal transfers. The world cache adjusts its blending to how often it refreshes a cell, targeting a 16-frame time constant. A rarely visited cell and the denoiser can take longer to settle.
 
-**1. Follow a hard cut frame by frame.** Read the dressing-room strip from left to right. The mirrors are lit, then all emitters switch off with a history reset. The first reset frame and the following frame are both black.
+**1. Follow a hard cut frame by frame.** Read the dressing-room strip from left to right. The mirrors are lit, then all emitters switch off with a history reset. Look for the moment the lamp reflections disappear. The mirrors stay dark in the following frame.
 
-![Three successive game frames showing the lit dressing room, first black reset frame and next black frame](images/guides/room-light-cut.png)
+![Three successive frames of dressing-room mirrors losing their lamp reflections when the lights switch off](images/guides/room-light-cut.png)
 
 **2. For a sunset, capture a settled night control.** Hold the sun at −14° and compare the pavement and facade against the end of the moving sunset described below. This image shows the fixed night control.
 

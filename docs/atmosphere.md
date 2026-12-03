@@ -1,6 +1,6 @@
 # Put a sky over your scene
 
-Start with a ground-level camera. Give it an atmosphere to look through and give the renderer the same sky to light the ground. Those are two separate connections. A visible blue sky alone does not tell you whether a shaded surface receives skylight.
+Start at ground level, where you can see both the horizon and a shaded wall. The camera’s atmosphere draws the horizon. The sky cubemap supplies the light that reaches the wall.
 
 ## Application setup
 
@@ -22,7 +22,7 @@ fn add_daylight(world: &mut World, camera: Entity) {
 }
 ```
 
-Look at the horizon and at the shaded side of a building. If only the background changes, check the cubemap handle in `SolarikSkyLight`. The GPU needs filterable RGBA32F and RGBA16F read/write storage. The camera uses HDR, a depth prepass and MSAA off.
+Look at the horizon and at the shaded side of a building. If the horizon changes and the wall stays dark, check the cubemap handle in `SolarikSkyLight`. The GPU needs filterable RGBA32F and RGBA16F read/write storage. The camera uses HDR, a depth prepass and MSAA off.
 
 **1. Set the sun to 32°.** At EV100 13 the clear sky is blue above a pale horizon. The sun is above this camera’s top edge.
 
@@ -73,7 +73,7 @@ A weather map can cast a directional-light shadow on the ground. Clouds and clea
 | Lighting cube | 256×256×6 RGBA32F | Sky changes or output image is replaced |
 | Aerial scattering and RGB transmittance | Two 32³ RGBA16F textures | Each rendered camera frame |
 
-Generation runs before environment filtering and sky sampling. Steady state skips the sky-generation passes. The background draws after opaque geometry. Aerial perspective composites after surface lighting using opaque depth, so a transparent layer inherits the background distance. Secondary rays sample the environment and do not individually integrate every air or cloud segment.
+Generation runs before environment filtering and sky sampling. Steady state skips the sky-generation passes. The background draws after opaque geometry. Aerial perspective composites after surface lighting using opaque depth, so a transparent layer inherits the background distance. Secondary rays read the environment map for light from the sky.
 
 ## Playground controls
 
@@ -105,7 +105,7 @@ For conservative Gaussian decks the atmosphere derives the coupled direct and di
 
 ## Measured cost at 4K
 
-These are historical Bistro measurements on an RTX 4090 with Vulkan driver 591.86, at 3840 × 2160. The application column includes capture scheduling and readbacks. It cannot be used as a play-mode frame budget.
+These are historical Bistro measurements on an RTX 4090 with Vulkan driver 591.86, at 3840 × 2160. The application column includes capture scheduling and readbacks. Measure the game during play for a frame budget.
 
 | Run | Atmosphere GPU median / p95, ms | All sky GPU median / p95, ms | Application frame median / p95, ms |
 |---|---:|---:|---:|

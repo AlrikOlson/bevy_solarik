@@ -37,7 +37,7 @@ An unresolved point spreads over a normalized 9 × 9 footprint. Offscreen and de
 
 **2. Add nine catalogue directions.** The small spots now sit on top of the same band. No change to the field texture was needed.
 
-![Nine compact white point sources over the same violet band](images/guides/photometry-catalogue.png)
+![Nine bright pinpoints appear across the same violet band](images/guides/photometry-catalogue.png)
 
 ## Check seams, overlap and occlusion
 

@@ -62,7 +62,7 @@ On Apple M5 Max Metal the two-seed mean luminance was 0.14606 in the path trace 
 
 ## Calibration and uncertainty
 
-The panel emits linear `(8, 2, 0.5)` against black. Its projected fractional coverage gives the expected RGB in each pixel. Full interior and background pixels matched exactly in the 96 × 64 Metal control.
+The panel emits linear `(8, 2, 0.5)` against an unlit background. Its projected fractional coverage gives the expected RGB in each pixel. Full interior and background pixels matched exactly in the 96 × 64 Metal control.
 
 ```sh
 cargo run --locked -p solarik-reference -- --scene calibration --mode reference --size 96x64 --samples 4 --seeds 17,811 --out target/panel-check

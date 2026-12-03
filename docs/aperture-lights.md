@@ -4,7 +4,7 @@ If pavement looks too dark, try a single lamp before changing the lighting in a 
 
 ## Isolated lantern
 
-Place an 800 lm point light 2 m above a grey floor. Surround it with five opaque black panels forming a 0.4 m box. Leave the bottom open and turn off sky, sun and moon. The separate measurement rig can generate that exact setup.
+Place an 800 lm point light 2 m above a grey floor. Surround it with five opaque, light-absorbing panels forming a 0.4 m box. Leave the bottom open and turn off sky, sun and moon. The separate measurement rig can generate that exact setup.
 
 ```sh
 python tools/make_lightbox.py --lantern
@@ -20,9 +20,9 @@ At 640 × 360 and EV100 2, the reference accumulated 4,096 warm-up frames and re
 
 The floor just below the lantern measured 2.2916 cd/m² in the reference. All three realtime patches were within 0.03 stops. The target in this fixture was 0.25 stops.
 
-**1. Find the opening.** A dim backdrop outlines the five black panels around the source. Look just under the housing for the opening.
+**1. Find the opening.** The dim backdrop outlines the sides and top of the housing. Find the opening along its lower edge.
 
-![The black lantern housing hangs above a lit square on the floor](images/guides/lantern-housing.png)
+![The open-bottom lantern housing hangs above the patch of light it casts on the floor](images/guides/lantern-housing.png)
 
 **2. Measure the floor.** The backdrop is removed for this view. The 800 lm point and its housing stay 2 m above the grey floor. The September measurements above used their own camera.
 

@@ -30,7 +30,7 @@ Density is in cd/m³. Integrating along a camera ray gives cd/m² up to the firs
 
 **1. Look through the whole volume.** The long vertical axis makes a soft amber column. Its edges fade as each ray crosses less of the glow.
 
-![A vertical amber glow fading smoothly into black on either side](images/guides/volume-open.png)
+![A vertical amber glow brightest at the centre and fading toward both sides](images/guides/volume-open.png)
 
 **2. Move an opaque slab in front.** The slab cuts off the glow on its right half at a straight edge. The uncovered side keeps its original profile.
 

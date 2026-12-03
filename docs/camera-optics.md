@@ -40,7 +40,7 @@ By default the lens redistributes 1% of the light with a 0.1° Gaussian spread b
 
 ## Inspect what the GPU saw
 
-Add `OpticsReadback` only to a camera you want to inspect. The twelve floats contain adapted EV, target EV, metered luminance, valid count, auto/manual state, manual EV, centre input luminance, pre-exposure and centre output RGBA. Use a fresh destination after a camera transition.
+Add `OpticsReadback` to the camera whose exposure you want to inspect. The twelve floats contain adapted EV, target EV, metered luminance, valid count, auto/manual state, manual EV, centre input luminance, pre-exposure and centre output RGBA. Use a fresh destination after a camera transition.
 
 For external display effects, order systems in `CameraOpticsSystems::ExternalDisplayEffects`. Solarik restores the physical background where depth and its neighbourhood show open sky.
 

@@ -5,10 +5,10 @@ If only a small piece of the sky is bright, a random direction above a surface r
 ## Follow one sky ray
 
 1. Choose a direction from the cubemap’s brightness distribution or from the surface’s cosine-weighted hemisphere.
-2. Trace that ray once. An escaping ray sees the cubemap. A hit sees the surface instead.
+2. Trace that ray once. An escaping ray sees the cubemap. A ray that hits geometry samples the surface.
 3. Weight the result by the probability under the mixture. A sky draw below the surface counts as zero.
 
-A black sky falls back to cosine sampling. The per-view distribution uses 396,288 bytes and 6 × 128 × 128 cells. This affects the first realtime GI bounce. Other paths retain their existing sky sampling. [Infinite area light sampling](https://pbr-book.org/4ed/Light_Sources/Infinite_Area_Lights).
+When the cubemap contains no light, Solarik samples directions by the cosine of the angle to the surface normal. The per-view distribution uses 396,288 bytes and 6 × 128 × 128 cells. This affects the first realtime GI bounce. Other paths retain their existing sky sampling. [Infinite area light sampling](https://pbr-book.org/4ed/Light_Sources/Infinite_Area_Lights).
 
 **1. Start with an evenly bright sky.** Each dot is a direction chosen by the GPU. The horizontal line is the receiver’s horizon. Even a uniform sky has more draws above it because half the proposals use the surface hemisphere.
 
@@ -27,7 +27,7 @@ Bistro frame 140, 1920 × 1080, EV100 11.74. The measured patches used 60 warm-u
 | Near cobbles | 780,975,180,80 | 125.6454 | -0.014 | +0.015 | -0.101 | -0.156 |
 | Right cobbles | 1700,950,180,80 | 90.3219 | +0.024 | +0.044 | -0.284 | -0.325 |
 
-Both versions were within half a stop on these unclipped patches. The experiment does not establish faster convergence.
+Both versions were within half a stop on these unclipped patches. Those readings compare brightness at the saved frame. Measuring convergence takes a series of frames.
 
 ## Cost
 
@@ -42,7 +42,7 @@ Building the cumulative distribution added about 0.12 ms. The indirect pass vari
 
 ## Validation and reproduction
 
-The local GPU fixture uses a black sky, a uniform sky and a bright cap with known energy. It checks the production sampling code directly.
+The local GPU fixture tests zero radiance, uniform illumination and a bright cap with known energy. It checks the production sampling code directly.
 
 ```sh
 cargo test --locked --test sky_sampling -- --ignored --test-threads=1
@@ -55,5 +55,6 @@ The original comparison used the separate Bistro rig and baseline `d6c22c7`. Its
 PHOTO_MODES="solari solari_raw" PHOTO_TAG=sky_baseline_140 SCENE_DIAG=1 bevy-sponza/tools/photometry.sh bistro 140
 cargo build --manifest-path bevy-sponza/Cargo.toml --release --locked
 PHOTO_MODES="solari solari_raw" PHOTO_TAG=sky_final_140 SCENE_DIAG=1 bevy-sponza/tools/photometry.sh bistro 140
-python .magistr/verify-sky-sampling.py
 ```
+
+Read the same two pavement rectangles from each capture. The brightness table reports the difference from the reference in exposure stops. The GPU fixture above exercises the sampler from this checkout.

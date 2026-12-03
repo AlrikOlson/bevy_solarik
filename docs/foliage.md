@@ -30,9 +30,9 @@ Apply it to a [ray-enabled mesh](../README.md#give-the-light-something-to-hit). 
 
 A camera-visible leaf is matched to the raster depth and normal, then shaded with four paths of up to four scattering events each. The leaf keeps its own depth, normal, colour and movement for reconstruction.
 
-**1. Check the cutout with transmission at zero.** The white panel behind the card shows through its transparent texels. The covered leaf is a dark silhouette.
+**1. Check the cutout with transmission at zero.** The backlight shows through the gaps around the leaf. Follow the teeth along the edge of its silhouette.
 
-![A dark serrated leaf silhouetted against a white emitter](images/guides/leaf-opaque.png)
+![A serrated leaf seen in silhouette against the light panel](images/guides/leaf-opaque.png)
 
 **2. Set diffuse transmission to 0.5.** The same edge stays in place. Light crossing the covered surface reveals the green blade and its veins.
 
@@ -40,7 +40,7 @@ A camera-visible leaf is matched to the raster depth and normal, then shaded wit
 
 ## Reflected foliage validation
 
-A mirror can see the lit rear face of the same leaf. When a glossy ray hits authored transmitting foliage, it continues with the two-sided surface shader. The old mirror path showed black for these leaves. The 60-frame moving reflection check kept both lit leaf patches visible. [Reflected foliage fixture](../tests/glossy_foliage.rs).
+A mirror can see the lit rear face of the same leaf. When a glossy ray hits authored transmitting foliage, it continues with the two-sided surface shader. In the earlier mirror capture, these leaves lost their backlighting. In the 60-frame moving reflection check, both patches stayed lit. [Reflected foliage fixture](../tests/glossy_foliage.rs).
 
 ## World-cache propagation
 

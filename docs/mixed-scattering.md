@@ -18,7 +18,7 @@ fn polished_paint() -> StandardMaterial {
 }
 ```
 
-Put the material on a ray-enabled object. With a uniform white sky, the base remains coloured under a sharp reflection. Raising `metallic` to `1.0` removes the diffuse lobe. Moving a small light out of the mirror direction removes its ideal reflected highlight.
+Put the material on a ray-enabled object. An evenly lit, colour-neutral sky makes the tinted base easy to see beneath the sharp reflection. Raising `metallic` to `1.0` removes the diffuse lobe. Moving a small light out of the mirror direction removes its ideal reflected highlight.
 
 **1. Look at the painted base.** At metalness 0 the copper-coloured diffuse surface sits underneath a small rectangular studio reflection.
 

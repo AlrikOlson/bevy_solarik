@@ -6,7 +6,7 @@ A small, bright emitter can matter more than many dim ones. Solarik gives bright
 
 Imagine two emitters whose power estimates are 1 and 9. Out of ten draws, expect roughly one from the first and nine from the second. The actual contribution also depends on visibility, angle and distance.
 
-The CPU builds a Walker alias table each frame. Triangle area follows instance scale. Points use emitted power, spots include their cone, and directional lights use a nominal 1 m² collection area. Texture luminance is not averaged into the estimate. [Power sampler](https://www.pbr-book.org/4ed/Light_Sources/Light_Sampling) · [Alias construction](https://pbr-book.org/4ed/Sampling_Algorithms/The_Alias_Method).
+The CPU builds a Walker alias table each frame. Triangle area follows instance scale. Points use emitted power, spots include their cone, and directional lights use a nominal 1 m² collection area. For a textured emitter, this estimate uses the material’s emission colour and area. The brightness pattern in the texture can differ from that estimate. [Power sampler](https://www.pbr-book.org/4ed/Light_Sources/Light_Sampling) · [Alias construction](https://pbr-book.org/4ed/Sampling_Algorithms/The_Alias_Method).
 
 **1. Give two panels different power.** These equal-area panels share one view. The right panel emits nine times the radiance of the left.
 

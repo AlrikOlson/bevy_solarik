@@ -22,9 +22,9 @@ Attach the material to a ray-enabled mesh as in the [game setup](../README.md#gi
 
 **1. Look through a clear pane.** Follow one of the vertical bars through the frame. It stays visible through the single glass face.
 
-![A clear, dark-framed pane in front of a white panel with vertical bars](images/guides/glass-clear.png)
+![A clear, dark-framed pane in front of a backlit panel with vertical bars](images/guides/glass-clear.png)
 
-**2. Give the glass a tint.** Set linear RGB to (0.25, 0.50, 0.75). Only the area inside the frame takes on the blue tint. The bars outside give you a reference.
+**2. Give the glass a tint.** Set linear RGB to (0.25, 0.50, 0.75). Follow one bar across the frame. It picks up the blue tint where you see it through glass.
 
 ![The pane looks blue while the surrounding barred panel stays neutral](images/guides/glass-tint.png)
 
@@ -57,7 +57,7 @@ Place a point light behind the pane and measure a matte receiver at fixed exposu
 | --- | --- | --- |
 | 0.23077, 0.46154, 0.69231 | 0.23112, 0.46267, 0.69387 | 0.23083, 0.46366, 0.69607 |
 
-The opaque control stayed black. Direct-light and indirect connections evaluate the tint along the current shadow ray. Reused samples carry the light at their endpoint so the old receiver’s pane colour is never applied to a new receiver.
+The opaque control blocked the light. Direct and indirect connections evaluate the tint along the current shadow ray. When Solarik reuses a light sample at another surface, it carries the light from the endpoint and evaluates the pane along the new path.
 
 ## Analytic-light reflections
 

@@ -1,6 +1,6 @@
 # Match a visible star to the light on the ground
 
-The example below uses an HDR camera in an airless scene. Install `RadianceSkyPlugin`, `AtmospherePlugin` and `StellarDisksPlugin`. On this checkout the atmosphere plugin registers the shared disk shader, and the radiance sky orders the background after opaque geometry. Add `AtmosphereCamera` only when the view has air. Set the direction toward the star, its apparent angular radius in radians and the incoming RGB illuminance in lux.
+The example below uses an HDR camera in an airless scene. Install `RadianceSkyPlugin`, `AtmospherePlugin` and `StellarDisksPlugin`. On this checkout the atmosphere plugin registers the shared disk shader, and the radiance sky orders the background after opaque geometry. For a view through air, add `AtmosphereCamera`. Set the direction toward the star, its apparent angular radius in radians and the incoming RGB illuminance in lux.
 
 ## Place one star
 
