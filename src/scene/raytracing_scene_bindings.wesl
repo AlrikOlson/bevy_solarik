@@ -30,36 +30,27 @@ enable wgpu_binding_array;
 struct InstanceGeometryIds {
     vertex_buffer_id: u32,
     vertex_buffer_offset: u32,
+    vertex_stride_words: u32,
     index_buffer_id: u32,
     index_buffer_offset: u32,
     triangle_count: u32,
     light_probability: f32,
 }
 
-struct VertexBuffer { vertices: array<PackedVertex> }
+struct VertexBuffer { words: array<vec4f> }
 
 struct IndexBuffer { indices: array<u32> }
-
-struct PackedVertex {
-    a: vec4<f32>,
-    b: vec4<f32>,
-    tangent: vec4<f32>,
-}
 
 struct Vertex {
     position: vec3<f32>,
     normal: vec3<f32>,
     uv: vec2<f32>,
     tangent: vec4<f32>,
+    color: vec4<f32>,
 }
 
-fn unpack_vertex(packed: PackedVertex) -> Vertex {
-    var vertex: Vertex;
-    vertex.position = packed.a.xyz;
-    vertex.normal = vec3(packed.a.w, packed.b.xy);
-    vertex.uv = packed.b.zw;
-    vertex.tangent = packed.tangent;
-    return vertex;
+fn vertex_color(vertices: array<Vertex, 3>, weights: vec3f) -> vec4f {
+    return vertices[0].color * weights.x + vertices[1].color * weights.y + vertices[2].color * weights.z;
 }
 
 struct Material {
@@ -330,7 +321,7 @@ fn candidate_is_solid(candidate: RayIntersection, include_glass: bool, origin: v
     let barycentrics = vec3(1.0 - candidate.barycentrics.x - candidate.barycentrics.y, candidate.barycentrics);
     let vertices = load_vertices(geometry_ids[candidate.instance_custom_data], candidate.primitive_index);
     let uv = mat3x2(vertices[0].uv, vertices[1].uv, vertices[2].uv) * barycentrics;
-    let alpha = resolve_material_alpha(material, uv);
+    let alpha = resolve_material_alpha(material, uv) * vertex_color(vertices, barycentrics).a;
     if diffuse {
         // Camera/glossy paths resolve coverage themselves. Other callers use
         // stochastic alpha with a stable hash of the ray and instance (PBRT style).
@@ -432,6 +423,7 @@ struct ResolvedRayHitFull {
     geometric_world_normal: vec3<f32>,
     world_tangent: vec4<f32>,
     uv: vec2<f32>,
+    vertex_alpha: f32,
     triangle_area: f32,
     // Actual triangle normal for area/solid-angle Jacobians, never normal-mapped.
     triangle_world_normal: vec3<f32>,
@@ -507,15 +499,16 @@ fn scene_hit_material(ray_hit: SceneHit) -> Material {
     if !scene_hit_is_triangle(ray_hit) { var invalid: Material; return invalid; }
     return materials[material_ids[ray_hit.triangle.slot]];
 }
-fn scene_hit_alpha(ray_hit: SceneHit, uv: vec2f) -> f32 {
-    if scene_hit_is_coarse(ray_hit) {return 1.0;}
+fn scene_hit_alpha(ray_hit: SceneHit, surface: ResolvedRayHitFull) -> f32 {
+    if scene_hit_is_coarse(ray_hit) { return 1.0; }
     if !scene_hit_is_triangle(ray_hit) { return 0.0; }
-    return resolve_material_alpha(scene_hit_material(ray_hit), uv);
+    return resolve_material_alpha(scene_hit_material(ray_hit), surface.uv) * surface.vertex_alpha;
 }
 fn resolve_ray_hit_filtered(ray_hit: SceneHit, direction: vec3f, cone: vec2f) -> ResolvedRayHitFull {
     if scene_hit_is_coarse(ray_hit) {
         let event=ray_hit.coarse.event;
         var hit:ResolvedRayHitFull;
+        hit.vertex_alpha=1.0;
         hit.world_position=event.position_distance.xyz;
         hit.previous_frame_world_position=ray_hit.coarse.previous_position;
         hit.world_normal=event.normal_hit.xyz;
@@ -549,16 +542,25 @@ fn resolve_ray_hit_filtered(ray_hit: SceneHit, direction: vec3f, cone: vec2f) ->
 
 fn load_vertices(instance_geometry_ids: InstanceGeometryIds, triangle_id: u32) -> array<Vertex, 3> {
     let index_buffer = &index_buffers[instance_geometry_ids.index_buffer_id].indices;
-    let vertex_buffer = &vertex_buffers[instance_geometry_ids.vertex_buffer_id].vertices;
+    let words = &vertex_buffers[instance_geometry_ids.vertex_buffer_id].words;
 
     let indices_i = (triangle_id * 3u) + vec3(0u, 1u, 2u) + instance_geometry_ids.index_buffer_offset;
     let indices = vec3((*index_buffer)[indices_i.x], (*index_buffer)[indices_i.y], (*index_buffer)[indices_i.z]) + instance_geometry_ids.vertex_buffer_offset;
 
-    return array<Vertex, 3>(
-        unpack_vertex((*vertex_buffer)[indices.x]),
-        unpack_vertex((*vertex_buffer)[indices.y]),
-        unpack_vertex((*vertex_buffer)[indices.z])
-    );
+    // Vertex offsets count whole vertices within the Bevy slab. Each painted
+    // vertex adds its RGBA after the ordinary position, normal, UV and tangent.
+    var vertices: array<Vertex, 3>;
+    for (var i = 0u; i < 3u; i++) {
+        let first = indices[i] * instance_geometry_ids.vertex_stride_words;
+        let a = (*words)[first];
+        let b = (*words)[first + 1u];
+        var color = vec4f(1.0);
+        if instance_geometry_ids.vertex_stride_words == 4u {
+            color = (*words)[first + 3u];
+        }
+        vertices[i] = Vertex(a.xyz, vec3f(a.w, b.xy), b.zw, (*words)[first + 2u], color);
+    }
+    return vertices;
 }
 
 fn transform_positions(transform: mat4x4<f32>, vertices: array<Vertex, 3>) -> array<vec3<f32>, 3> {
@@ -644,6 +646,8 @@ fn resolve_triangle_data_filtered(instance_id: u32, triangle_id: u32, barycentri
     let triangle_area = length(cross(triangle_edge0, triangle_edge1)) / 2.0;
 
     var resolved_material = resolve_material_filtered(material, uv, uv_width);
+    let color = vertex_color(vertices, barycentrics);
+    resolved_material.base_color *= color.rgb;
     let detail = surface_details[material_id];
     if detail.textures.x != TEXTURE_MAP_NONE {
         let rotation = mat3x3(transform[0].xyz, transform[1].xyz, transform[2].xyz);
@@ -681,6 +685,7 @@ fn resolve_triangle_data_filtered(instance_id: u32, triangle_id: u32, barycentri
     resolved.geometric_world_normal = geometric_world_normal;
     resolved.world_tangent = world_tangent;
     resolved.uv = uv;
+    resolved.vertex_alpha = color.a;
     resolved.triangle_area = triangle_area;
     resolved.triangle_world_normal = normalize(cross(triangle_edge0, triangle_edge1));
     resolved.triangle_count = instance_geometry_ids.triangle_count;

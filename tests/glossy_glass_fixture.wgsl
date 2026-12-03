@@ -4,7 +4,7 @@ fn scene_hit_material(ray: Ray) -> RawMaterial {
     let pane_flags = select(MATERIAL_FLAG_ALPHA_BLEND, MATERIAL_FLAG_DIFFUSE_BLEND, config[2].x > 0.0);
     return RawMaterial(select(0u, pane_flags, ray.instance_custom_data == 0u));
 }
-fn scene_hit_alpha(ray: Ray, uv: vec2f) -> f32 { return config[0].a; }
+fn scene_hit_alpha(ray: Ray, resolved: ResolvedRayHitFull) -> f32 { return config[0].a; }
 
 // These synthetic scenes use ordinary, nondirectional emission.
 fn emitted_radiance(m: Material, outgoing: vec3f) -> vec3f { return m.emissive; }

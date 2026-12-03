@@ -162,8 +162,12 @@ pub(super) fn try_publish(
             else {
                 return false;
             };
+            let Some(vertex_stride_words) = blas.vertex_words(&mesh) else {
+                return false;
+            };
             let next = GpuInstanceGeometryIds {
                 vertex_buffer_id,
+                vertex_stride_words,
                 vertex_buffer_offset: vertex.range.start,
                 index_buffer_id,
                 index_buffer_offset: index.range.start,

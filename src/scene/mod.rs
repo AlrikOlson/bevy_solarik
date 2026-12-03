@@ -18,6 +18,8 @@ pub struct CaptureSceneIndices;
 #[cfg(feature = "graphics_debug")]
 pub mod graphics_debug;
 mod light_sampling;
+mod mesh;
+pub use mesh::{MeshPreparationError, prepare_raytracing_mesh};
 #[cfg(feature = "graphics_debug")]
 mod memory_profile;
 mod ray_settings;

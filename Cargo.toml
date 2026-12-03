@@ -58,7 +58,7 @@ bevy_extract = "0.20.0"
 bevy_image = "0.20.0"
 bevy_material = "0.20.0"
 bevy_math = "0.20.0"
-bevy_mesh = "0.20.0"
+bevy_mesh = { version = "0.20.0", features = ["bevy_mikktspace"] }
 bevy_pbr = { version = "0.20.0", features = ["dfg_lut"] }
 bevy_platform = { version = "0.20.0", default-features = false, features = ["std"] }
 bevy_post_process = "0.20.0"
@@ -68,6 +68,7 @@ bevy_shader = "0.20.0"
 bevy_transform = "0.20.0"
 bevy_utils = "0.20.0"
 bytemuck = "1"
+thiserror = "2"
 blake3 = "1"
 derive_more = { version = "2", default-features = false, features = ["from"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }

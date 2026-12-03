@@ -62,7 +62,7 @@ fn resolve_ray_hit_full(ray: Intersection) -> ResolvedRayHitFull {
 }
 fn ray_max_distance() -> f32 { return 1000.0; }
 fn scene_hit_material(ray: Intersection) -> RawMaterial { return RawMaterial(0u); }
-fn scene_hit_alpha(ray: Intersection, uv: vec2f) -> f32 { return 1.0; }
+fn scene_hit_alpha(ray: Intersection, resolved: ResolvedRayHitFull) -> f32 { return 1.0; }
 fn emitted_radiance(m: Material, wo: vec3f) -> vec3f { return vec3f(0.0); }
 // A zero-bounce patch supplies a constant environment for camera-history controls.
 fn sample_sky(wi: vec3f) -> vec3f { return select(vec3f(1.0), control.weight, control.bounces == 0u); }

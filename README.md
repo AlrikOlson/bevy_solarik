@@ -79,7 +79,6 @@ Install Solarik after Bevy’s plugins. The lighting pass writes to the camera�
 ```rust
 use bevy::{
     camera::{CameraMainTextureUsages, Exposure},
-    mesh::Indices,
     prelude::*,
     render::render_resource::TextureUsages,
 };
@@ -107,7 +106,7 @@ fn add_camera(mut commands: Commands) {
 
 ## Give the light something to hit
 
-Use the same mesh handle for Bevy’s raster geometry and Solarik’s ray geometry. This cube has positions, normals and UVs. Its tangents and 32-bit indices complete the vertex data Solarik needs.
+Prepare the cube once, then give the block and floor the same mesh handle. Bevy draws the surfaces you see directly. Solarik uses that geometry when a ray hits either surface.
 
 ```rust
 #[derive(Component)]
@@ -119,11 +118,7 @@ fn add_scene(
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let mut cube = Mesh::from(Cuboid::new(1.0, 1.0, 1.0));
-    if let Some(Indices::U16(indices)) = cube.indices() {
-        cube.insert_indices(Indices::U32(indices.iter().copied().map(u32::from).collect()));
-    }
-    cube.generate_tangents().expect("the cube has normals and UVs");
-    cube.enable_raytracing = true;
+    prepare_raytracing_mesh(&mut cube).expect("the cube has positions, normals and UVs");
     let mesh = meshes.add(cube);
 
     let block = Transform::from_xyz(0.0, 0.5, 0.0);
@@ -171,7 +166,7 @@ fn move_lamp(keys: Res<ButtonInput<KeyCode>>, mut lamps: Query<&mut Transform, W
 
 These are individual camera frames from the example on an Apple M5 Max. The speckle on the floor is visible in the raw realtime output.
 
-If a mesh is missing from reflections, check the imported geometry. Solarik accepts a triangle list with exactly positions, normals, UV set 0 and tangents, `u32` indices, and `enable_raytracing = true`. A mesh can still appear in the raster image when it fails one of those checks.
+If a prop is missing from a reflection, pass its mesh to `prepare_raytracing_mesh` before adding it to `Assets<Mesh>`. The error names the input that needs attention, such as a missing first UV set. A painted mesh can keep its vertex colours. [Open a model from your game](docs/readme-captures.md#open-a-model-from-your-game).
 
 <a id="what-changed"></a>
 

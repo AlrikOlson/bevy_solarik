@@ -114,7 +114,7 @@ fn shade_surface_scattering(initial: ResolvedRayHitFull, initial_wo: vec3<f32>, 
             let glass = (raw.flags & MATERIAL_FLAG_ALPHA_BLEND) != 0u;
             let coverage = (raw.flags & MATERIAL_FLAG_DIFFUSE_BLEND) != 0u;
             if (glass || coverage) && panes == 32u { return radiance; }
-            let alpha = clamp(scene_hit_alpha(ray, candidate.uv), 0.0, 1.0);
+            let alpha = clamp(scene_hit_alpha(ray, candidate), 0.0, 1.0);
             if coverage && rand_f(rng) >= alpha {
                 path_pdf *= 1.0 - alpha;
                 origin = offset_thin_glass_ray(candidate.world_position, candidate.geometric_world_normal, wi, RAY_T_MIN);

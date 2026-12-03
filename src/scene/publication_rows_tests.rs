@@ -128,6 +128,7 @@ fn full_forest_rows_match_dense_reference_through_remaps_motion_and_settling() {
                     vertex_buffer_id: part + 1,
                     index_buffer_id: 7,
                     vertex_buffer_offset: part * 10,
+                    vertex_stride_words: 3 + part % 2,
                     index_buffer_offset: part * 30,
                     triangle_count: 10,
                     light_probability: 0.0,
@@ -169,6 +170,7 @@ fn alter(
         sources[0].1 = 3;
         sources[2].1 = 1;
         sources[1].0.vertex_buffer_id = 9;
+        sources[2].0.vertex_stride_words = 4;
     }
     let changed: Vec<_> = if matches!(phase, 2 | 3) {
         (0..inputs.len())

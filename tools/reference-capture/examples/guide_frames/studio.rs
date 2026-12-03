@@ -113,47 +113,13 @@ pub(super) fn environment(
     });
 }
 
-pub(super) fn prepare_ray_mesh(mesh: &mut Mesh) -> Result<()> {
-    if mesh.primitive_topology() != bevy::mesh::PrimitiveTopology::TriangleList {
-        return Err("the ray tracer needs triangle-list geometry".into());
-    }
-    match mesh.indices() {
-        Some(Indices::U16(indices)) => mesh.insert_indices(Indices::U32(
-            indices.iter().copied().map(u32::from).collect(),
-        )),
-        None => {
-            let count = u32::try_from(mesh.count_vertices())?;
-            mesh.insert_indices(Indices::U32((0..count).collect()));
-        }
-        Some(Indices::U32(_)) => {}
-    }
-    if !mesh.contains_attribute(Mesh::ATTRIBUTE_TANGENT) {
-        mesh.generate_tangents()
-            .map_err(|cause| format!("could not build tangents from the first UV set: {cause}"))?;
-    }
-    if !mesh.attributes().map(|(attribute, _)| attribute.id).eq([
-        Mesh::ATTRIBUTE_POSITION.id,
-        Mesh::ATTRIBUTE_NORMAL.id,
-        Mesh::ATTRIBUTE_UV_0.id,
-        Mesh::ATTRIBUTE_TANGENT.id,
-    ]) {
-        let channels: Vec<_> = mesh.attributes().map(|(a, _)| a.name).collect();
-        return Err(format!(
-            "the ray tracer expects positions, normals, one UV set and tangents; the mesh contains {channels:?}"
-        )
-        .into());
-    }
-    mesh.enable_raytracing = true;
-    Ok(())
-}
-
 pub(super) fn put(
     world: &mut World,
     mut mesh: Mesh,
     material: StandardMaterial,
     transform: Transform,
 ) -> Result<(Entity, Handle<StandardMaterial>)> {
-    prepare_ray_mesh(&mut mesh)?;
+    bevy_solarik::scene::prepare_raytracing_mesh(&mut mesh)?;
     let mesh = world.resource_mut::<Assets<Mesh>>().add(mesh);
     let base = world
         .resource_mut::<Assets<StandardMaterial>>()

@@ -95,7 +95,7 @@ fn scene_hit_is_miss(hit: Intersection) -> bool { return hit.kind == 0u; }
 fn scene_hit_material(hit: Intersection) -> RawMaterial {
     return RawMaterial(select(0u,MATERIAL_FLAG_ALPHA_BLEND,hit.kind == 2u));
 }
-fn scene_hit_alpha(hit: Intersection, uv: vec2f) -> f32 { return select(1.0,0.0,hit.kind == 2u); }
+fn scene_hit_alpha(hit: Intersection, resolved: ResolvedRayHitFull) -> f32 { return select(1.0,0.0,hit.kind == 2u); }
 fn resolve_ray_hit_full(ray: Intersection) -> ResolvedRayHitFull {
     if ray.kind == 1u {
         var hit = receiver();

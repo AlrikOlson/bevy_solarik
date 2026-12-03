@@ -16,7 +16,7 @@ use bevy_ecs::{
     schedule::IntoScheduleConfigs, system::Res, world::World,
 };
 use bevy_material::AlphaMode;
-use bevy_mesh::{Mesh, Mesh3d, PrimitiveTopology};
+use bevy_mesh::{Mesh, Mesh3d};
 use bevy_pbr::{Lightmap, StandardMaterial};
 use bevy_render::{
     Render, RenderApp, RenderSystems, extract_resource::ExtractResourcePlugin,
@@ -27,7 +27,10 @@ use core::sync::atomic::Ordering;
 mod pipelines;
 pub use pipelines::RasterPipelineReadiness;
 
-use crate::{material::MaterialRegistration, scene::RaytracingMesh3d};
+use crate::{
+    material::MaterialRegistration,
+    scene::{MeshPreparationError, RaytracingMesh3d, prepare_raytracing_mesh},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProductState {
@@ -42,6 +45,8 @@ pub enum ProductState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PublicationError {
     InvalidGeometry,
+    /// A permanent mesh input error detected before an upload was requested.
+    MeshInput(MeshPreparationError),
     MissingMesh,
     MissingMaterial,
     MissingEntity,
@@ -54,7 +59,8 @@ pub enum PublicationError {
 impl core::fmt::Display for PublicationError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
-            Self::InvalidGeometry => "publication requires finite, nonempty ray-enabled triangles",
+            Self::InvalidGeometry => "publication needs finite, nonempty triangles available to the render world",
+            Self::MeshInput(cause) => return core::fmt::Display::fmt(cause, f),
             Self::MissingMesh => "publication mesh asset is missing",
             Self::MissingMaterial => "publication material registration is missing",
             Self::MissingEntity => "publication entity is missing",
@@ -89,30 +95,25 @@ pub struct PreparedProduct {
     bounds: Aabb,
 }
 impl PreparedProduct {
-    pub fn new(mesh: Mesh, material: MaterialRegistration) -> Result<Self, PublicationError> {
-        let positions = mesh
-            .attribute(Mesh::ATTRIBUTE_POSITION)
-            .and_then(|p| p.as_float3())
-            .ok_or(PublicationError::InvalidGeometry)?;
-        if !mesh.enable_raytracing
-            || !mesh.asset_usage.contains(RenderAssetUsages::RENDER_WORLD)
-            || mesh.primitive_topology() != PrimitiveTopology::TriangleList
-            || positions.is_empty()
-            || positions.iter().flatten().any(|v| !v.is_finite())
-            || mesh.indices().is_none_or(|indices| {
-                indices.len() < 3
-                    || !indices.len().is_multiple_of(3)
-                    || indices.iter().any(|index| index >= positions.len())
-            })
-        {
+    /// Prepare the mesh before requesting a replacement so a permanent input error
+    /// reaches the author while the previous prop is still drawable.
+    pub fn new(mut mesh: Mesh, material: MaterialRegistration) -> Result<Self, PublicationError> {
+        if !mesh.asset_usage.contains(RenderAssetUsages::RENDER_WORLD) {
             return Err(PublicationError::InvalidGeometry);
         }
-        if mesh.has_morph_targets()
-            || mesh.contains_attribute(Mesh::ATTRIBUTE_JOINT_INDEX)
-            || mesh.contains_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT)
-        {
-            return Err(PublicationError::UnsupportedRasterState);
-        }
+        prepare_raytracing_mesh(&mut mesh).map_err(|error| match error {
+            MeshPreparationError::Deformed => PublicationError::UnsupportedRasterState,
+            MeshPreparationError::InvalidIndices | MeshPreparationError::Topology => {
+                PublicationError::InvalidGeometry
+            }
+            MeshPreparationError::InvalidAttribute(name)
+            | MeshPreparationError::MissingAttribute(name)
+                if name == Mesh::ATTRIBUTE_POSITION.name =>
+            {
+                PublicationError::InvalidGeometry
+            }
+            other => PublicationError::MeshInput(other),
+        })?;
         let bounds = mesh.get_aabb().ok_or(PublicationError::InvalidGeometry)?;
         if !bounds.center.is_finite() || !bounds.half_extents.is_finite() {
             return Err(PublicationError::InvalidGeometry);

@@ -927,6 +927,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
                     GpuInstanceGeometryIds {
                         vertex_buffer_id,
                         vertex_buffer_offset: vertex_slice.range.start,
+                        vertex_stride_words: blas_manager.vertex_words(&mesh)?,
                         index_buffer_id,
                         index_buffer_offset: index_slice.range.start,
                         triangle_count: (index_slice.range.len() / 3) as u32,
@@ -1468,6 +1469,7 @@ type StorageBufferList<T> = StorageBuffer<Vec<T>>;
 struct GpuInstanceGeometryIds {
     vertex_buffer_id: u32,
     vertex_buffer_offset: u32,
+    vertex_stride_words: u32,
     index_buffer_id: u32,
     index_buffer_offset: u32,
     triangle_count: u32,

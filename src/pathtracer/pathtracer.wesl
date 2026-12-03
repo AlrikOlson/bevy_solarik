@@ -98,7 +98,7 @@ fn pathtrace(@builtin(global_invocation_id) global_id: vec3<u32>) {
             let wo = -ray_direction;
             let material = scene_hit_material(ray);
             if (material.flags & MATERIAL_FLAG_DIFFUSE_BLEND) != 0u {
-                let alpha = clamp(scene_hit_alpha(ray, ray_hit.uv), 0.0, 1.0);
+                let alpha = clamp(scene_hit_alpha(ray, ray_hit), 0.0, 1.0);
                 if rand_f(&rng) >= alpha {
                     if glass_interactions >= 32u { break; }
                     glass_interactions += 1u;
@@ -115,7 +115,7 @@ fn pathtrace(@builtin(global_invocation_id) global_id: vec3<u32>) {
                 // opaque BRDF path. Truncation loses only the remaining energy.
                 if glass_interactions >= 32u { break; }
                 glass_interactions += 1u;
-                let alpha = clamp(scene_hit_alpha(ray, ray_hit.uv), 0.0, 1.0);
+                let alpha = clamp(scene_hit_alpha(ray, ray_hit), 0.0, 1.0);
                 var emission_weight = 1.0;
                 if p_bounce != 0.0 {
                     emission_weight = power_heuristic(p_bounce, random_emissive_light_solid_angle_pdf(ray_hit, previous_scatter_position));

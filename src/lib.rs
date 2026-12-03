@@ -52,7 +52,7 @@ pub mod prelude {
     pub use crate::realtime::{SolarikLighting, SolarikReflectionAntialiasing};
     pub use crate::scene::{
         RaytracingAssembly3d, RaytracingAssemblyPart, RaytracingMesh3d, SolarikAlphaTesting,
-        SolarikRaySettings, SolarikSkyLight,
+        SolarikRaySettings, SolarikSkyLight, prepare_raytracing_mesh,
     };
 }
 

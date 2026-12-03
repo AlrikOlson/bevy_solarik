@@ -232,7 +232,7 @@ fn trace_glossy_path(pixel_id: vec2<u32>, primary_surface: ResolvedGPixel, initi
 @if(DLSS_RR_GUIDE_BUFFERS) {
             psr_finished = true;
 }
-            let alpha = clamp(scene_hit_alpha(ray, ray_hit.uv), 0.0, 1.0);
+            let alpha = clamp(scene_hit_alpha(ray, ray_hit), 0.0, 1.0);
             if rand_f(rng) >= alpha {
                 if glass_interactions >= 32u { break; }
                 glass_interactions += 1u;
@@ -245,7 +245,7 @@ fn trace_glossy_path(pixel_id: vec2<u32>, primary_surface: ResolvedGPixel, initi
         if (material.flags & MATERIAL_FLAG_ALPHA_BLEND) != 0u {
             if glass_interactions >= 32u { break; }
             glass_interactions += 1u;
-            let alpha = clamp(scene_hit_alpha(ray, ray_hit.uv), 0.0, 1.0);
+            let alpha = clamp(scene_hit_alpha(ray, ray_hit), 0.0, 1.0);
             let emission_weight = emissive_mis_weight(delta_reflection, i, primary_surface.material.roughness,
                 p_bounce, ray_hit, previous_scatter_position);
             radiance += throughput * emission_weight * alpha * emitted_radiance(ray_hit.material, -wi);

@@ -16,6 +16,7 @@ import bevy_solarik::scene::raytracing_scene_bindings::directional_light_transmi
 import bevy_solarik::scene::raytracing_scene_bindings::trace_glass_ray;
 import bevy_solarik::scene::raytracing_scene_bindings::resolve_ray_hit_full;
 import bevy_solarik::scene::raytracing_scene_bindings::MATERIAL_FLAG_ALPHA_BLEND;
+import bevy_solarik::scene::raytracing_scene_bindings::MATERIAL_FLAG_ALPHA_MASK;
 import bevy_solarik::scene::raytracing_scene_bindings::trace_ray;
 import bevy_solarik::scene::raytracing_scene_bindings::RAY_T_MIN;
 import bevy_solarik::scene::raytracing_scene_bindings::ray_max_distance;
@@ -283,8 +284,14 @@ fn resolve_light_sample(light_sample: LightSample, light_source: LightSource) ->
 
         let raw_material = materials[material_ids[light_source.id]];
         var emission = triangle_data.material.emissive.rgb;
-        if (raw_material.flags & (MATERIAL_FLAG_DIFFUSE_BLEND | MATERIAL_FLAG_ALPHA_BLEND)) != 0u {
-            emission *= clamp(resolve_material_alpha(raw_material, triangle_data.uv), 0.0, 1.0);
+        let coverage_flags = MATERIAL_FLAG_DIFFUSE_BLEND | MATERIAL_FLAG_ALPHA_BLEND | MATERIAL_FLAG_ALPHA_MASK;
+        if (raw_material.flags & coverage_flags) != 0u {
+            let alpha = clamp(resolve_material_alpha(raw_material, triangle_data.uv) * triangle_data.vertex_alpha, 0.0, 1.0);
+            if (raw_material.flags & MATERIAL_FLAG_ALPHA_MASK) != 0u {
+                emission *= select(0.0, 1.0, alpha >= raw_material.alpha_cutoff);
+            } else {
+                emission *= alpha;
+            }
         }
         return ResolvedLightSample(
             vec4(triangle_data.world_position, LIGHT_SAMPLE_EMISSIVE_MESH),
@@ -488,7 +495,7 @@ fn trace_shadow_transmission_with_support(origin: vec3<f32>, direction: vec3<f32
         if panes == 32u { return ShadowTransmission(vec4(0.0), ray.t); }
         let raw_material = scene_hit_material(ray);
         let hit = resolve_ray_hit_full(ray);
-        let alpha = clamp(scene_hit_alpha(ray, hit.uv), 0.0, 1.0);
+        let alpha = clamp(scene_hit_alpha(ray, hit), 0.0, 1.0);
         if (raw_material.flags & MATERIAL_FLAG_ALPHA_BLEND) != 0u {
             let weights = thin_glass_weights(-direction, hit.geometric_world_normal,
                 hit.material.base_color, alpha, hit.material.reflectance);

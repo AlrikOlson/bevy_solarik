@@ -64,7 +64,7 @@ All three use AgX tone mapping at EV100 0.85. The close-up uses Solarik’s cine
 
 To see the chess set as it comes from the artists, keep `$model` pointed at the download above. To try a prop from your game, set `model` to the path of its rigid GLB. The studio opens the first scene, preserves its materials and the placement of its parts, and fits the camera around it.
 
-Export triangle meshes with positions, normals and one UV set. The studio can generate tangents and prepare unindexed triangles or 16-bit indices for ray tracing.
+Export a rigid triangle mesh with positions, normals and a first UV set. The studio keeps vertex colours, generates missing tangents and accepts 16-bit indices or unindexed triangles. A failed import names the file, the part and the channel that needs attention.
 
 ```sh
 cargo run --locked -p solarik-reference --features showcase --example guide_frames -- \
@@ -80,6 +80,54 @@ cargo run --locked -p solarik-reference --features showcase --example guide_fram
 **2. Compare the same view with progressive lighting.** Open `model-reference.png`. Look between the near pieces, where their shadows meet the polished squares. Both images are 1280 × 720 and came from the same M5 Max.
 
 ![The progressive view of the same chessboard, with shadows beneath the near rooks and highlights on the polished board](images/guides/model-studio-reference.jpg)
+
+### Check paint and cutouts
+
+The two small charts in the checkout use the same four surfaces. One stores the paint in a texture. The other stores linear RGBA at the corners of each strip. You can use the pair to check how an exporter handles vertex paint. [Texture chart](../tools/reference-capture/assets/vertex-colours/texture-paint.glb) · [Vertex-colour chart](../tools/reference-capture/assets/vertex-colours/vertex-paint.glb).
+
+```sh
+charts=tools/reference-capture/assets/vertex-colours
+cargo run --locked -p solarik-reference --features showcase --example guide_frames -- \
+  model-live target/paint-texture "$charts/texture-paint.glb" 1024 128
+cargo run --locked -p solarik-reference --features showcase --example guide_frames -- \
+  model-reference target/paint-vertices "$charts/vertex-paint.glb" 1024 256
+```
+
+**1. Look across the texture chart in realtime.** Red runs into blue across the top strip. The middle strip reveals the slate backing for its left half. Amber gradually covers the backing along the bottom.
+
+![A colour chart with a red-to-blue strip, a green cutout that starts halfway across and an amber strip that fades in from the left](images/guides/paint-texture-live.jpg)
+
+**2. Open the progressively lit vertex-colour chart.** The middle strip turns green at the same place. Its material alpha is 0.9 and its cutoff is 0.45, so the mask opens when interpolated vertex alpha reaches 0.5.
+
+![The vertex-painted chart under progressive lighting, with the green cutout edge midway across and blue at the right of the top strip](images/guides/paint-vertex-reference.jpg)
+
+In a game, give `prepare_raytracing_mesh` the mesh before adding it to `Assets<Mesh>`. The README uses the same call on its cube. [Prepare a mesh and attach it to an entity](../README.md#give-the-light-something-to-hit).
+
+### Reload a prop during play
+
+When Bevy reports a changed mesh, prepare a copy and stage it on the entity that already draws the prop. Supply the material registration you want that entity to use.
+
+```rust
+use bevy::prelude::{Entity, Mesh, World};
+use bevy_solarik::{
+    material::MaterialRegistration,
+    publication::{PreparedProduct, PublicationError, Replacement},
+};
+
+fn stage_edit(
+    world: &mut World,
+    entity: Entity,
+    edited_mesh: Mesh,
+    material: MaterialRegistration,
+) -> Result<Replacement, PublicationError> {
+    let prepared = PreparedProduct::new(edited_mesh, material)?;
+    prepared.stage(world, entity)
+}
+```
+
+Keep the returned `Replacement` between frames. Call `edit.try_publish(world)` on each update. While it returns `Ok(None)`, the previous prop stays on screen. `Ok(Some(published))` gives you the new revision. If preparation fails, show the asset name and the error. For a board exported without UVs the game reported `worktop.glb, Drawing board panel: add the first UV set (TEXCOORD_0) to the mesh export`.
+
+For frequent edits, include tangents in the export. On an M5 Max, preparing a 5,128-triangle painted board took 62–63 ms when the game generated tangents. With tangents in the file the same step took 0.64–0.66 ms. These are CPU timings from three edits in a debug build. The board kept its colour and stayed visible through a rejected edit.
 
 ## Drafting desk
 

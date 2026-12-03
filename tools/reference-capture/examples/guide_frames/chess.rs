@@ -141,7 +141,7 @@ pub fn load(app: &mut App, file: &Path) -> Result<()> {
                 let mut mesh = meshes
                     .get_mut(&prim.mesh)
                     .ok_or("GLB geometry did not load")?;
-                super::studio::prepare_ray_mesh(&mut mesh)?;
+                bevy_solarik::scene::prepare_raytracing_mesh(&mut mesh)?;
                 triangles += mesh.indices().ok_or("unindexed piece")?.len() / 3;
             }
             world.spawn((

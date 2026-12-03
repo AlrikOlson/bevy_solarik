@@ -3,7 +3,7 @@ use bevy_asset::Assets;
 use bevy_camera::primitives::Aabb;
 use bevy_ecs::{entity::Entity, world::World};
 use bevy_math::Vec3A;
-use bevy_mesh::{Mesh, Mesh3d};
+use bevy_mesh::{Indices, Mesh, Mesh3d, VertexAttributeValues};
 use bevy_pbr::{MeshMaterial3d, StandardMaterial};
 use bevy_render::scene_readiness::SceneGeometryReadiness;
 use bevy_shape::Cuboid;
@@ -167,6 +167,67 @@ fn missing_cpu_asset_and_external_owner_change_fail_without_partial_swap() {
     );
     assert_eq!(world.get::<Mesh3d>(entity).unwrap().0, old);
     assert_eq!(world.get::<Aabb>(entity).unwrap().half_extents, Vec3A::ONE);
+}
+
+#[test]
+fn publishing_a_painted_prop_and_rejecting_a_bad_edit_preserves_its_surface() {
+    use bevy_solarik::scene::MeshPreparationError;
+
+    let mut world = world();
+    let entity = initial(&mut world);
+    let base = world
+        .resource_mut::<Assets<StandardMaterial>>()
+        .add(StandardMaterial::default());
+    let material = MaterialRegistration::new(&mut world, base, MaterialModel::Standard).unwrap();
+
+    let mut mesh = Mesh::from(Cuboid::default());
+    mesh.enable_raytracing = false;
+    mesh.remove_attribute(Mesh::ATTRIBUTE_TANGENT);
+    let indices = mesh
+        .indices()
+        .unwrap()
+        .iter()
+        .map(|i| u16::try_from(i).unwrap())
+        .collect();
+    mesh.insert_indices(Indices::U16(indices));
+    let count = mesh.count_vertices();
+    let paint = VertexAttributeValues::Float32x4(
+        (0..count)
+            .map(|i| [i as f32 / count as f32, 0.5, 0.1, 1.0])
+            .collect(),
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, paint.clone());
+
+    let mut edit = mesh.clone();
+    let mut next = PreparedProduct::new(mesh, material.clone())
+        .unwrap()
+        .stage(&mut world, entity)
+        .unwrap();
+    ready(&world, &next);
+    let active = next.try_publish(&mut world).unwrap().unwrap();
+    let installed = world.resource::<Assets<Mesh>>().get(next.mesh()).unwrap();
+    assert!(installed.enable_raytracing && installed.contains_attribute(Mesh::ATTRIBUTE_TANGENT));
+    assert!(matches!(installed.indices(), Some(Indices::U32(_))));
+    assert_eq!(installed.attribute(Mesh::ATTRIBUTE_COLOR), Some(&paint));
+
+    edit.insert_attribute(Mesh::ATTRIBUTE_UV_1, vec![[0., 0.]; count]);
+    let error = PreparedProduct::new(edit, material).unwrap_err();
+    assert_eq!(
+        error,
+        PublicationError::MeshInput(MeshPreparationError::UnsupportedAttribute(
+            Mesh::ATTRIBUTE_UV_1.name
+        ))
+    );
+    assert!(error.to_string().contains(Mesh::ATTRIBUTE_UV_1.name));
+    assert_eq!(
+        world.get::<ActiveProduct>(entity).unwrap().epoch(),
+        active.epoch
+    );
+    assert_eq!(world.get::<Mesh3d>(entity).unwrap().0, *next.mesh());
+    assert_eq!(
+        world.get::<RaytracingMesh3d>(entity).unwrap().0,
+        *next.mesh()
+    );
 }
 
 #[test]

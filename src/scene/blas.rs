@@ -26,6 +26,7 @@ const MAX_COMPACTION_VERTICES_PER_FRAME: u32 = 400_000;
 pub struct BlasManager {
     pub(crate) generation: u64,
     revisions: HashMap<AssetId<Mesh>, u64>,
+    vertex_words: HashMap<AssetId<Mesh>, u32>,
     pub(super) bounds: HashMap<AssetId<Mesh>, super::history::Bounds>,
     blas: HashMap<AssetId<Mesh>, Blas>,
     triangle_edges: HashMap<AssetId<Mesh>, Vec<[Vec3; 2]>>,
@@ -41,6 +42,10 @@ impl BlasManager {
     pub(super) fn revision(&self, mesh: &AssetId<Mesh>) -> u64 {
         self.revisions.get(mesh).copied().unwrap_or(0)
     }
+    pub(super) fn vertex_words(&self, mesh: &AssetId<Mesh>) -> Option<u32> {
+        self.vertex_words.get(mesh).copied()
+    }
+
     pub fn mesh_world_area(&self, mesh: &AssetId<Mesh>, transform: Mat4) -> f64 {
         self.triangle_edges
             .get(mesh)
@@ -129,12 +134,14 @@ pub fn prepare_raytracing_blas(
         }
         blas_manager.revisions.remove(asset_id);
         blas_manager.triangle_edges.remove(asset_id);
+        blas_manager.vertex_words.remove(asset_id);
         blas_manager.bounds.remove(asset_id);
         blas_manager.opacity.forget(asset_id);
     }
 
     for (asset_id, mesh) in &extracted_meshes.extracted {
-        if is_mesh_raytracing_compatible(mesh) {
+        if let Some(words) = ray_vertex_words(mesh) {
+            blas_manager.vertex_words.insert(*asset_id, words);
             if let Some(bounds) = super::history::Bounds::from_mesh(mesh) {
                 blas_manager.bounds.insert(*asset_id, bounds);
             }
@@ -166,13 +173,14 @@ pub fn prepare_raytracing_blas(
     let blas_resources = extracted_meshes
         .extracted
         .iter()
-        .filter(|(_, mesh)| is_mesh_raytracing_compatible(mesh))
+        .filter(|(_, mesh)| ray_vertex_words(mesh).is_some())
         .map(|(asset_id, _)| *asset_id)
         .chain(rebuilds)
         .filter(|asset_id| scheduled.insert(*asset_id))
-        .map(|asset_id| {
-            let vertex_slice = mesh_allocator.mesh_vertex_slice(&asset_id).unwrap();
-            let index_slice = mesh_allocator.mesh_index_slice(&asset_id).unwrap();
+        .filter_map(|asset_id| {
+            let vertex_stride = u64::from(blas_manager.vertex_words(&asset_id)?) * 16;
+            let vertex_slice = mesh_allocator.mesh_vertex_slice(&asset_id)?;
+            let index_slice = mesh_allocator.mesh_index_slice(&asset_id)?;
 
             let non_opaque = blas_manager.opacity.is_non_opaque(&asset_id);
             let (blas, blas_size) = allocate_blas(
@@ -195,29 +203,37 @@ pub fn prepare_raytracing_blas(
                 false,
             ));
 
-            (asset_id, vertex_slice, index_slice, blas_size)
+            Some((
+                asset_id,
+                vertex_slice,
+                index_slice,
+                blas_size,
+                vertex_stride,
+            ))
         })
         .collect::<Vec<_>>();
 
     // Build geometry into each BLAS
     let build_entries = blas_resources
         .iter()
-        .map(|(asset_id, vertex_slice, index_slice, blas_size)| {
-            let geometry = BlasTriangleGeometry {
-                size: blas_size,
-                vertex_buffer: vertex_slice.buffer,
-                first_vertex: vertex_slice.range.start,
-                vertex_stride: 48,
-                index_buffer: Some(index_slice.buffer),
-                first_index: Some(index_slice.range.start),
-                transform_buffer: None,
-                transform_buffer_offset: None,
-            };
-            BlasBuildEntry {
-                blas: &blas_manager.blas[asset_id],
-                geometry: BlasGeometries::TriangleGeometries(vec![geometry]),
-            }
-        })
+        .map(
+            |(asset_id, vertex_slice, index_slice, blas_size, vertex_stride)| {
+                let geometry = BlasTriangleGeometry {
+                    size: blas_size,
+                    vertex_buffer: vertex_slice.buffer,
+                    first_vertex: vertex_slice.range.start,
+                    vertex_stride: *vertex_stride,
+                    index_buffer: Some(index_slice.buffer),
+                    first_index: Some(index_slice.range.start),
+                    transform_buffer: None,
+                    transform_buffer_offset: None,
+                };
+                BlasBuildEntry {
+                    blas: &blas_manager.blas[asset_id],
+                    geometry: BlasGeometries::TriangleGeometries(vec![geometry]),
+                }
+            },
+        )
         .collect::<Vec<_>>();
 
     let mut command_encoder = render_device.create_command_encoder(&CommandEncoderDescriptor {
@@ -355,16 +371,14 @@ fn allocate_blas(
     (blas, blas_size)
 }
 
-fn is_mesh_raytracing_compatible(mesh: &Mesh) -> bool {
-    let triangle_list = mesh.primitive_topology() == PrimitiveTopology::TriangleList;
-    let vertex_attributes = mesh.attributes().map(|(attribute, _)| attribute.id).eq([
-        Mesh::ATTRIBUTE_POSITION.id,
-        Mesh::ATTRIBUTE_NORMAL.id,
-        Mesh::ATTRIBUTE_UV_0.id,
-        Mesh::ATTRIBUTE_TANGENT.id,
-    ]);
-    let indexed_32 = matches!(mesh.indices(), Some(Indices::U32(..)));
-    mesh.enable_raytracing && triangle_list && vertex_attributes && indexed_32
+fn ray_vertex_words(mesh: &Mesh) -> Option<u32> {
+    if mesh.enable_raytracing
+        && mesh.primitive_topology() == PrimitiveTopology::TriangleList
+        && matches!(mesh.indices(), Some(Indices::U32(..)))
+    {
+        return super::mesh::vertex_words(mesh);
+    }
+    None
 }
 
 #[cfg(test)]

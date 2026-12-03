@@ -39,7 +39,7 @@ const material_ids=array<u32,3>(0u,1u,2u);
 fn resolve_material_alpha(material:Material,uv:vec2f)->f32 {return material.alpha;}
 struct ResolvedMaterial {base_color:vec3f,perceptual_roughness:f32,roughness:f32,metallic:f32,reflectance:f32}
 struct ResolvedRayHitFull {world_normal:vec3f,geometric_world_normal:vec3f,world_position:vec3f,
-    previous_frame_world_position:vec3f,triangle_world_normal:vec3f,material:ResolvedMaterial}
+    previous_frame_world_position:vec3f,triangle_world_normal:vec3f,material:ResolvedMaterial,uv:vec2f,vertex_alpha:f32}
 var<private> resolves:u32;
 fn resolve_triangle_data_filtered(slot:u32,primitive:u32,bary:vec3f,direction:vec3f,cone:vec2f)->ResolvedRayHitFull {
     resolves+=1u;
@@ -71,7 +71,7 @@ fn main(@builtin(global_invocation_id) id:vec3u) {
     invalid.kind=array<u32,3>(SCENE_HIT_MISS,SCENE_HIT_COARSE,SCENE_HIT_INVALID)[id.x%3u];
     resolves=0u;
     let rejected=resolve_ray_hit_filtered(invalid,vec3f(0.0),vec2f(0.0));
-    var guard_bad=u32(scene_hit_material(invalid).flags!=0u || scene_hit_alpha(invalid,vec2f(0.0))!=0.0
+    var guard_bad=u32(scene_hit_material(invalid).flags!=0u || scene_hit_alpha(invalid,rejected)!=0.0
         || any(rejected.world_normal!=vec3f(0.0)) || resolves!=0u);
     fixture_coarse=true;
     let mixed=trace_ray_impl(r.origin_min.xyz,r.direction_max.xyz,r.origin_min.w,r.direction_max.w,r.policy.x,r.policy.y!=0u);
@@ -80,7 +80,7 @@ fn main(@builtin(global_invocation_id) id:vec3u) {
     if expected {
         resolves=0u;
         let surface=resolve_ray_hit_filtered(mixed,r.direction_max.xyz,vec2f(0.0));
-        guard_bad |= u32(resolves!=0u || mixed.t!=1.25 || scene_hit_alpha(mixed,vec2f(0.0))!=1.0
+        guard_bad |= u32(resolves!=0u || mixed.t!=1.25 || scene_hit_alpha(mixed,surface)!=1.0
             || surface.material.perceptual_roughness!=0.5 || surface.material.roughness!=0.25
             || surface.material.reflectance!=0.5 || any(surface.material.base_color!=vec3f(0.2,0.4,0.1))
             || any(surface.world_position!=(r.origin_min.xyz+r.direction_max.xyz*1.25))

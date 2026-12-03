@@ -1347,6 +1347,7 @@ dependencies = [
  "futures-lite",
  "image",
  "serde_json",
+ "thiserror 2.0.21",
  "tracing",
  "wesl",
  "wgpu",

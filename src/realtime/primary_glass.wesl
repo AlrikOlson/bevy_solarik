@@ -100,7 +100,7 @@ fn composite_primary_glass(pixel_id: vec2u, initial_origin: vec3f, direction: ve
 @if(!(RAY_MATERIAL_FOOTPRINTS)) {
         let hit = resolve_ray_hit_full(ray);
 }
-        let alpha = clamp(scene_hit_alpha(ray, hit.uv), 0.0, 1.0);
+        let alpha = clamp(scene_hit_alpha(ray, hit), 0.0, 1.0);
         if (material.flags & MATERIAL_FLAG_DIFFUSE_BLEND) != 0u {
             var surface_radiance = vec3(0.0);
             if alpha > 0.0 {

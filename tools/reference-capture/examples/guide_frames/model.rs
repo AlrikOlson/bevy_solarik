@@ -10,7 +10,7 @@ use bevy::{
     render::view::Tonemapping,
     world_serialization::WorldInstanceReady,
 };
-use bevy_solarik::scene::RaytracingMesh3d;
+use bevy_solarik::scene::{RaytracingMesh3d, prepare_raytracing_mesh};
 use std::{
     path::Path,
     time::{Duration, Instant},
@@ -93,7 +93,7 @@ pub(super) fn load(app: &mut App, file: &Path) -> Result<Bounds> {
         let mut mesh = assets
             .get_mut(handle)
             .ok_or_else(|| format!("{name} mesh {entity} did not load"))?;
-        studio::prepare_ray_mesh(&mut mesh).map_err(|cause| format!("{name}, {part}: {cause}"))?;
+        prepare_raytracing_mesh(&mut mesh).map_err(|cause| format!("{name}, {part}: {cause}"))?;
         let Some(VertexAttributeValues::Float32x3(positions)) =
             mesh.attribute(Mesh::ATTRIBUTE_POSITION)
         else {
