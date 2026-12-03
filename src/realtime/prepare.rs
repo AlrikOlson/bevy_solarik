@@ -57,6 +57,7 @@ pub struct SolarikLightingResources {
     pub light_tile_resolved_samples: Buffer,
     pub di_reservoirs_a: TextureView,
     pub di_reservoirs_b: TextureView,
+    pub(super) previous_surface: TextureView,
     pub gi_reservoirs_a: Buffer,
     pub gi_reservoirs_b: Buffer,
     pub world_cache: Buffer,
@@ -138,7 +139,7 @@ pub fn prepare_solari_lighting_resources(
             mapped_at_creation: false,
         });
 
-        let di_reservoirs = |name| {
+        let uint_history = |name| {
             render_device
                 .create_texture(&TextureDescriptor {
                     label: Some(name),
@@ -152,8 +153,9 @@ pub fn prepare_solari_lighting_resources(
                 })
                 .create_view(&TextureViewDescriptor::default())
         };
-        let di_reservoirs_a = di_reservoirs("solarik_lighting_di_reservoirs_a");
-        let di_reservoirs_b = di_reservoirs("solarik_lighting_di_reservoirs_b");
+        let di_reservoirs_a = uint_history("solarik_lighting_di_reservoirs_a");
+        let di_reservoirs_b = uint_history("solarik_lighting_di_reservoirs_b");
+        let previous_surface = uint_history("solarik_previous_surface");
 
         let gi_reservoirs = |name| {
             render_device.create_buffer(&BufferDescriptor {
@@ -206,6 +208,7 @@ pub fn prepare_solari_lighting_resources(
             light_tile_resolved_samples,
             di_reservoirs_a,
             di_reservoirs_b,
+            previous_surface,
             gi_reservoirs_a,
             gi_reservoirs_b,
             world_cache,

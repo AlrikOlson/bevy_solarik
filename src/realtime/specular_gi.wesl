@@ -56,6 +56,7 @@ import bevy_solarik::realtime::realtime_bindings::gi_reservoirs_a;
 import bevy_solarik::realtime::realtime_bindings::gbuffer;
 import bevy_solarik::realtime::realtime_bindings::depth_buffer;
 import bevy_solarik::realtime::realtime_bindings::view;
+import bevy_solarik::realtime::realtime_bindings::attachment_pixel;
 
 @if((DLSS_RR_GUIDE_BUFFERS)) import bevy_solarik::realtime::realtime_bindings::diffuse_albedo;
 @if((DLSS_RR_GUIDE_BUFFERS)) import bevy_solarik::realtime::realtime_bindings::specular_albedo;
@@ -84,11 +85,11 @@ fn specular_gi(@builtin(global_invocation_id) global_id: vec3<u32>) {
     var rng = pixel_index + settings.frame_index;
     forest_set_seed(vec2u(pixel_index,settings.frame_index^0x57a7619bu));
 
-    let depth = textureLoad(depth_buffer, global_id.xy, 0);
+    let depth = textureLoad(depth_buffer, attachment_pixel(global_id.xy), 0);
     if depth == 0.0 {
         return;
     }
-    let surface = gpixel_resolve(textureLoad(gbuffer, global_id.xy, 0), depth, global_id.xy, view.main_pass_viewport.zw, view.world_from_clip);
+    let surface = gpixel_resolve(textureLoad(gbuffer, attachment_pixel(global_id.xy), 0), depth, global_id.xy, view.main_pass_viewport.zw, view.world_from_clip);
 
     let wo_unnormalized = view.world_position - surface.world_position;
     let wo_length = length(wo_unnormalized);
@@ -109,12 +110,12 @@ fn specular_gi(@builtin(global_invocation_id) global_id: vec3<u32>) {
     }
     radiance *= view.exposure;
 
-    var pixel_color = textureLoad(view_output, global_id.xy);
+    var pixel_color = textureLoad(view_output, attachment_pixel(global_id.xy));
     pixel_color += vec4(radiance, 0.0);
-    textureStore(view_output, global_id.xy, pixel_color);
+    textureStore(view_output, attachment_pixel(global_id.xy), pixel_color);
 
 @if(VISUALIZE_WORLD_CACHE) {
-    textureStore(view_output, global_id.xy, vec4(query_world_cache(surface.world_position, surface.world_normal, view.world_position, ray_max_distance(), WORLD_CACHE_CELL_LIFETIME, &rng) * view.exposure, 1.0));
+    textureStore(view_output, attachment_pixel(global_id.xy), vec4(query_world_cache(surface.world_position, surface.world_normal, view.world_position, ray_max_distance(), WORLD_CACHE_CELL_LIFETIME, &rng) * view.exposure, 1.0));
 }
 }
 

@@ -16,10 +16,16 @@ enable wgpu_ray_query;
 @group(1) @binding(7) var gbuffer: texture_2d<u32>;
 @group(1) @binding(8) var depth_buffer: texture_depth_2d;
 @group(1) @binding(9) var motion_vectors: texture_2d<f32>;
-@group(1) @binding(10) var previous_gbuffer: texture_2d<u32>;
-@group(1) @binding(11) var previous_depth_buffer: texture_depth_2d;
+// Camera-local reverse-Z, packed base color and packed normal for temporal reuse.
+@group(1) @binding(10) var previous_surface: texture_storage_2d<rgba32uint, read_write>;
 @group(1) @binding(12) var<uniform> view: View;
 @group(1) @binding(13) var<uniform> previous_view: PreviousViewUniforms;
+
+// Dispatch, projection, reservoirs and guide textures all use view-local pixels.
+// Bevy’s current color, deferred, depth and motion attachments span the shared target.
+fn attachment_pixel(local_pixel: vec2u) -> vec2u {
+    return vec2u(view.main_pass_viewport.xy) + local_pixel;
+}
 
 // These fixed arrays share one allocation and lifetime per view. Their
 // structure-of-arrays layout keeps each compute pass's accesses contiguous.

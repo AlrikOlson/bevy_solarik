@@ -183,8 +183,6 @@ pub fn prepare_primary_glass(
         if textures.deferred_view().is_none()
             || textures.depth_only_view().is_none()
             || textures.motion_vectors_view().is_none()
-            || textures.previous_deferred_view().is_none()
-            || textures.previous_depth_only_view().is_none()
         {
             continue;
         }
@@ -317,8 +315,6 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         Some(gbuffer),
         Some(depth_buffer),
         Some(motion_vectors),
-        Some(previous_gbuffer),
-        Some(previous_depth_buffer),
         Some(view_uniforms_binding),
         Some(previous_view_uniforms_binding),
     ) = (
@@ -346,8 +342,6 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         view_prepass_textures.deferred_view(),
         view_prepass_textures.depth_only_view(),
         view_prepass_textures.motion_vectors_view(),
-        view_prepass_textures.previous_deferred_view(),
-        view_prepass_textures.previous_depth_only_view(),
         view_uniforms.uniforms.binding(),
         previous_view_uniforms.uniforms.binding(),
     )
@@ -391,8 +385,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         (7, gbuffer),
         (8, depth_buffer),
         (9, motion_vectors),
-        (10, previous_gbuffer),
-        (11, previous_depth_buffer),
+        (10, &s.previous_surface),
         (12, view_uniforms_binding),
         (13, previous_view_uniforms_binding),
         (14, s.world_cache.as_entire_binding()),
@@ -540,16 +533,6 @@ pub fn solarik_lighting<const PRIMARY: bool>(
             pass.dispatch_workgroups(dx, dy, 1);
         }
         return;
-    }
-
-    #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
-    if let (Some(bind_group_resolve_dlss_rr_textures), Some(resolve_dlss_rr_textures_pipeline)) = (
-        &bind_group_resolve_dlss_rr_textures,
-        resolve_dlss_rr_textures_pipeline,
-    ) {
-        pass.set_bind_group(2, bind_group_resolve_dlss_rr_textures, &[]);
-        pass.set_pipeline(resolve_dlss_rr_textures_pipeline);
-        pass.dispatch_workgroups(dx, dy, 1);
     }
 
     let d = diagnostics.time_span(&mut pass, "solarik_lighting/sky_distribution");
@@ -720,11 +703,19 @@ pub fn solarik_lighting<const PRIMARY: bool>(
 
     d.end(&mut pass);
 
-    let d = diagnostics.time_span(&mut pass, "solarik_lighting/specular_indirect_lighting");
+    // Write the opaque guides before specular shading replaces them at mirror pixels.
+    // The indirect layout leaves room for all five guide outputs on eight-slot devices.
     #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
-    if let Some(bind_group_resolve_dlss_rr_textures) = &bind_group_resolve_dlss_rr_textures {
+    if let (Some(bind_group_resolve_dlss_rr_textures), Some(resolve_dlss_rr_textures_pipeline)) = (
+        &bind_group_resolve_dlss_rr_textures,
+        resolve_dlss_rr_textures_pipeline,
+    ) {
         pass.set_bind_group(2, bind_group_resolve_dlss_rr_textures, &[]);
+        pass.set_pipeline(resolve_dlss_rr_textures_pipeline);
+        pass.dispatch_workgroups(dx, dy, 1);
     }
+
+    let d = diagnostics.time_span(&mut pass, "solarik_lighting/specular_indirect_lighting");
     pass.set_pipeline(specular_gi_pipeline);
     pass.set_immediates(0, bytemuck::cast_slice(&[frame_index, reflection_samples]));
     pass.dispatch_workgroups(dx, dy, 1);
@@ -807,8 +798,10 @@ pub fn init_solari_lighting_pipelines(
             (7, texture_2d(TextureSampleType::Uint)),
             (8, texture_depth_2d()),
             (9, texture_2d(TextureSampleType::Float { filterable: true })),
-            (10, texture_2d(TextureSampleType::Uint)),
-            (11, texture_depth_2d()),
+            (
+                10,
+                texture_storage_2d(TextureFormat::Rgba32Uint, StorageTextureAccess::ReadWrite),
+            ),
             (12, uniform_buffer::<ViewUniform>(true)),
             (13, uniform_buffer::<PreviousViewData>(true)),
             (14, storage_buffer_sized(false, None)),
@@ -1174,7 +1167,7 @@ pub fn init_solari_lighting_pipelines(
                     ],
                 ),
                 guides: Some(deferred_pipeline(
-                    &direct_layout,
+                    &indirect_layout,
                     "solarik_lighting_resolve_dlss_rr_textures_pipeline",
                     "resolve_dlss_rr_textures",
                     load_embedded_asset!(asset_server.as_ref(), "resolve_dlss_rr_textures.wesl"),

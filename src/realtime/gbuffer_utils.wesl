@@ -2,6 +2,8 @@ import bevy_pbr::deferred::types::unpack_24bit_normal;
 import bevy_pbr::render::rgb9e5::rgb9e5_to_vec3_;
 import bevy_render::utils::octahedral_decode;
 import bevy_render::view::View;
+import bevy_render::maths::PI;
+import bevy_solarik::realtime::realtime_bindings::{previous_surface, previous_view, view};
 import bevy_render::view::depth_ndc_to_view_z;
 import bevy_solarik::scene::raytracing_scene_bindings::ResolvedMaterial;
 
@@ -62,6 +64,27 @@ fn pixel_dissimilar(depth: f32, world_position: vec3<f32>, other_world_position:
     let view_z = -depth_ndc_to_view_z(depth, view.clip_from_view, view.view_from_clip);
 
     return tangent_plane_distance / view_z > 0.003 || dot(normal, other_normal) < 0.0;
+}
+
+struct TemporalSurface {
+    valid: bool,
+    world_position: vec3f,
+    world_normal: vec3f,
+    diffuse_brdf: vec3f,
+}
+
+fn matching_previous_surface(pixel: vec2u, depth: f32, position: vec3f, normal: vec3f) -> TemporalSurface {
+    let saved = textureLoad(previous_surface, pixel);
+    if saved.x == 0u { return TemporalSurface(); }
+    let prev = gpixel_resolve(vec4u(saved.y, 0u, 0u, saved.z), bitcast<f32>(saved.x),
+        pixel, view.main_pass_viewport.zw, previous_view.world_from_clip);
+    let valid = !pixel_dissimilar(depth, position, prev.world_position, normal, prev.world_normal, view);
+    return TemporalSurface(valid, prev.world_position, prev.world_normal, prev.material.base_color / PI);
+}
+
+// GI spatial shading runs after both temporal passes have finished reading.
+fn retain_surface(pixel: vec2u, depth: f32, gbuffer: vec4u) {
+    textureStore(previous_surface, pixel, vec4u(bitcast<u32>(depth), gbuffer.r, gbuffer.a, 0u));
 }
 
 fn permute_pixel(pixel_id: vec2<u32>, frame_index: u32, view_size: vec2<f32>) -> vec2<u32> {

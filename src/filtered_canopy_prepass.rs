@@ -1,6 +1,7 @@
 //! Publish finite first events before the main pass, including temporal guides.
 use super::CanopyGpu;
 use bevy_asset::{AssetServer, load_embedded_asset};
+use bevy_camera::{MainPassResolutionOverride, Viewport};
 use bevy_core_pipeline::{
     FullscreenShader,
     core_3d::CORE_3D_DEPTH_FORMAT,
@@ -15,6 +16,7 @@ use bevy_core_pipeline::{
 };
 use bevy_ecs::prelude::*;
 use bevy_render::{
+    camera::ExtractedCamera,
     render_resource::{
         binding_types::{
             storage_buffer_read_only_sized, texture_2d, texture_depth_2d, uniform_buffer,
@@ -133,6 +135,8 @@ pub(super) fn init(
 pub(super) fn render(
     view: ViewQuery<(
         &crate::prelude::SolarikLighting,
+        &ExtractedCamera,
+        Option<&MainPassResolutionOverride>,
         &ViewPrepassTextures,
         &ViewDepthStencilTexture,
         &ViewUniformOffset,
@@ -150,7 +154,10 @@ pub(super) fn render(
     if !gpu.active {
         return;
     }
-    let (_, textures, depth, offset, previous_offset, lighting_depth) = view.into_inner();
+    let (_, camera, resolution_override, textures, depth, offset, previous_offset, lighting_depth) =
+        view.into_inner();
+    let viewport =
+        Viewport::from_viewport_and_override(camera.viewport.as_ref(), resolution_override);
     let (Some(gbuffer), Some(motion), Some(lighting), Some(sampled_depth)) = (
         &textures.deferred,
         &textures.motion_vectors,
@@ -227,6 +234,9 @@ pub(super) fn render(
             occlusion_query_set: None,
             multiview_mask: None,
         });
+        if let Some(rect) = &viewport {
+            pass.set_camera_viewport(rect);
+        }
         pass.set_render_pipeline(pipeline);
         pass.set_bind_group(0, &scene_group, &[]);
         pass.set_bind_group(1, &view_group, &[offset.offset, previous_offset.offset]);
@@ -257,6 +267,9 @@ pub(super) fn render(
         occlusion_query_set: None,
         multiview_mask: None,
     });
+    if let Some(rect) = &viewport {
+        pass.set_camera_viewport(rect);
+    }
     pass.set_render_pipeline(copy_pipeline);
     pass.set_bind_group(0, &copy_group, &[]);
     pass.draw(0..3, 0..1);

@@ -14,10 +14,7 @@ use bevy_asset::embedded_asset;
 use bevy_camera::Hdr;
 use bevy_core_pipeline::{
     core_3d::{main_opaque_pass_3d, main_transparent_pass_3d},
-    prepass::{
-        DeferredPrepass, DeferredPrepassDoubleBuffer, DepthPrepass, DepthPrepassDoubleBuffer,
-        MotionVectorPrepass,
-    },
+    prepass::{DeferredPrepass, DepthPrepass, MotionVectorPrepass},
     schedule::{Core3d, Core3dSystems},
 };
 use bevy_ecs::{component::Component, reflect::ReflectComponent, schedule::IntoScheduleConfigs};
@@ -161,14 +158,7 @@ pub struct SolarikReflectionAntialiasing;
 /// ```
 #[derive(Component, Reflect, Clone)]
 #[reflect(Component, Default, Clone)]
-#[require(
-    Hdr,
-    DeferredPrepass,
-    DepthPrepass,
-    MotionVectorPrepass,
-    DeferredPrepassDoubleBuffer,
-    DepthPrepassDoubleBuffer
-)]
+#[require(Hdr, DeferredPrepass, DepthPrepass, MotionVectorPrepass)]
 pub struct SolarikLighting {
     /// Set to true to delete the saved temporal history (past frames).
     ///

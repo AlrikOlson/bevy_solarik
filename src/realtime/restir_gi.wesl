@@ -32,10 +32,10 @@ import bevy_solarik::realtime::realtime_bindings::gi_reservoirs_b;
 import bevy_solarik::realtime::realtime_bindings::gbuffer;
 import bevy_solarik::realtime::realtime_bindings::depth_buffer;
 import bevy_solarik::realtime::realtime_bindings::motion_vectors;
-import bevy_solarik::realtime::realtime_bindings::previous_gbuffer;
-import bevy_solarik::realtime::realtime_bindings::previous_depth_buffer;
+import bevy_solarik::realtime::gbuffer_utils::matching_previous_surface;
+import bevy_solarik::realtime::gbuffer_utils::retain_surface;
 import bevy_solarik::realtime::realtime_bindings::view;
-import bevy_solarik::realtime::realtime_bindings::previous_view;
+import bevy_solarik::realtime::realtime_bindings::attachment_pixel;
 import bevy_solarik::realtime::realtime_bindings::constants;
 import bevy_solarik::realtime::realtime_bindings::Reservoir;
 import bevy_solarik::realtime::specular_gi::DIFFUSE_GI_REUSE_ROUGHNESS_THRESHOLD;
@@ -64,12 +64,12 @@ fn initial_and_temporal(@builtin(global_invocation_id) global_id: vec3<u32>) {
     var rng = pixel_index + constants.frame_index;
     forest_set_seed(vec2u(pixel_index,constants.frame_index^0x7a78b931u));
 
-    let depth = textureLoad(depth_buffer, global_id.xy, 0);
+    let depth = textureLoad(depth_buffer, attachment_pixel(global_id.xy), 0);
     if depth == 0.0 {
         gi_reservoirs_b[pixel_index] = empty_reservoir();
         return;
     }
-    let surface = gpixel_resolve(textureLoad(gbuffer, global_id.xy, 0), depth, global_id.xy, view.main_pass_viewport.zw, view.world_from_clip);
+    let surface = gpixel_resolve(textureLoad(gbuffer, attachment_pixel(global_id.xy), 0), depth, global_id.xy, view.main_pass_viewport.zw, view.world_from_clip);
     if surface.material.metallic > 0.9999 && surface.material.roughness <= DIFFUSE_GI_REUSE_ROUGHNESS_THRESHOLD {
         gi_reservoirs_b[pixel_index] = empty_reservoir();
         return;
@@ -91,12 +91,14 @@ fn spatial_and_shade(@builtin(global_invocation_id) global_id: vec3<u32>) {
     var rng = pixel_index + constants.frame_index;
     forest_set_seed(vec2u(pixel_index,constants.frame_index^0x17917811u));
 
-    let depth = textureLoad(depth_buffer, global_id.xy, 0);
+    let depth = textureLoad(depth_buffer, attachment_pixel(global_id.xy), 0);
+    let packed_surface = textureLoad(gbuffer, attachment_pixel(global_id.xy), 0);
+    retain_surface(global_id.xy, depth, packed_surface);
     if depth == 0.0 {
         gi_reservoirs_a[pixel_index] = empty_reservoir();
         return;
     }
-    let surface = gpixel_resolve(textureLoad(gbuffer, global_id.xy, 0), depth, global_id.xy, view.main_pass_viewport.zw, view.world_from_clip);
+    let surface = gpixel_resolve(packed_surface, depth, global_id.xy, view.main_pass_viewport.zw, view.world_from_clip);
     if surface.material.metallic > 0.9999 && surface.material.roughness <= DIFFUSE_GI_REUSE_ROUGHNESS_THRESHOLD {
         gi_reservoirs_a[pixel_index] = empty_reservoir();
         return;
@@ -114,9 +116,9 @@ fn spatial_and_shade(@builtin(global_invocation_id) global_id: vec3<u32>) {
     let wo = normalize(view.world_position - surface.world_position);
     let brdf = evaluate_diffuse_brdf(wo, merge_result.wi, surface.world_normal, surface.material);
 
-    var pixel_color = textureLoad(view_output, global_id.xy);
+    var pixel_color = textureLoad(view_output, attachment_pixel(global_id.xy));
     pixel_color += vec4(shade_gi_connection(surface.world_position, surface.world_normal, combined_reservoir.sample_point_world_position, combined_reservoir.radiance, combined_reservoir.unbiased_contribution_weight) * view.exposure * brdf, 0.0);
-    textureStore(view_output, global_id.xy, pixel_color);
+    textureStore(view_output, attachment_pixel(global_id.xy), pixel_color);
 }
 
 
@@ -225,7 +227,7 @@ fn generate_initial_reservoir(world_position: vec3<f32>, world_normal: vec3<f32>
 }
 
 fn load_temporal_reservoir(pixel_id: vec2<u32>, depth: f32, world_position: vec3<f32>, world_normal: vec3<f32>) -> NeighborInfo {
-    let motion_vector = textureLoad(motion_vectors, pixel_id, 0).xy;
+    let motion_vector = textureLoad(motion_vectors, attachment_pixel(pixel_id), 0).xy;
     let temporal_pixel_id_float = round(vec2<f32>(pixel_id) - (motion_vector * view.main_pass_viewport.zw));
     var point_temporal_pixel_id = vec2<u32>(temporal_pixel_id_float);
 
@@ -256,11 +258,8 @@ fn age_temporal_reservoir(input: Reservoir) -> Reservoir {
 }
 
 fn load_temporal_reservoir_inner(temporal_pixel_id: vec2<u32>, depth: f32, world_position: vec3<f32>, world_normal: vec3<f32>) -> NeighborInfo {
-    // Check if the pixel features have changed heavily between the current and previous frame
-    let temporal_depth = textureLoad(previous_depth_buffer, temporal_pixel_id, 0);
-    let temporal_surface = gpixel_resolve(textureLoad(previous_gbuffer, temporal_pixel_id, 0), temporal_depth, temporal_pixel_id, view.main_pass_viewport.zw, previous_view.world_from_clip);
-    let temporal_diffuse_brdf = temporal_surface.material.base_color / PI;
-    if pixel_dissimilar(depth, world_position, temporal_surface.world_position, world_normal, temporal_surface.world_normal, view) {
+    let temporal_surface = matching_previous_surface(temporal_pixel_id, depth, world_position, world_normal);
+    if !temporal_surface.valid {
         return NeighborInfo(empty_reservoir(), vec3(0.0), vec3(0.0), vec3(0.0));
     }
 
@@ -272,15 +271,15 @@ fn load_temporal_reservoir_inner(temporal_pixel_id: vec2<u32>, depth: f32, world
     }
 }
 
-    return NeighborInfo(temporal_reservoir, temporal_surface.world_position, temporal_surface.world_normal, temporal_diffuse_brdf);
+    return NeighborInfo(temporal_reservoir, temporal_surface.world_position, temporal_surface.world_normal, temporal_surface.diffuse_brdf);
 }
 
 fn load_spatial_reservoir(pixel_id: vec2<u32>, depth: f32, world_position: vec3<f32>, world_normal: vec3<f32>, rng: ptr<function, u32>) -> NeighborInfo {
     for (var i = 0u; i < 5u; i++) {
         let spatial_pixel_id = get_neighbor_pixel_id(pixel_id, SPATIAL_REUSE_RADIUS_PIXELS, rng);
 
-        let spatial_depth = textureLoad(depth_buffer, spatial_pixel_id, 0);
-        let spatial_surface = gpixel_resolve(textureLoad(gbuffer, spatial_pixel_id, 0), spatial_depth, spatial_pixel_id, view.main_pass_viewport.zw, view.world_from_clip);
+        let spatial_depth = textureLoad(depth_buffer, attachment_pixel(spatial_pixel_id), 0);
+        let spatial_surface = gpixel_resolve(textureLoad(gbuffer, attachment_pixel(spatial_pixel_id), 0), spatial_depth, spatial_pixel_id, view.main_pass_viewport.zw, view.world_from_clip);
         let spatial_diffuse_brdf = spatial_surface.material.base_color / PI;
         if pixel_dissimilar(depth, world_position, spatial_surface.world_position, world_normal, spatial_surface.world_normal, view) {
             continue;

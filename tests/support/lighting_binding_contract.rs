@@ -17,7 +17,7 @@ fn every_lighting_entry_point_fits_its_view_layout() {
         ("specular_gi", INDIRECT_BINDINGS),
         ("primary_glass", PRIMARY_BINDINGS),
         ("primary_foliage", PRIMARY_BINDINGS),
-        ("resolve_dlss_rr_textures", DIRECT_BINDINGS),
+        ("resolve_dlss_rr_textures", INDIRECT_BINDINGS),
     ];
     for &(stage, slots) in stages {
         for extended in [false, true] {

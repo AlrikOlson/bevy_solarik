@@ -6,6 +6,7 @@ import bevy_solarik::realtime::realtime_bindings::gbuffer;
 import bevy_solarik::realtime::realtime_bindings::depth_buffer;
 import bevy_solarik::realtime::realtime_bindings::motion_vectors;
 import bevy_solarik::realtime::realtime_bindings::view;
+import bevy_solarik::realtime::realtime_bindings::attachment_pixel;
 import bevy_solarik::realtime::realtime_bindings::diffuse_albedo;
 import bevy_solarik::realtime::realtime_bindings::specular_albedo;
 import bevy_solarik::realtime::realtime_bindings::normal_roughness;
@@ -25,9 +26,9 @@ fn resolve_dlss_rr_textures(@builtin(global_invocation_id) global_id: vec3<u32>)
 
 // Primary panes retain the same opaque-background surface as depth and motion.
 fn resolve_background_guides(pixel_id: vec2u) {
-    textureStore(specular_motion_vectors, pixel_id, textureLoad(motion_vectors, pixel_id, 0));
+    textureStore(specular_motion_vectors, pixel_id, textureLoad(motion_vectors, attachment_pixel(pixel_id), 0));
 
-    let depth = textureLoad(depth_buffer, pixel_id, 0);
+    let depth = textureLoad(depth_buffer, attachment_pixel(pixel_id), 0);
     textureStore(dlss_rr_depth, pixel_id, vec4(depth));
     if depth == 0.0 {
         textureStore(diffuse_albedo, pixel_id, vec4(0.0));
@@ -36,7 +37,7 @@ fn resolve_background_guides(pixel_id: vec2u) {
         return;
     }
 
-    let surface = gpixel_resolve(textureLoad(gbuffer, pixel_id, 0), depth, pixel_id, view.main_pass_viewport.zw, view.world_from_clip);
+    let surface = gpixel_resolve(textureLoad(gbuffer, attachment_pixel(pixel_id), 0), depth, pixel_id, view.main_pass_viewport.zw, view.world_from_clip);
     let F0 = calculate_F0(surface.material.base_color, surface.material.metallic, vec3(surface.material.reflectance));
     let wo = normalize(view.world_position - surface.world_position);
 

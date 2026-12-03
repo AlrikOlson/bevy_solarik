@@ -22,6 +22,7 @@ import bevy_solarik::realtime::realtime_bindings::view_output;
 import bevy_solarik::realtime::realtime_bindings::gbuffer;
 import bevy_solarik::realtime::realtime_bindings::depth_buffer;
 import bevy_solarik::realtime::realtime_bindings::view;
+import bevy_solarik::realtime::realtime_bindings::attachment_pixel;
 import bevy_solarik::realtime::realtime_bindings::constants;
 @if((PRIMARY_CANOPY_DIRECT_ONLY)) import bevy_solarik::realtime::primary_light_trace::light_trace_reset;
 @if((PRIMARY_CANOPY_DIRECT_ONLY)) import bevy_solarik::realtime::primary_light_trace::light_trace_set;
@@ -47,7 +48,7 @@ fn primary_foliage(@builtin(global_invocation_id) id: vec3<u32>) {
         primary_query_capture[0]=forest_scene[0];primary_query_capture[1]=forest_scene[1];
     }
 }
-    let depth = textureLoad(depth_buffer, id.xy, 0);
+    let depth = textureLoad(depth_buffer, attachment_pixel(id.xy), 0);
     if depth == 0.0 && !forest_background_guides() { return; }
     let near = reconstruct_world_position(id.xy, 1.0, view.main_pass_viewport.zw, view.world_from_clip);
     let direction = normalize(reconstruct_world_position(id.xy, 0.0000001, view.main_pass_viewport.zw, view.world_from_clip) - near);
@@ -86,7 +87,7 @@ fn diagnose_primary_query(near:vec3f,direction:vec3f,distance_to_surface:f32,pix
         +f32(query.background.triangle.slot+query.background.triangle.primitive)*0.0000001;
     let encoded=vec4f(query.canopy.coverage,
         query.canopy.weights.x/(1.0+query.canopy.weights.x),fract(abs(sum)),1.0);
-    textureStore(view_output,pixel,encoded);
+    textureStore(view_output,attachment_pixel(pixel),encoded);
     let size=vec2u(view.main_pass_viewport.zw);
     let corner=vec2u(size.x/2u-256u,size.y/2u-128u);
     if constants.reset==0u || any(pixel<corner) || any(pixel>=corner+vec2u(512u,256u)) {return;}
@@ -122,12 +123,12 @@ fn primary_surface_matches(hit: ResolvedRayHitFull, coarse: bool, pixel: vec2u, 
     // The primary query still clips that event against the actual opaque surface.
     if coarse && forest_background_guides() { return true; }
     if depth == 0.0 || (!coarse && hit.material.diffuse_transmission <= 0.0) { return false; }
-    let raster = gpixel_resolve(textureLoad(gbuffer, pixel, 0), depth, pixel, view.main_pass_viewport.zw, view.world_from_clip);
+    let raster = gpixel_resolve(textureLoad(gbuffer, attachment_pixel(pixel), 0), depth, pixel, view.main_pass_viewport.zw, view.world_from_clip);
     return foliage_depth_matches(raster.world_position, hit.world_position, raster.world_normal, hit.world_normal, distance_to_surface);
 }
 
 fn shade_primary_foliage(hit: ResolvedRayHitFull, direction: vec3f, pixel: vec2u) {
-    textureStore(view_output,pixel,vec4f(primary_foliage_radiance(hit,direction,pixel,4u),1.0));
+    textureStore(view_output,attachment_pixel(pixel),vec4f(primary_foliage_radiance(hit,direction,pixel,4u),1.0));
 @if(DLSS_RR_GUIDE_BUFFERS) {
     resolve_background_guides(pixel);
 }
@@ -152,7 +153,7 @@ fn shade_conditioned_primary(near:vec3f,direction:vec3f,distance_to_surface:f32,
         }
     }
     if query.canopy.coverage<=0.0 { return; }
-    let background=textureLoad(view_output,pixel).rgb;
+    let background=textureLoad(view_output,attachment_pixel(pixel)).rgb;
 @if(PRIMARY_CANOPY_DIRECT_ONLY) {
     light_trace_reset();
 }
@@ -161,7 +162,7 @@ fn shade_conditioned_primary(near:vec3f,direction:vec3f,distance_to_surface:f32,
         let hit=primary_resolve(scene_coarse(query.canopy.event),direction,near);
         foreground=primary_foliage_radiance(hit,direction,pixel,1u);
     }
-    textureStore(view_output,pixel,vec4f(foreground*query.canopy.weights.x+background*query.canopy.weights.y,1.0));
+    textureStore(view_output,attachment_pixel(pixel),vec4f(foreground*query.canopy.weights.x+background*query.canopy.weights.y,1.0));
 @if(PRIMARY_CANOPY_DIRECT_ONLY) {
     light_trace_set(1u,vec4f(background,view.exposure));
     light_trace_set(2u,vec4f(foreground,query.canopy.weights.x));

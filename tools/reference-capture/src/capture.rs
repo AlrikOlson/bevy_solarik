@@ -48,6 +48,10 @@ impl Mode {
 #[path = "motion_tests.rs"]
 mod motion_tests;
 
+#[cfg(test)]
+#[path = "viewport_tests.rs"]
+mod viewport_tests;
+
 pub const EXPOSURE: Exposure = Exposure { ev100: 0.0 };
 
 pub struct Renderer {
@@ -72,6 +76,44 @@ pub struct Film {
     pub lighting_gpu_ms: Option<Vec<f64>>,
     pub display_rgba: Vec<u8>,
     pub last_realtime: Option<Vec<[f32; 4]>>,
+}
+
+fn spawn_camera(
+    world: &mut World,
+    subject: Subject,
+    mode: Mode,
+    target: Handle<Image>,
+    warm_seed: u32,
+    coverage: Coverage,
+) -> Entity {
+    let (eye, target_point, fov) = subject.camera();
+    let mut entity = world.spawn((
+        Camera3d::default(),
+        Camera {
+            clear_color: ClearColorConfig::Custom(Color::BLACK),
+            ..default()
+        },
+        RenderTarget::Image(target.into()),
+        Transform::from_translation(eye).looking_at(target_point, Vec3::Y),
+        Projection::Perspective(PerspectiveProjection {
+            fov: fov.to_radians(),
+            ..default()
+        }),
+        Msaa::Off,
+        CameraMainTextureUsages::default()
+            .with(TextureUsages::STORAGE_BINDING | TextureUsages::COPY_SRC),
+        EXPOSURE,
+        Tonemapping::None,
+        DebandDither::Disabled,
+        SolarikSamplingSeed(warm_seed),
+    ));
+    if mode == Mode::Reference {
+        entity.insert(Pathtracer::default());
+    } else {
+        entity.insert(SolarikLighting::default());
+        coverage.install(&mut entity);
+    }
+    entity.id()
 }
 
 impl Renderer {
@@ -175,35 +217,9 @@ impl Renderer {
             Image::new_target_texture(size.x, size.y, TextureFormat::Rgba8UnormSrgb, None);
         target.texture_descriptor.usage |= TextureUsages::COPY_SRC;
         let target = world.resource_mut::<Assets<Image>>().add(target);
-        let (eye, target_point, fov) = subject.camera();
-        let mut entity = world.spawn((
-            Camera3d::default(),
-            Camera {
-                clear_color: ClearColorConfig::Custom(Color::BLACK),
-                ..default()
-            },
-            RenderTarget::Image(target.clone().into()),
-            Transform::from_translation(eye).looking_at(target_point, Vec3::Y),
-            Projection::Perspective(PerspectiveProjection {
-                fov: fov.to_radians(),
-                ..default()
-            }),
-            Msaa::Off,
-            CameraMainTextureUsages::default()
-                .with(TextureUsages::STORAGE_BINDING | TextureUsages::COPY_SRC),
-            EXPOSURE,
-            Tonemapping::None,
-            DebandDither::Disabled,
-            SolarikSamplingSeed(warm_seed),
-        ));
-        if mode == Mode::Reference {
-            entity.insert(Pathtracer::default());
-        } else {
-            entity.insert(SolarikLighting::default());
-            coverage.install(&mut entity);
-        }
+        let camera = spawn_camera(world, subject, mode, target.clone(), warm_seed, coverage);
         let run = CameraRun {
-            camera: entity.id(),
+            camera,
             mode,
             mesh_count,
             display: target,

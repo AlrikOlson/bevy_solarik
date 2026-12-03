@@ -28,6 +28,8 @@ Development uses Bevy 0.20.0. Applications need the [root dependency patches and
 
 ### Captures and integration
 
+- A realtime camera now lights the part of the render target selected by its Bevy viewport. Moving the drafting-desk camera away from the target origin keeps the lamp and paper visible. [Drafting-desk regression](tools/reference-capture/src/viewport_tests.rs).
+
 - The bundled headless tool saves the displayed camera image, the unclamped reference film, realtime HDR and per-seed timings. [Run the desk or calibration panel](docs/reference-capture.md).
 - A reference camera retains its own scene-linear film. Viewport placement and exposure changes preserve the appropriate history. [Camera regression](docs/pathtracer-convergence.md#camera-history-and-exposure).
 - Visible meshes that are waiting for a material stay in Bevy’s retry queue. In the Bistro, the Vespa body and potted shrubs now survive loading. [Renderer fork](docs/renderer-fork.md).

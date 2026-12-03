@@ -35,10 +35,9 @@ import bevy_solarik::realtime::realtime_bindings::di_reservoirs_b;
 import bevy_solarik::realtime::realtime_bindings::gbuffer;
 import bevy_solarik::realtime::realtime_bindings::depth_buffer;
 import bevy_solarik::realtime::realtime_bindings::motion_vectors;
-import bevy_solarik::realtime::realtime_bindings::previous_gbuffer;
-import bevy_solarik::realtime::realtime_bindings::previous_depth_buffer;
+import bevy_solarik::realtime::gbuffer_utils::matching_previous_surface;
 import bevy_solarik::realtime::realtime_bindings::view;
-import bevy_solarik::realtime::realtime_bindings::previous_view;
+import bevy_solarik::realtime::realtime_bindings::attachment_pixel;
 import bevy_solarik::realtime::realtime_bindings::constants as lighting_constants;
 import bevy_solarik::realtime::realtime_bindings::ResolvedLightSamplePacked;
 
@@ -65,12 +64,12 @@ fn initial_and_temporal(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin
     var rng = pixel_index + lighting_constants.frame_index;
     forest_set_seed(vec2u(pixel_index,lighting_constants.frame_index));
 
-    let depth = textureLoad(depth_buffer, global_id.xy, 0);
+    let depth = textureLoad(depth_buffer, attachment_pixel(global_id.xy), 0);
     if depth == 0.0 {
         store_reservoir_b(global_id.xy, empty_reservoir());
         return;
     }
-    let surface = gpixel_resolve(textureLoad(gbuffer, global_id.xy, 0), depth, global_id.xy, view.main_pass_viewport.zw, view.world_from_clip);
+    let surface = gpixel_resolve(textureLoad(gbuffer, attachment_pixel(global_id.xy), 0), depth, global_id.xy, view.main_pass_viewport.zw, view.world_from_clip);
 
     let diffuse_brdf = surface.material.base_color / PI;
     let initial_reservoir = generate_initial_reservoir(surface.world_position, surface.world_normal, diffuse_brdf, workgroup_id.xy, &rng);
@@ -89,12 +88,12 @@ fn spatial_and_shade(@builtin(global_invocation_id) global_id: vec3<u32>) {
     var rng = pixel_index + lighting_constants.frame_index;
     forest_set_seed(vec2u(pixel_index,lighting_constants.frame_index));
 
-    let depth = textureLoad(depth_buffer, global_id.xy, 0);
+    let depth = textureLoad(depth_buffer, attachment_pixel(global_id.xy), 0);
     if depth == 0.0 {
         store_reservoir_a(global_id.xy, empty_reservoir());
         return;
     }
-    let surface = gpixel_resolve(textureLoad(gbuffer, global_id.xy, 0), depth, global_id.xy, view.main_pass_viewport.zw, view.world_from_clip);
+    let surface = gpixel_resolve(textureLoad(gbuffer, attachment_pixel(global_id.xy), 0), depth, global_id.xy, view.main_pass_viewport.zw, view.world_from_clip);
 
     let diffuse_brdf = surface.material.base_color / PI;
     let input_reservoir = load_reservoir_b(global_id.xy);
@@ -117,7 +116,7 @@ fn spatial_and_shade(@builtin(global_invocation_id) global_id: vec3<u32>) {
     var raster_error = 0.0;
     // Finite-canopy and Gaussian primary surfaces write analytic intersection
     // depth. Ordinary raster meshes (including VG) retain the snapping bound.
-    if (textureLoad(gbuffer, global_id.xy, 0).a & 0x28000000u) == 0u {
+    if (textureLoad(gbuffer, attachment_pixel(global_id.xy), 0).a & 0x28000000u) == 0u {
         raster_error = raster_reconstruction_error(global_id.xy, depth, surface.world_normal,
             view.main_pass_viewport.zw, view.world_from_clip, RASTER_SUBPIXEL_STEP);
     }
@@ -125,7 +124,7 @@ fn spatial_and_shade(@builtin(global_invocation_id) global_id: vec3<u32>) {
     pixel_color *= brdf;
     pixel_color += surface.material.emissive;
     pixel_color *= view.exposure;
-    textureStore(view_output, global_id.xy, vec4(pixel_color, 1.0));
+    textureStore(view_output, attachment_pixel(global_id.xy), vec4(pixel_color, 1.0));
 }
 
 fn shade_di_reservoir(result: ReservoirMergeResult, world_position: vec3<f32>, world_normal: vec3<f32>, raster_error: f32) -> vec3<f32> {
@@ -175,7 +174,7 @@ fn generate_initial_reservoir(world_position: vec3<f32>, world_normal: vec3<f32>
 }
 
 fn load_temporal_reservoir(pixel_id: vec2<u32>, depth: f32, world_position: vec3<f32>, world_normal: vec3<f32>) -> NeighborInfo {
-    let motion_vector = textureLoad(motion_vectors, pixel_id, 0).xy;
+    let motion_vector = textureLoad(motion_vectors, attachment_pixel(pixel_id), 0).xy;
     let temporal_pixel_id_float = round(vec2<f32>(pixel_id) - (motion_vector * view.main_pass_viewport.zw));
     var point_temporal_pixel_id = vec2<u32>(temporal_pixel_id_float);
 
@@ -192,7 +191,10 @@ fn load_temporal_reservoir(pixel_id: vec2<u32>, depth: f32, world_position: vec3
     let permuted_temporal_pixel_id = permute_pixel(point_temporal_pixel_id, lighting_constants.frame_index, view.main_pass_viewport.zw);
     var temporal = load_temporal_reservoir_inner(permuted_temporal_pixel_id, depth, world_position, world_normal);
 
-    // Check if the light selected in the previous frame no longer exists in the current frame (e.g. entity despawned)
+    // An empty receiver has no previous light to look up.
+    if !reservoir_valid(temporal.reservoir) { return temporal; }
+
+    // A despawned light also loses its previous sample.
     let previous_light_id = temporal.reservoir.sample.light_id >> 16u;
     let triangle_id = temporal.reservoir.sample.light_id & 0xFFFFu;
     let light_id = previous_frame_light_id_translations[previous_light_id];
@@ -207,24 +209,21 @@ fn load_temporal_reservoir(pixel_id: vec2<u32>, depth: f32, world_position: vec3
 }
 
 fn load_temporal_reservoir_inner(temporal_pixel_id: vec2<u32>, depth: f32, world_position: vec3<f32>, world_normal: vec3<f32>) -> NeighborInfo {
-    // Check if the pixel features have changed heavily between the current and previous frame
-    let temporal_depth = textureLoad(previous_depth_buffer, temporal_pixel_id, 0);
-    let temporal_surface = gpixel_resolve(textureLoad(previous_gbuffer, temporal_pixel_id, 0), temporal_depth, temporal_pixel_id, view.main_pass_viewport.zw, previous_view.world_from_clip);
-    let temporal_diffuse_brdf = temporal_surface.material.base_color / PI;
-    if pixel_dissimilar(depth, world_position, temporal_surface.world_position, world_normal, temporal_surface.world_normal, view) {
+    let temporal_surface = matching_previous_surface(temporal_pixel_id, depth, world_position, world_normal);
+    if !temporal_surface.valid {
         return NeighborInfo(empty_reservoir(), vec3(0.0), vec3(0.0), vec3(0.0));
     }
 
     let temporal_reservoir = load_reservoir_a(temporal_pixel_id);
-    return NeighborInfo(temporal_reservoir, temporal_surface.world_position, temporal_surface.world_normal, temporal_diffuse_brdf);
+    return NeighborInfo(temporal_reservoir, temporal_surface.world_position, temporal_surface.world_normal, temporal_surface.diffuse_brdf);
 }
 
 fn load_spatial_reservoir(pixel_id: vec2<u32>, depth: f32, world_position: vec3<f32>, world_normal: vec3<f32>, rng: ptr<function, u32>) -> NeighborInfo {
     for (var i = 0u; i < 5u; i++) {
         let spatial_pixel_id = get_neighbor_pixel_id(pixel_id, SPATIAL_REUSE_RADIUS_PIXELS, rng);
 
-        let spatial_depth = textureLoad(depth_buffer, spatial_pixel_id, 0);
-        let spatial_surface = gpixel_resolve(textureLoad(gbuffer, spatial_pixel_id, 0), spatial_depth, spatial_pixel_id, view.main_pass_viewport.zw, view.world_from_clip);
+        let spatial_depth = textureLoad(depth_buffer, attachment_pixel(spatial_pixel_id), 0);
+        let spatial_surface = gpixel_resolve(textureLoad(gbuffer, attachment_pixel(spatial_pixel_id), 0), spatial_depth, spatial_pixel_id, view.main_pass_viewport.zw, view.world_from_clip);
         let spatial_diffuse_brdf = spatial_surface.material.base_color / PI;
         if pixel_dissimilar(depth, world_position, spatial_surface.world_position, world_normal, spatial_surface.world_normal, view) {
             continue;

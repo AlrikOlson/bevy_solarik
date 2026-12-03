@@ -24,6 +24,7 @@ import bevy_solarik::realtime::surface_path::shade_surface_path;
 import bevy_solarik::realtime::realtime_bindings::view_output;
 import bevy_solarik::realtime::realtime_bindings::depth_buffer;
 import bevy_solarik::realtime::realtime_bindings::view;
+import bevy_solarik::realtime::realtime_bindings::attachment_pixel;
 import bevy_solarik::realtime::realtime_bindings::constants;
 @if((DLSS_RR_GUIDE_BUFFERS)) import bevy_solarik::realtime::resolve_dlss_rr_textures::resolve_background_guides;
 
@@ -38,7 +39,7 @@ fn primary_glass(@builtin(global_invocation_id) id: vec3<u32>) {
     let origin = reconstruct_world_position(id.xy, 1.0, view.main_pass_viewport.zw, view.world_from_clip);
     let along_ray = reconstruct_world_position(id.xy, 0.5, view.main_pass_viewport.zw, view.world_from_clip);
     let direction = normalize(along_ray - origin);
-    let depth = textureLoad(depth_buffer, id.xy, 0);
+    let depth = textureLoad(depth_buffer, attachment_pixel(id.xy), 0);
     var distance = ray_max_distance();
     if depth > 0.0 {
         let background_position = reconstruct_world_position(id.xy, depth, view.main_pass_viewport.zw, view.world_from_clip);
@@ -46,9 +47,9 @@ fn primary_glass(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     var rng = id.x + id.y * u32(view.main_pass_viewport.z) + constants.frame_index;
     forest_set_seed(vec2u(id.x+id.y*u32(view.main_pass_viewport.z),constants.frame_index^0x71478d15u));
-    let background = textureLoad(view_output, id.xy);
+    let background = textureLoad(view_output, attachment_pixel(id.xy));
     let radiance = composite_primary_glass(id.xy, origin, direction, distance, background.rgb / view.exposure, &rng);
-    textureStore(view_output, id.xy, vec4(radiance.rgb * view.exposure, background.a));
+    textureStore(view_output, attachment_pixel(id.xy), vec4(radiance.rgb * view.exposure, background.a));
 @if(DLSS_RR_GUIDE_BUFFERS) {
     if radiance.a > 0.0 { resolve_background_guides(id.xy); }
 }
