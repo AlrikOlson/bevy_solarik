@@ -6,10 +6,11 @@ import bevy_solarik::scene::raytracing_scene_bindings::scene_hit_alpha;
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::advance_ray_cone;
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::scatter_ray_cone;
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::resolve_ray_hit_filtered;
-import bevy_core_pipeline::tonemapping::tonemapping_luminance as luminance;
+import bevy_solarik::scene::path_roulette::apply_russian_roulette;
 import bevy_pbr::render::pbr_functions::calculate_diffuse_color;
 import bevy_pbr::render::pbr_functions::calculate_F0;
 import bevy_pbr::render::utils::rand_f;
+import bevy_pbr::render::utils::rand_u;
 import bevy_render::maths::orthonormalize;
 import bevy_render::maths::PI;
 import bevy_render::view::View;
@@ -296,10 +297,7 @@ fn trace_glossy_path(pixel_id: vec2<u32>, primary_surface: ResolvedGPixel, initi
         analytic_owned = surface_perfect_mirror;
         i += 1u;
 
-        // Russian roulette for early termination
-        let p = luminance(throughput);
-        if rand_f(rng) > p { break; }
-        throughput /= p;
+        if !apply_russian_roulette(&throughput, i, rand_u(rng)) { break; }
     }
 
     return radiance;

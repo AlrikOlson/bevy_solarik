@@ -1,4 +1,6 @@
 //! Production glossy-to-foliage transport with deterministic scene I/O.
+#[path = "support/glossy_transport.rs"]
+mod glossy_transport;
 #[path = "support/preprocess.rs"]
 mod preprocess;
 use wgpu::util::DeviceExt;
@@ -19,31 +21,22 @@ fn shader_body(source: &str, rr: bool) -> String {
 }
 
 #[test]
-#[ignore = "requires Vulkan; run separately from builds and captures"]
+#[ignore = "requires a compute adapter; run separately from builds and captures"]
 fn glossy_foliage_gpu() {
     futures_lite::future::block_on(async {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::VULKAN,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let adapter = instance
             .request_adapter(&Default::default())
             .await
-            .expect("Vulkan adapter");
+            .expect("compute adapter");
         let (device, queue) = adapter
             .request_device(&Default::default())
             .await
             .expect("device");
-        let glossy = include_str!("../src/realtime/specular_gi.wesl");
-        let start = glossy
-            .find("fn trace_glossy_path(")
-            .expect("production path");
-        let end = glossy
-            .find("// https://en.wikipedia.org/wiki/Householder_transformation")
-            .expect("PSR helpers");
         let samples = 32768usize;
         for rr in [false, true] {
-            let glossy = shader_body(&glossy[start..end], rr);
+            let glossy = glossy_transport::source(rr);
             let surface = shader_body(include_str!("../src/realtime/surface_path.wesl"), rr);
             let brdf = format!(
                 "{}\n{}\n{}",
@@ -51,9 +44,8 @@ fn glossy_foliage_gpu() {
                 shader_body(include_str!("../src/gaussian_math.wesl"), rr),
                 shader_body(include_str!("../src/scene/brdf.wesl"), rr)
             );
-            let glass = shader_body(include_str!("../src/scene/thin_glass.wesl"), rr);
             let source = format!(
-                "{glossy}\n{surface}\n{brdf}\n{glass}\n{}",
+                "{glossy}\n{surface}\n{brdf}\n{}",
                 include_str!("glossy_foliage_fixture.wgsl")
             );
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {

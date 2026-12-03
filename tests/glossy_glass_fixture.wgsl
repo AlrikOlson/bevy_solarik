@@ -1,7 +1,10 @@
 // Synthetic scene I/O for the renderer-owned query boundary.
 fn scene_hit_is_miss(ray: Ray) -> bool { return ray.kind == 0u; }
-fn scene_hit_material(ray: Ray) -> RawMaterial { return materials[material_ids[ray.instance_custom_data]]; }
-fn scene_hit_alpha(ray: Ray, uv: vec2f) -> f32 { return resolve_material_alpha(scene_hit_material(ray), uv); }
+fn scene_hit_material(ray: Ray) -> RawMaterial {
+    let pane_flags = select(MATERIAL_FLAG_ALPHA_BLEND, MATERIAL_FLAG_DIFFUSE_BLEND, config[2].x > 0.0);
+    return RawMaterial(select(0u, pane_flags, ray.instance_custom_data == 0u));
+}
+fn scene_hit_alpha(ray: Ray, uv: vec2f) -> f32 { return config[0].a; }
 
 // These synthetic scenes use ordinary, nondirectional emission.
 fn emitted_radiance(m: Material, outgoing: vec3f) -> vec3f { return m.emissive; }
@@ -25,8 +28,6 @@ const DIFFUSE_GI_REUSE_ROUGHNESS_THRESHOLD: f32 = 0.4;
 const SPECULAR_GI_FOR_DI_ROUGHNESS_THRESHOLD: f32 = 0.0225;
 const WORLD_CACHE_CELL_LIFETIME: u32 = 1u;
 const PI: f32 = 3.14159265;
-var<private> materials: array<RawMaterial, 2> = array(RawMaterial(1u), RawMaterial(0u));
-var<private> material_ids: array<u32, 2> = array(0u, 1u);
 var<private> view: View;
 var<private> steps: u32;
 var<private> replacements: u32;
@@ -57,7 +58,6 @@ fn resolve_ray_hit_full(ray: Ray) -> ResolvedRayHitFull {
     if ray.instance_custom_data == 0u { m = Material(config[0].rgb, vec3(0.0), 1.0, 0.0, config[1].x, 0.0, false); }
     return ResolvedRayHitFull(vec3(0.0, 0.0, -f32(steps)), vec3(0.0, 0.0, 1.0), vec3(0.0, 0.0, 1.0), m, vec2(0.0));
 }
-fn resolve_material_alpha(m: RawMaterial, uv: vec2f) -> f32 { return config[0].a; }
 fn rand_f(rng: ptr<function, u32>) -> f32 { return config[1].y; }
 fn sample_sky(wi: vec3f) -> vec3f { return vec3(0.0); }
 fn analytic_light_radiance(origin: vec3f, wi: vec3f, limit: f32, owned: bool, scatter: vec3f) -> vec3f {
@@ -75,10 +75,9 @@ fn ggx_vndf_sample_invalid(wi: vec3f) -> bool { return true; }
 fn ggx_vndf_pdf(wo: vec3f, wi: vec3f, r: f32) -> f32 { return 0.5; }
 fn random_emissive_light_solid_angle_pdf(hit: ResolvedRayHitFull, previous_position: vec3f) -> f32 { return 0.5; }
 fn power_heuristic(a: f32, b: f32) -> f32 { return a*a/(a*a+b*b); }
-fn luminance(c: vec3f) -> f32 { return dot(c, vec3(0.2126,0.7152,0.0722)); }
+fn rand_u(rng: ptr<function,u32>) -> u32 { return u32(rand_f(rng) * 16777215.0) << 8u; }
 @compute @workgroup_size(1)
 fn probe() {
-    if config[2].x > 0.0 { materials[0].flags = MATERIAL_FLAG_DIFFUSE_BLEND; }
     var rng = 0u;
     let primary = ResolvedGPixel(vec3(0.0),vec3(0.0,0.0,1.0),Material(vec3(1.0),vec3(0.0),config[1].w,1.0,0.5,0.0,false));
     let result = trace_glossy_path(vec2u(0u), primary, 1.0, vec3(0.0,0.0,-1.0), 0.5, &rng);

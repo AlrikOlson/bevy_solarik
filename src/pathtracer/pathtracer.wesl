@@ -6,9 +6,10 @@ import bevy_solarik::scene::raytracing_scene_bindings::scene_hit_alpha;
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::advance_ray_cone;
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::scatter_ray_cone;
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::resolve_ray_hit_filtered;
-import bevy_core_pipeline::tonemapping::tonemapping_luminance as luminance;
+import bevy_solarik::scene::path_roulette::apply_russian_roulette;
 import bevy_pbr::render::pbr_functions::calculate_F0;
 import bevy_pbr::render::utils::rand_f;
+import bevy_pbr::render::utils::rand_u;
 import bevy_pbr::render::utils::rand_vec2f;
 import bevy_render::view::View;
 import bevy_solarik::scene::brdf::evaluate_brdf;
@@ -79,6 +80,7 @@ fn pathtrace(@builtin(global_invocation_id) global_id: vec3<u32>) {
     var p_bounce = 0.0;
     var previous_scatter_position = ray_origin;
     var glass_interactions = 0u;
+    var scattering_bounces = 0u;
     var analytic_owned = false;
     loop {
         let ray = trace_glass_ray(ray_origin, ray_direction, ray_t_min, ray_max_distance());
@@ -182,10 +184,8 @@ fn pathtrace(@builtin(global_invocation_id) global_id: vec3<u32>) {
             analytic_owned = is_perfectly_specular;
             throughput *= next_bounce.throughput;
 
-            // Russian roulette for early termination
-            let p = luminance(throughput);
-            if rand_f(&rng) > p { break; }
-            throughput /= p;
+            scattering_bounces += 1u;
+            if !apply_russian_roulette(&throughput, scattering_bounces, rand_u(&rng)) { break; }
         } else {
             // The ray left the scene: it sees the sky. The sky is not in the
             // light list, so BRDF sampling is the only way to it and the

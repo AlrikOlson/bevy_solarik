@@ -110,3 +110,38 @@ and adaptive; it is not the reference pathtracer's ever-growing average.
 The relevant local constants are GI confidence cap 8 and maximum world-cache
 temporal samples 32. Do not label a long-warm-up realtime image converged
 merely because a reference sample counter works.
+
+## Path survival under a unit sky
+
+On December 2, 2026, an Apple M5 Max running Metal rendered the same 4,096
+sample positions per patch through the reference kernel and the realtime
+glossy path. The fixture supplies a known scattering weight and a sky radiance
+of one. At unit exposure the expected mean RGB after one scattering event
+equals the input weight. Both integrators gave the following floating-point
+results against the pre-change shaders at `fac59fa`.
+
+| Input RGB | Previous mean RGB | Corrected mean RGB |
+| --- | --- | --- |
+| (4, 4, 4) | (1, 1, 1) | (4, 4, 4) |
+| (8, 0.25, 0.0625) | (4.24603, 0.13269, 0.03317) | (8, 0.25, 0.0625) |
+| (0.125, 0.25, 0.5) | (0.12512, 0.25023, 0.50046) | (0.125, 0.25, 0.5) |
+| (0, 0, 1) | (0, 0, 1.00091) | (0, 0, 1) |
+| (0, 0, 0) | One nonfinite sample | All zero |
+
+Previously, a weight above unit luminance always survived but was divided by
+that luminance. Both integrators now divide by the probability of the actual
+survival event. Using the strongest RGB channel also let all 4,096 unit-blue
+paths survive the first bounce, up from 296. Starting at the third scattering
+event, a 95% ceiling allows lossless reference paths to terminate. The
+three-event reference control returned a mean of 1.00021 against an expected
+one. The realtime glossy path ended at its existing third-vertex cache lookup.
+A second run using Mesa Lavapipe 26.3.1 (software Vulkan) produced byte-identical
+floating-point captures for both integrators.
+Peak-channel roulette is described in [PBRT](https://pbr-book.org/4ed/Light_Transport_I_Surface_Reflection/A_Better_Path_Tracer).
+[Mitsuba's path integrator](https://github.com/mitsuba-renderer/mitsuba3/blob/master/src/integrators/path.cpp) also caps survival on longer paths.
+
+Run the control with `cargo test --locked --test path_roulette -- --ignored`.
+Setting `SOLARIK_ROULETTE_CAPTURE` to a directory also saves both linear RGB
+images as Portable Float Maps. The fixture isolates path termination with
+prescribed intersections and scattering. The September Bistro captures used
+a different scene, renderer revision and backend.

@@ -5,6 +5,8 @@ target/
 __pycache__
 .workbench
 
+/renderer-updates/
+
 # ── magistr managed ── DO NOT EDIT between markers ──
 .magistr/workspace/
 .magistr/scope/

@@ -1,52 +1,28 @@
 //! Execute the production glossy path against deterministic synthetic intersections.
 //! The fixture replaces scene I/O, not transport or thin-pane sampling.
+#[path = "support/glossy_transport.rs"]
+mod glossy_transport;
 #[path = "support/preprocess.rs"]
 mod preprocess;
 use wgpu::util::DeviceExt;
 
 #[test]
-#[ignore = "requires Vulkan; run separately from builds and captures"]
+#[ignore = "requires a compute adapter; run separately from builds and captures"]
 fn glossy_glass_gpu() {
     futures_lite::future::block_on(async {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::VULKAN,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let adapter = instance
             .request_adapter(&Default::default())
             .await
-            .expect("Vulkan adapter");
+            .expect("compute adapter");
         let (device, queue) = adapter
             .request_device(&Default::default())
             .await
             .expect("device");
-        let source = include_str!("../src/realtime/specular_gi.wesl");
-        let start = source
-            .find("fn trace_glossy_path(")
-            .expect("production path");
-        let end = source
-            .find("// https://en.wikipedia.org/wiki/Householder_transformation")
-            .expect("PSR helpers");
         for rr_guides in [false, true] {
-            // Only RR guide writes vary here; material footprints have their
-            // own real-texture readback and are disabled in this transport fixture.
-            let transport = preprocess::select(
-                &source[start..end],
-                if rr_guides {
-                    &["DLSS_RR_GUIDE_BUFFERS"]
-                } else {
-                    &[]
-                },
-            );
-            let glass = include_str!("../src/scene/thin_glass.wesl")
-                .lines()
-                .filter(|line| !line.starts_with('#'))
-                .collect::<Vec<_>>()
-                .join("\n");
-            let source = format!(
-                "{glass}\n{transport}\n{}",
-                include_str!("glossy_glass_fixture.wgsl")
-            );
+            let transport = glossy_transport::source(rr_guides);
+            let source = format!("{transport}\n{}", include_str!("glossy_glass_fixture.wgsl"));
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("production glossy transport"),
                 source: preprocess::wgsl(source.into()),

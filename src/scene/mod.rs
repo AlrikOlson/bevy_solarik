@@ -68,6 +68,7 @@ impl Plugin for RaytracingScenePlugin {
         crate::coarse_scene::load_shader(app);
         crate::load_cloud_field(app);
         load_shader_library!(app, "brdf.wesl");
+        load_shader_library!(app, "path_roulette.wesl");
         load_shader_library!(app, "light_medium.wesl");
         load_shader_library!(app, "thin_glass.wesl");
         load_shader_library!(app, "scene_hit.wesl");

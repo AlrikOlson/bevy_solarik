@@ -69,7 +69,8 @@ fn ggx_vndf_pdf(a:vec3f,b:vec3f,c:f32)->f32 { return 0.0; }
 fn sample_ggx_vndf(a:vec3f,b:f32,r:ptr<function,u32>)->vec3f { return vec3(0.0,0.0,1.0); }
 fn ggx_vndf_sample_invalid(a:vec3f)->bool { return true; }
 fn orthonormalize(n:vec3f)->mat3x3f { return mat3x3f(vec3(1.0,0.0,0.0),vec3(0.0,1.0,0.0),n); }
-fn rand_f(r:ptr<function,u32>)->f32 { *r = *r * 1664525u + 1013904223u; return f32(*r >> 8u) / 16777216.0; }
+fn rand_u(r: ptr<function,u32>) -> u32 { *r = *r * 1664525u + 1013904223u; return *r; }
+fn rand_f(r: ptr<function,u32>) -> f32 { return f32(rand_u(r) >> 8u) / 16777216.0; }
 fn sample_cosine_hemisphere(n:vec3f,r:ptr<function,u32>)->vec3f {
     let u=rand_f(r); let phi=2.0*PI*rand_f(r);
     return vec3(sqrt(u)*cos(phi),sqrt(u)*sin(phi),sqrt(1.0-u))*n.z;
