@@ -70,6 +70,24 @@ cargo run --locked -p solarik-reference -- --scene calibration --mode reference 
 
 The two seeds produced RGB RMSE of 0.1355 and 0.1326 against a predicted 0.1273. The manifest estimates error from independent seeds. Two seeds give a coarse estimate. [Area-light radiance](https://pbr-book.org/4ed/Light_Sources/Area_Lights) · [OpenEXR channels](https://openexr.com/en/latest/TechnicalIntroduction.html).
 
+## Frame budgets for play
+
+The drafting desk also serves as a test of how the game responds while you move. These targets were set on December 3, 2026 for an Apple M5 Max running native Metal on macOS 26.5.2. At revision `0d45a0d`, the fixed 256 × 160 desk capture took a median 15.55 ms per update and GPU wait for seed 17. A windowed game at 1080p has a different workload.
+
+| Target | Full resolution | Lower cost |
+| --- | ---: | ---: |
+| Output and internal render size | 1920 × 1080 | 1280 × 720 |
+| Display cadence | 60 Hz | 30 Hz |
+| CPU and GPU frame time, 95th percentile | 16.67 ms | 33.33 ms |
+| CPU and GPU frame time, 99th percentile | 20.83 ms | 41.67 ms |
+| Peak GPU allocations | 1,536 MiB | 1,024 MiB |
+| First visible paper edit | 2 frames and 50 ms | 2 frames and 100 ms |
+| First lit frame after launch, cold / warm process | 4 s / 2 s | 4 s / 2 s |
+
+Both profiles use Bevy temporal antialiasing and the realtime lighting defaults. Start the game twice per condition. The first launch pays for any work missing from the system’s caches. A second process starts with those caches warm. Keep the first launch, the largest frame times and any missed targets in the results.
+
+Follow the numbered game frames. Approach the desk, hold the view from frame 24 through 47, and change the paper at frame 32. Cut to a second view at frame 72. In the held-out replay the camera approaches from the opposite side with a different sampling seed. By the fourth frame after the cut, a tracked edge should land within two output pixels of its settled position. Compare the same replay with image capture on and off.
+
 ## Adapters
 
 The published desk pair ran on native Metal on Apple M5 Max. Select Vulkan with `WGPU_BACKEND=vulkan`. On macOS add `--features wgpu/vulkan-portability` before Cargo’s `--` separator. The tested MoltenVK adapter lacked ray queries. The recorded Lavapipe full-app run crashed during driver execution. Physical Vulkan parity for the published pair remains open.
