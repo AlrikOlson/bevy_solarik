@@ -62,5 +62,4 @@ Set `SOLARIK_MIXED_CAPTURE` to a directory to save the floating-point control
 images. Set `SOLARIK_MIXED_PREVIEW` to save three material spheres lit by a
 studio environment, with 4,096 samples per pixel. Colors are scene-linear RGB
 Portable Float Maps. The preview uses the production BSDF at analytic sphere
-intersections. Full-scene performance, DLSS output and the directional response
-of the terminal world cache require separate measurements.
+intersections. The opposing dressing mirrors exercise the cache in a full scene. Hardware DLSS output remains unmeasured. [Directional cache response and equal-time images](glossy-cache.md).

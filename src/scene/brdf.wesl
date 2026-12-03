@@ -199,9 +199,14 @@ fn evaluate_brdf_pdf(wo: vec3<f32>, wi: vec3<f32>, shading_normal: vec3<f32>, ma
     let side_weight = select(1.0 - material.diffuse_transmission, material.diffuse_transmission, NdotL < 0.0);
     let diffuse_pdf = diffuse_weight * side_weight * abs(NdotL) / PI;
     // GGX has support only on the reflection hemisphere.
-    if NdotL <= 0.0 || diffuse_weight == 1.0 || material.roughness <= MIRROR_ROUGHNESS_THRESHOLD { return diffuse_pdf; }
-    let TBN = orthonormalize(world_normal);
-    let wo_tangent = transpose(TBN) * wo;
-    let wi_tangent = transpose(TBN) * wi;
-    return diffuse_pdf + (1.0 - diffuse_weight) * ggx_vndf_pdf(wo_tangent, wi_tangent, material.roughness);
+    if diffuse_weight == 1.0 { return diffuse_pdf; }
+    return diffuse_pdf + (1.0 - diffuse_weight) * specular_brdf_pdf(wo, wi, world_normal, material.roughness);
+}
+
+// Conditional density when only the reflection lobe has a continuation ray.
+// The caller supplies a shading normal facing the outgoing direction.
+fn specular_brdf_pdf(wo: vec3f, wi: vec3f, normal: vec3f, roughness: f32) -> f32 {
+    if roughness <= MIRROR_ROUGHNESS_THRESHOLD || dot(normal, wo) < 0.0001 || dot(normal, wi) <= 0.0 { return 0.0; }
+    let to_tangent = transpose(orthonormalize(normal));
+    return ggx_vndf_pdf(to_tangent * wo, to_tangent * wi, roughness);
 }

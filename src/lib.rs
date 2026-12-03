@@ -75,6 +75,23 @@ pub struct SolarikPlugins;
 #[extract_app(bevy_render::RenderApp)]
 pub struct SolarikSamplingSeed(pub u32);
 
+/// Two timestamp slots for a diagnostic capture of this render-world view's lighting pass.
+/// Insert on the render entity when the device supports pass-boundary timestamps.
+#[cfg(feature = "graphics_debug")]
+#[derive(bevy_ecs::component::Component)]
+pub struct SolarikPassTimestamps(pub wgpu::QuerySet);
+
+#[cfg(feature = "graphics_debug")]
+impl SolarikPassTimestamps {
+    fn writes(&self) -> wgpu::ComputePassTimestampWrites<'_> {
+        wgpu::ComputePassTimestampWrites {
+            query_set: &self.0,
+            beginning_of_pass_write_index: Some(0),
+            end_of_pass_write_index: Some(1),
+        }
+    }
+}
+
 impl SolarikSamplingSeed {
     pub(crate) fn offset(self) -> u32 {
         self.0.wrapping_mul(0x9e37_79b9)

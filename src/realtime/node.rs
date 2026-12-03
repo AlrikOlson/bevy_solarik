@@ -218,8 +218,20 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     #[cfg(feature = "graphics_debug")] query_capture: Option<
         Res<super::query_capture::PrimaryQueryCapture>,
     >,
+    #[cfg(feature = "graphics_debug")] timestamps: Query<&crate::SolarikPassTimestamps>,
     mut ctx: RenderContext,
 ) {
+    #[cfg(feature = "graphics_debug")]
+    let timestamp_writes = if PRIMARY {
+        None
+    } else {
+        timestamps
+            .get(view.entity())
+            .ok()
+            .map(crate::SolarikPassTimestamps::writes)
+    };
+    #[cfg(not(feature = "graphics_debug"))]
+    let timestamp_writes = None;
     #[cfg(any(not(feature = "dlss"), feature = "force_disable_dlss"))]
     let (
         solarik_lighting,
@@ -454,7 +466,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
 
     let mut pass = command_encoder.begin_compute_pass(&ComputePassDescriptor {
         label: Some("solarik_lighting"),
-        timestamp_writes: None,
+        timestamp_writes,
     });
 
     let dx = solarik_lighting_resources.view_size.x.div_ceil(8);

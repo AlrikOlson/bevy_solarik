@@ -1,3 +1,5 @@
+mod vanity;
+
 use super::Result;
 use bevy::{
     asset::RenderAssetUsages,
@@ -15,6 +17,7 @@ pub const RADIANCE: [f32; 3] = [8.0, 2.0, 0.5];
 pub enum Subject {
     Calibration,
     Desk,
+    Vanity,
 }
 
 impl Subject {
@@ -22,6 +25,7 @@ impl Subject {
         match self {
             Self::Calibration => "calibration",
             Self::Desk => "desk",
+            Self::Vanity => "vanity",
         }
     }
 
@@ -29,6 +33,7 @@ impl Subject {
         match self {
             Self::Calibration => (Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO, 45.0),
             Self::Desk => (Vec3::new(1.85, 1.55, 3.25), Vec3::new(0.0, 0.74, 0.0), 35.0),
+            Self::Vanity => (Vec3::new(0.32, 1.27, 2.40), Vec3::new(0.0, 1.02, 0.0), 48.0),
         }
     }
 }
@@ -101,6 +106,7 @@ pub fn setup(world: &mut World, subject: Subject) -> Result<usize> {
             place(world, &mesh, &glow, Transform::IDENTITY);
         }
         Subject::Desk => desk(world)?,
+        Subject::Vanity => vanity::setup(world)?,
     }
     Ok(world
         .query_filtered::<Entity, (With<SceneObject>, With<RaytracingMesh3d>)>()

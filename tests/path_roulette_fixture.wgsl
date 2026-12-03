@@ -77,6 +77,15 @@ fn evaluate_brdf(wo: vec3f, wi: vec3f, n: vec3f, m: Material) -> vec3f { return 
 fn evaluate_and_sample_brdf(wo: vec3f, n: vec3f, m: Material, rng: ptr<function,u32>) -> Scatter {
     return Scatter(n, m.base_color, 0.125, m.roughness, false);
 }
+// These controls prescribe a scattering weight or an absorbing endpoint.
+fn sample_brdf_lobes(wo:vec3f, n:vec3f, m:Material, specular_only:bool, rng:ptr<function,u32>) -> Scatter {
+    return evaluate_and_sample_brdf(wo, n, m, rng);
+}
+fn view_facing_normal(n:vec3f, wo:vec3f) -> vec3f { return n; }
+fn sample_cosine_hemisphere(n:vec3f, rng:ptr<function,u32>) -> vec3f { return n; }
+fn evaluate_diffuse_brdf(wo:vec3f, wi:vec3f, n:vec3f, m:Material) -> vec3f { return vec3f(0); }
+fn evaluate_specular_brdf(wo:vec3f, wi:vec3f, n:vec3f, m:Material) -> vec3f { return vec3f(0); }
+fn specular_brdf_pdf(wo:vec3f, wi:vec3f, n:vec3f, roughness:f32) -> f32 { return 0.0; }
 fn get_cell_size(p: vec3f, eye: vec3f, rng: ptr<function,u32>) -> f32 { return 1000.0; }
 fn query_world_cache(p: vec3f, n: vec3f, eye: vec3f, t: f32, life: u32, rng: ptr<function,u32>) -> vec3f { return vec3f(0.0); }
 fn shade_surface_scattering(hit: ResolvedRayHitFull, wo: vec3f, rng: ptr<function,u32>) -> vec3f { return vec3f(0.0); }

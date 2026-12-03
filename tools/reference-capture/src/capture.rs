@@ -1,5 +1,5 @@
 use super::{
-    Result,
+    Result, SamplingBudget,
     scene::{self, SceneObject, Subject},
 };
 use bevy::{
@@ -51,6 +51,7 @@ pub struct Renderer {
     queue: RenderQueue,
     pub adapter: Value,
     errors: mpsc::Receiver<String>,
+    timer: Option<crate::gpu_time::LightingGpuTimer>,
 }
 pub struct CameraRun {
     camera: Entity,
@@ -62,6 +63,7 @@ pub struct CameraRun {
 pub struct Film {
     pub pixels: Vec<[f32; 4]>,
     pub frame_ms: Vec<f64>,
+    pub lighting_gpu_ms: Option<Vec<f64>>,
     pub display_rgba: Vec<u8>,
 }
 
@@ -117,6 +119,7 @@ impl Renderer {
         if modes.contains(&Mode::Reference) {
             app.add_plugins(PathtracingPlugin);
         }
+        let timer = crate::gpu_time::LightingGpuTimer::new(&device, &queue);
         app.finish();
         app.cleanup();
         let (send, errors) = mpsc::channel();
@@ -131,6 +134,7 @@ impl Renderer {
             queue,
             adapter,
             errors,
+            timer,
         })
     }
 
@@ -222,6 +226,14 @@ impl Renderer {
             {
                 ready_frames += 1;
                 if ready_frames == 2 {
+                    if let (Some(timer), Some(view)) = (&self.timer, self.render_entity(run.camera))
+                    {
+                        self.app
+                            .sub_app_mut(RenderApp)
+                            .world_mut()
+                            .entity_mut(view)
+                            .insert(bevy_solarik::SolarikPassTimestamps(timer.queries.clone()));
+                    }
                     return Ok(run);
                 }
             } else {
@@ -262,15 +274,21 @@ impl Renderer {
         }
     }
 
-    pub fn measure(&mut self, run: &CameraRun, seed: u32, samples: u32) -> Result<Film> {
+    pub fn measure(&mut self, run: &CameraRun, seed: u32, budget: SamplingBudget) -> Result<Film> {
+        if matches!(budget, SamplingBudget::LightingMilliseconds(_)) && self.timer.is_none() {
+            return Err("a GPU-time budget requires pass-boundary timestamp support".into());
+        }
         self.app
             .world_mut()
             .entity_mut(run.camera)
             .insert(SolarikSamplingSeed(seed));
         let mut frame_ms = Vec::new();
+        let mut lighting_gpu_ms = self.timer.as_ref().map(|_| Vec::new());
         let mut pixels = Vec::<[f32; 4]>::new();
         let mut count = 0;
-        for _ in 0..samples + 240 {
+        let mut elapsed_gpu_ms = 0.0;
+        let mut idle_frames = 0;
+        while idle_frames < 240 {
             let elapsed = self.frame()?;
             let world = self.app.sub_app(RenderApp).world();
             if world
@@ -281,6 +299,7 @@ impl Renderer {
             {
                 return Err("scene changed during the measurement".into());
             }
+            idle_frames += 1;
             let Some(n) = self.sample_count(run) else {
                 continue;
             };
@@ -292,17 +311,35 @@ impl Renderer {
                     format!("{} skipped a sample ({} to {})", run.mode.name(), count, n).into(),
                 );
             }
-            frame_ms.push(elapsed);
+            idle_frames = 0;
             count = n;
+            frame_ms.push(elapsed);
+            if let (Some(timer), Some(times)) = (&self.timer, &mut lighting_gpu_ms) {
+                if let Some(ms) = timer.milliseconds(&self.device, &self.queue)? {
+                    elapsed_gpu_ms += ms;
+                    times.push(ms);
+                } else if matches!(budget, SamplingBudget::LightingMilliseconds(_)) {
+                    return Err("the adapter returned an unusable lighting pass timestamp".into());
+                } else {
+                    lighting_gpu_ms = None;
+                }
+            }
+            let complete = match budget {
+                SamplingBudget::Samples(target) => count == target,
+                SamplingBudget::LightingMilliseconds(target) => elapsed_gpu_ms >= target,
+            };
+            if !complete && count == 65_536 {
+                return Err("GPU budget exceeds 65,536 samples per seed".into());
+            }
             let view = self
                 .render_entity(run.camera)
                 .ok_or("camera lost its render entity")?;
             match run.mode {
-                Mode::Reference if count == samples => {
+                Mode::Reference if complete => {
                     let (texture, _) =
                         reference_film(world, view).ok_or("missing reference film")?;
                     pixels = read_texture(&self.device, &self.queue, texture.texture())?;
-                    if pixels.iter().any(|p| p[3] != samples as f32) {
+                    if pixels.iter().any(|p| p[3] != count as f32) {
                         return Err("GPU film count disagrees with completed dispatch count".into());
                     }
                 }
@@ -324,7 +361,7 @@ impl Renderer {
                 }
                 _ => {}
             }
-            if count == samples {
+            if complete {
                 let target = world
                     .resource::<RenderAssets<GpuImage>>()
                     .get(&run.display)
@@ -333,11 +370,16 @@ impl Renderer {
                 return Ok(Film {
                     pixels,
                     frame_ms,
+                    lighting_gpu_ms,
                     display_rgba,
                 });
             }
         }
-        Err(format!("{} recorded {count}/{samples} samples", run.mode.name()).into())
+        Err(format!(
+            "{} stalled after {count} completed samples",
+            run.mode.name()
+        )
+        .into())
     }
 
     pub fn finish(&mut self, run: CameraRun) -> Result<()> {

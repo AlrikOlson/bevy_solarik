@@ -8,7 +8,7 @@ cargo run --locked -p solarik-reference -- --out target/reference-capture
 
 The default run uses 256 × 160 pixels, 16 samples per seed, and seeds 17 and 811. Each camera has fixed position, perspective, exposure and seed. The output directory must be new. Images become visible at that path after the run finishes and the manifest has been written.
 
-The CLI accepts `--scene calibration|desk|all`, `--mode reference|realtime|both`, `--size WIDTHxHEIGHT`, `--samples N` and `--seeds N,N,...`. Supply at least two different seeds. For an existing game camera, insert `SolarikSamplingSeed(seed)` to choose its sampling sequence. A changed seed starts a fresh history for that camera.
+The CLI accepts `--scene calibration|desk|vanity|all`, `--mode reference|realtime|both`, `--size WIDTHxHEIGHT`, either `--samples N` or `--gpu-ms N`, and `--seeds N,N,...`. The optional vanity has two facing dressing-room mirrors for testing deep reflections. Supply at least two different seeds. For an existing game camera, insert `SolarikSamplingSeed(seed)` to choose its sampling sequence. A changed seed starts a fresh history for that camera.
 
 ## Reading a capture
 
@@ -21,7 +21,7 @@ The CLI accepts `--scene calibration|desk|all`, `--mode reference|realtime|both`
 
 The reference RGB comes from its RGBA32F accumulation film. The exporter checks that **every GPU pixel** reports the requested path count in alpha. For realtime, it reads Bevy’s RGBA16F main texture after each completed lighting pass and divides RGB by the camera exposure. Its exported count is the number of frames contributing to the arithmetic mean. ReSTIR reuses and correlates samples between those frames.
 
-Warm-up waits for every expected mesh in the top-level ray-tracing acceleration structure, a bound scene and a successful lighting dispatch. Each seed then starts fresh. Timings cover one app update through completion of its GPU work, excluding the subsequent export readback and file encoding. The reference and realtime cameras render in separate runs through the same app and device. Hardware timings also depend on resolution, driver and scene content.
+Warm-up waits for every expected mesh in the top-level ray-tracing acceleration structure, a bound scene and a successful lighting dispatch. Each seed then starts fresh. Timings cover one app update through completion of its GPU work, excluding the subsequent export readback and file encoding. The reference and realtime cameras render in separate runs through the same app and device. The optional `lighting_gpu_ms` array measures the reference compute pass or the complete realtime base lighting compute pass with hardware timestamps. Rasterization, the primary transparent compositor and CPU preparation are outside these pass timings. A time budget stops each seed on the first completed pass that reaches the requested sum. The sample count and elapsed time show the actual work. Sample-limited captures also work on devices without usable timestamps. [Equal-time mirror comparison](glossy-cache.md).
 
 ## Drafting lamp
 

@@ -134,7 +134,7 @@ survival event. Using the strongest RGB channel also let all 4,096 unit-blue
 paths survive the first bounce, up from 296. Starting at the third scattering
 event, a 95% ceiling allows lossless reference paths to terminate. The
 three-event reference control returned a mean of 1.00021 against an expected
-one. The realtime glossy path ended at its existing third-vertex cache lookup.
+one. At that revision, the realtime glossy path ended at its third-vertex cache lookup. The current glossy path continues along the reflected direction. [Dressing-room mirror measurements](glossy-cache.md).
 A second run using Mesa Lavapipe 26.3.1 (software Vulkan) produced byte-identical
 floating-point captures for both integrators.
 Peak-channel roulette is described in [PBRT](https://pbr-book.org/4ed/Light_Transport_I_Surface_Reflection/A_Better_Path_Tracer).

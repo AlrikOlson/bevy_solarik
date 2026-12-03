@@ -78,8 +78,7 @@ Reaching that cap discards remaining energy rather than treating glass as diffus
 ## Realtime glossy paths
 
 The glossy path uses the same glass-aware traversal and thin-pane sampler.
-Glass does not consume any of its three opaque bounces; each consecutive chain
-is capped at 32 glass interactions. A delta reflection owns subsequent emission,
+The path counts glass separately from opaque hits. Up to 32 consecutive glass interactions fit within its 99-query traversal budget. [Opaque budgets and mirror comparison](glossy-cache.md). A delta reflection owns subsequent emission,
 while straight transmission retains the previous light-sampling competition,
 including the primary ReSTIR DI ownership rule. Black transmitted throughput
 terminates immediately. Reference, glossy, ReSTIR DI and cache direct-light shadows now use the

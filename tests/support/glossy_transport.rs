@@ -10,7 +10,12 @@ pub fn source(with_guides: bool) -> String {
     let module = functions(
         include_str!("../../src/realtime/specular_gi.wesl"),
         defines,
-        &["trace_glossy_path", "emissive_mis_weight"],
+        &[
+            "trace_glossy_path",
+            "emissive_mis_weight",
+            "cached_diffuse_scattering",
+            "sample_glossy_direct",
+        ],
     );
     let glass = include_str!("../../src/scene/thin_glass.wesl");
     let roulette = include_str!("../../src/scene/path_roulette.wesl");

@@ -59,9 +59,7 @@ fn check_patches(entry: &str, colors: &[[f32; 4]], counts: &[u32], failures: &mu
                 *sum += f64::from(*value) / f64::from(WIDTH);
             }
         }
-        // The glossy path terminates in a black cache at vertex three.
-        let bounded = entry == "glossy_control" && bounces == 3;
-        let expected = if bounded { [0.0; 3] } else { weight };
+        let expected = weight;
         let correct_mean = mean
             .iter()
             .zip(expected)
@@ -70,9 +68,7 @@ fn check_patches(entry: &str, colors: &[[f32; 4]], counts: &[u32], failures: &mu
             .iter()
             .filter(|count| **count == bounces + 1)
             .count();
-        let correct_visits = if bounded {
-            patch_counts.iter().all(|count| *count == 3)
-        } else if bounces == 3 {
+        let correct_visits = if bounces == 3 {
             // Bright paths eventually face roulette in the unbounded integrator.
             (1..WIDTH as usize).contains(&escaped)
         } else {

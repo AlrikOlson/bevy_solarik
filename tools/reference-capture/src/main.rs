@@ -1,5 +1,6 @@
 //! Capture the reference film and the realtime HDR target through Bevy's game-facing plugins.
 mod capture;
+mod gpu_time;
 mod output;
 mod scene;
 
@@ -19,18 +20,24 @@ use std::{
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const USAGE: &str = concat!(
-    "solarik-reference --out DIRECTORY [--scene calibration|desk|all] ",
-    "[--mode reference|realtime|both] [--size WIDTHxHEIGHT] [--samples N] ",
-    "[--seeds 17,811,...]\nDefaults: both scenes and renderers, 256x160, ",
+    "solarik-reference --out DIRECTORY [--scene calibration|desk|vanity|all] ",
+    "[--mode reference|realtime|both] [--size WIDTHxHEIGHT] [--samples N | --gpu-ms N] ",
+    "[--seeds 17,811,...]\nDefaults: calibration and desk, both renderers, 256x160, ",
     "16 samples, two seeds (17,811). Output must be a new directory."
 );
+
+#[derive(Clone, Copy)]
+enum SamplingBudget {
+    Samples(u32),
+    LightingMilliseconds(f64),
+}
 
 struct Options {
     out: PathBuf,
     scenes: Vec<Subject>,
     modes: Vec<Mode>,
     size: UVec2,
-    samples: u32,
+    budget: SamplingBudget,
     seeds: Vec<u32>,
 }
 impl Options {
@@ -40,7 +47,7 @@ impl Options {
         let mut scenes = vec![Subject::Calibration, Subject::Desk];
         let mut modes = vec![Mode::Reference, Mode::Realtime];
         let mut size = UVec2::new(256, 160);
-        let mut samples = 16;
+        let mut budget = None;
         let mut seeds = vec![17, 811];
         while let Some(key) = args.next() {
             if key == "--help" || key == "-h" {
@@ -56,7 +63,8 @@ impl Options {
                     scenes = match value.as_str() {
                         "calibration" => vec![Subject::Calibration],
                         "desk" => vec![Subject::Desk],
-                        "all" => vec![Subject::Calibration, Subject::Desk],
+                        "vanity" => vec![Subject::Vanity],
+                        "all" => vec![Subject::Calibration, Subject::Desk, Subject::Vanity],
                         _ => return Err("unknown scene".into()),
                     }
                 }
@@ -75,11 +83,23 @@ impl Options {
                         return Err("dimensions must be in 8..=4096".into());
                     }
                 }
-                "--samples" => {
-                    samples = value.parse()?;
-                    if !(1..=65536).contains(&samples) {
-                        return Err("samples must be in 1..=65536".into());
+                "--samples" | "--gpu-ms" => {
+                    if budget.is_some() {
+                        return Err("choose one sampling budget".into());
                     }
+                    budget = Some(if key == "--samples" {
+                        let samples = value.parse()?;
+                        if !(1..=65536).contains(&samples) {
+                            return Err("samples must be in 1..=65536".into());
+                        }
+                        SamplingBudget::Samples(samples)
+                    } else {
+                        let ms: f64 = value.parse()?;
+                        if !ms.is_finite() || ms <= 0.0 {
+                            return Err("GPU time must be positive and finite".into());
+                        }
+                        SamplingBudget::LightingMilliseconds(ms)
+                    });
                 }
                 "--seeds" => {
                     seeds = value
@@ -100,7 +120,7 @@ impl Options {
             scenes,
             modes,
             size,
-            samples,
+            budget: budget.unwrap_or(SamplingBudget::Samples(16)),
             seeds,
         }))
     }
@@ -150,15 +170,11 @@ fn main() -> Result<()> {
             let run = renderer.start(subject, mode, options.size, warm_seed)?;
             let mut replicates = Replicates::default();
             for &seed in &options.seeds {
-                let film = renderer.measure(&run, seed, options.samples)?;
+                let film = renderer.measure(&run, seed, options.budget)?;
+                let samples = film.frame_ms.len() as u32;
                 let stem = format!("{}-{}-{seed}", subject.name(), mode.name());
                 let control = if subject == Subject::Calibration {
-                    Some(output::calibration(
-                        &film,
-                        options.size,
-                        options.samples,
-                        mode,
-                    )?)
+                    Some(output::calibration(&film, options.size, samples, mode)?)
                 } else {
                     None
                 };
@@ -177,7 +193,7 @@ fn main() -> Result<()> {
                     "scene": subject.name(),
                     "renderer": mode.name(),
                     "seed": seed,
-                    "samples": options.samples,
+                    "samples": samples,
                     "eye": eye.to_array(),
                     "look_at": look.to_array(),
                     "vertical_fov_degrees": fov,
@@ -194,8 +210,13 @@ fn main() -> Result<()> {
             renderer.finish(run)?;
         }
     }
+    let budget = match options.budget {
+        SamplingBudget::Samples(n) => json!({ "samples_per_seed": n }),
+        SamplingBudget::LightingMilliseconds(ms) => json!({ "lighting_gpu_ms_per_seed": ms }),
+    };
     let manifest = json!({
         "schema": 1,
+        "budget": budget,
         "adapter": renderer.adapter,
         "source_checkout": revision,
         "dimensions": options.size.to_array(),
@@ -205,6 +226,7 @@ fn main() -> Result<()> {
         "reference_samples": "per-pixel path count from RGBA32Float accumulation alpha, UINT in EXR",
         "realtime_samples": "count of completed base lighting frames in the exported temporal mean; RGB read from RGBA16Float before display mapping and divided by camera exposure",
         "timing": "wall milliseconds for one Bevy app update plus GPU queue completion, excluding capture readback and encoding; modes run separately",
+        "lighting_gpu_time": "hardware pass-boundary timestamps for the reference compute pass or the realtime base lighting compute pass; null on adapters without timestamp queries",
         "display_frame": "final frame from the actual RGBA8 sRGB camera target, Tonemapping::None, dithering disabled",
         "preview": "per-channel Reinhard x/(1+x), then sRGB transfer",
         "images": images,

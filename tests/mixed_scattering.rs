@@ -99,17 +99,18 @@ fn diffuse_cap(mu: f64) -> f64 {
 }
 
 // Hemispherical integral of isotropic GGX with correlated Smith visibility at normal view.
-fn rough_specular_albedo(f0: f64) -> f64 {
+fn rough_specular_albedo(f0: f64, lower_cosine: f64, upper_cosine: f64) -> f64 {
     const BINS: usize = 8192;
     let a2 = 0.25_f64.powi(2);
     (0..BINS)
         .map(|i| {
-            let mu = (i as f64 + 0.5) / BINS as f64;
+            let mu = lower_cosine + (upper_cosine - lower_cosine) * (i as f64 + 0.5) / BINS as f64;
             let h2 = (1.0 + mu) / 2.0;
             let d_times_pi = a2 / (1.0 + (a2 - 1.0) * h2).powi(2);
             let visibility = 0.5 / (mu + ((1.0 - a2) * mu * mu + a2).sqrt());
             let fresnel = f0 + (1.0 - f0) * (1.0 - h2.sqrt()).powi(5);
-            2.0 * d_times_pi * visibility * fresnel * mu / BINS as f64
+            2.0 * d_times_pi * visibility * fresnel * mu * (upper_cosine - lower_cosine)
+                / BINS as f64
         })
         .sum()
 }
@@ -124,7 +125,7 @@ fn oracle(metal: f64, lighting: usize, specular_only: bool) -> [f64; 3] {
     BASE.map(|color| {
         let f0 = (1.0 - metal) * 0.04 + metal * color;
         let specular = if lighting == ROUGH_SKY {
-            rough_specular_albedo(f0)
+            rough_specular_albedo(f0, 0.0, 1.0)
         } else if upper == 1.0 {
             f0
         } else {
@@ -226,6 +227,112 @@ fn mixed_scattering_gpu() {
     assert!(failures.is_empty(), "{adapter}\n{}", failures.join("\n"));
     if std::env::var_os("SOLARIK_MIXED_PREVIEW").is_some() {
         render_material_preview();
+    }
+}
+
+// Rotating the environment around the surface normal preserves the diffuse integral.
+// At this viewing angle the mirror ray sees either twice unit radiance or zero.
+#[test]
+#[ignore = "requires a compute adapter with read-write RGBA32Float storage"]
+fn glossy_cache_preserves_direction_and_material() {
+    let mut patches = Vec::new();
+    for (relays, mode) in [(0, 0), (2, 0), (128, 0), (128, 1), (128, 3)] {
+        for metallic in METALS {
+            for sky in [0, 1] {
+                patches.extend([[metallic.to_bits(), sky, relays, mode]; REPLICAS]);
+            }
+        }
+    }
+    // A real cosine-sampled first diffuse hit must trigger early termination at hit two.
+    patches.extend([[0, 0, 0, 4]; REPLICAS]);
+    let (adapter, frames) = futures_lite::future::block_on(transport_capture::render(
+        shader(),
+        &["cache_directional_control"],
+        WIDTH,
+        &patches,
+        Mat4::IDENTITY,
+        Vec3::new(0.0, 0.0, 0.5),
+        "SOLARIK_CACHE_CAPTURE",
+    ));
+    let frame = &frames[0];
+    let samples = WIDTH as usize * REPLICAS;
+    let mut failures = Vec::new();
+    for (case, pixels) in frame.colors.chunks_exact(samples).enumerate() {
+        let [metal_bits, sky, relays, mode] = patches[case * REPLICAS];
+        if mode == 4 {
+            let reached = pixels.iter().filter(|p| p[0] == 2.0).count();
+            assert!(reached > samples * 9 / 10);
+            assert!(pixels.iter().all(|p| p[0] == 0.0 || p[0] == 2.0));
+            continue;
+        }
+        let metallic = f64::from(f32::from_bits(metal_bits));
+        let max_queries = frame.visits[case * samples..(case + 1) * samples]
+            .iter()
+            .max()
+            .copied()
+            .unwrap();
+        let limit = match mode {
+            1 => 8,  // Broad primary reflection.
+            3 => 99, // A row of clear panes between mirrors.
+            _ => 24,
+        };
+        let expected_queries = (relays + 2).min(limit);
+        let rgb: [f64; 3] = core::array::from_fn(|c| {
+            pixels.iter().map(|p| f64::from(p[c])).sum::<f64>() / samples as f64
+        });
+        let expected = BASE.map(|base| {
+            if relays >= limit {
+                return 0.0;
+            }
+            let f0 = (1.0 - metallic) * 0.04 + metallic * base;
+            let fresnel = f0 + (1.0 - f0) * (1.0 - 0.75_f64.sqrt()).powi(5);
+            let diffuse = base * (1.0 - metallic) * (1.0 - fresnel) * (1.0 - f0) * 20.0 / 21.0;
+            diffuse + if sky == 0 { 2.0 * fresnel } else { 0.0 }
+        });
+        if max_queries != expected_queries
+            || rgb.iter().zip(expected).any(|(x, y)| (x - y).abs() > 0.012)
+        {
+            failures.push(format!("relays {relays}, metallic {metallic}, sky {sky}: {rgb:.5?} vs {expected:.5?}; longest path {max_queries} vs {expected_queries}"));
+        }
+    }
+    assert!(failures.is_empty(), "{adapter}\n{}", failures.join("\n"));
+}
+
+// Only the diffuse part uses the isotropic cell. The rough specular part still sees
+// the finite light through its own NEE and continuation densities, including panes.
+#[test]
+#[ignore = "requires a compute adapter with read-write RGBA32Float storage"]
+fn rough_cache_endpoint_owns_each_finite_light_once() {
+    let mut patches = Vec::new();
+    for metal in METALS {
+        for light in 1..=5 {
+            patches.extend([[metal.to_bits(), light, 0, 2]; REPLICAS]);
+        }
+    }
+    let (adapter, frames) = futures_lite::future::block_on(transport_capture::render(
+        shader(),
+        &["cache_directional_control"],
+        WIDTH,
+        &patches,
+        Mat4::IDENTITY,
+        Vec3::new(0.0, 0.0, 0.5),
+        "SOLARIK_CACHE_FINITE_CAPTURE",
+    ));
+    let count = WIDTH as usize * REPLICAS;
+    for (case, pixels) in frames[0].colors.chunks_exact(count).enumerate() {
+        let [metal_bits, source, _, _] = patches[case * REPLICAS];
+        let metal = f64::from(f32::from_bits(metal_bits));
+        let (lo, hi) = if source == 4 { (0.4, 0.8) } else { (0.8, 1.0) };
+        for (channel, base) in BASE.into_iter().enumerate() {
+            let f0 = (1.0 - metal) * 0.04 + metal * base;
+            let diffuse = base * (1.0 - metal) * (1.0 - f0).powi(2) * 20.0 / 21.0;
+            let expected = diffuse * (hi * hi - lo * lo) + rough_specular_albedo(f0, lo, hi);
+            let actual = pixels.iter().map(|p| f64::from(p[channel])).sum::<f64>() / count as f64;
+            assert!(
+                (expected - actual).abs() < 0.012,
+                "{adapter} light {source} metallic {metal} channel {channel}: {actual} vs {expected}"
+            );
+        }
     }
 }
 

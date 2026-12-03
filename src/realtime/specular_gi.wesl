@@ -11,12 +11,15 @@ import bevy_pbr::render::pbr_functions::calculate_diffuse_color;
 import bevy_pbr::render::pbr_functions::calculate_F0;
 import bevy_pbr::render::utils::rand_f;
 import bevy_pbr::render::utils::rand_u;
-import bevy_render::maths::PI;
+import bevy_pbr::render::utils::sample_cosine_hemisphere;
 import bevy_render::view::View;
 import bevy_solarik::scene::brdf::evaluate_brdf;
 import bevy_solarik::scene::brdf::evaluate_specular_brdf;
 import bevy_solarik::scene::brdf::sample_specular_brdf;
-import bevy_solarik::scene::brdf::evaluate_and_sample_brdf;
+import bevy_solarik::scene::brdf::sample_brdf_lobes;
+import bevy_solarik::scene::brdf::evaluate_diffuse_brdf;
+import bevy_solarik::scene::brdf::specular_brdf_pdf;
+import bevy_solarik::scene::brdf::view_facing_normal;
 import bevy_solarik::scene::brdf::evaluate_brdf_pdf;
 import bevy_solarik::scene::brdf::has_continuous_scattering;
 import bevy_solarik::realtime::surface_path::shade_surface_scattering;
@@ -138,9 +141,18 @@ fn trace_glossy_path(pixel_id: vec2<u32>, primary_surface: ResolvedGPixel, initi
     var psr_finished = false;
 }
 
-    // Three opaque bounces; thin panes have their own bounded budget.
-    for (var i = 0u; i < 3u;) {
-        // Trace ray
+    // At the third opaque hit (or earlier for a wide footprint), only the diffuse
+    // lobe moves into the irradiance cache. Reflections keep their direction.
+    let max_glossy_hits = 8u;
+    let max_mirror_hits = 24u;
+    // Preserve the previous worst-case traversal allowance: three opaque hits,
+    // each preceded by at most 32 thin interactions. A long mirror chain shares it.
+    let max_segments = 3u * (32u + 1u);
+    var segments = 0u;
+    var sharp_chain = initial_is_delta;
+    var cache_diffuse = false;
+    for (var i = 0u; i < max_mirror_hits && segments < max_segments;) {
+        segments += 1u;
         let ray = trace_glass_ray(ray_origin, wi, RAY_T_MIN, ray_max_distance());
         radiance += throughput * analytic_light_radiance(ray_origin, wi,
             select(ray.t, ray_max_distance(), scene_hit_is_miss(ray)), analytic_owned, previous_scatter_position);
@@ -234,30 +246,28 @@ fn trace_glossy_path(pixel_id: vec2<u32>, primary_surface: ResolvedGPixel, initi
             break;
         }
 
-        // Terminate path in the world cache if the ray is long enough and the path spread is large enough
-        var rng_copy = *rng;
-        let world_cache_cell_size = get_cell_size(ray_hit.world_position, view.world_position, &rng_copy);
-        let ray_longer_than_cell = ray.t > sqrt(3.0) * world_cache_cell_size;
-
-        if i == 2u || (ray_longer_than_cell && path_roughness > DIFFUSE_GI_REUSE_ROUGHNESS_THRESHOLD) {
-            let diffuse_brdf = ray_hit.material.base_color / PI;
-            radiance += throughput * diffuse_brdf * query_world_cache(ray_hit.world_position, ray_hit.geometric_world_normal, view.world_position, ray.t, WORLD_CACHE_CELL_LIFETIME, rng);
-            break;
-        } else if has_continuous_scattering(ray_hit.material) {
-            // Sample direct lighting (NEE)
-            let shadow_sample = sample_random_light_transmitted(ray_hit.world_position,
-                ray_hit.world_normal, ray_hit.geometric_world_normal, rng);
-            let direct_lighting = shadow_sample.light;
-            let direct_lighting_brdf = evaluate_brdf(wo, direct_lighting.wi, ray_hit.world_normal, ray_hit.material);
-            var mis_weight = 1.0;
-            if direct_lighting.brdf_rays_can_hit {
-                let pdf = evaluate_brdf_pdf(wo, direct_lighting.wi, ray_hit.world_normal, ray_hit.material);
-                mis_weight = power_heuristic(direct_lighting.solid_angle_pdf, pdf * shadow_sample.continuation_probability);
-            }
-            radiance += throughput * mis_weight * direct_lighting.radiance * direct_lighting.inverse_pdf * direct_lighting_brdf;
+        if i >= 2u {
+            cache_diffuse = true;
+        } else if !cache_diffuse && path_roughness > DIFFUSE_GI_REUSE_ROUGHNESS_THRESHOLD {
+            var rng_copy = *rng;
+            let cell_size = get_cell_size(ray_hit.world_position, view.world_position, &rng_copy);
+            cache_diffuse = ray.t > sqrt(3.0) * cell_size;
+        }
+        if cache_diffuse {
+            radiance += throughput * cached_diffuse_scattering(ray_hit, wo, ray.t, rng);
         }
 
-        let next = evaluate_and_sample_brdf(wo, ray_hit.world_normal, ray_hit.material, rng);
+        // Only an uninterrupted sharp reflection can resolve nested mirror images.
+        let sharp_surface = ray_hit.material.roughness <= MIRROR_ROUGHNESS_THRESHOLD;
+        let limit = select(max_glossy_hits, max_mirror_hits, sharp_chain && sharp_surface);
+        let last = i + 1u >= limit || segments == max_segments;
+        let direct = select(has_continuous_scattering(ray_hit.material),
+            ray_hit.material.roughness > MIRROR_ROUGHNESS_THRESHOLD, cache_diffuse);
+        if direct {
+            radiance += throughput * sample_glossy_direct(ray_hit, wo, cache_diffuse, last, rng);
+        }
+        if last { break; }
+        let next = sample_brdf_lobes(wo, ray_hit.world_normal, ray_hit.material, cache_diffuse, rng);
         throughput *= next.throughput;
         if all(throughput <= vec3(0.0)) { break; }
 @if(RAY_MATERIAL_FOOTPRINTS) {
@@ -269,6 +279,7 @@ fn trace_glossy_path(pixel_id: vec2<u32>, primary_surface: ResolvedGPixel, initi
         path_roughness += next.sampled_roughness;
         previous_scatter_position = ray_hit.world_position;
         delta_reflection = next.is_delta;
+        sharp_chain = sharp_chain && next.is_delta;
         analytic_owned = next.is_delta;
         i += 1u;
 
@@ -276,6 +287,39 @@ fn trace_glossy_path(pixel_id: vec2<u32>, primary_surface: ResolvedGPixel, initi
     }
 
     return radiance;
+}
+
+// The cell stores cosine-integrated incident radiance (irradiance). Under its
+// direction-independent approximation, a cosine sample integrates the actual
+// coated diffuse BRDF. evaluate_diffuse_brdf already includes the cosine and 1/pi.
+fn cached_diffuse_scattering(hit: ResolvedRayHitFull, wo: vec3f, ray_t: f32, rng: ptr<function, u32>) -> vec3f {
+    if hit.material.metallic >= 1.0 || all(hit.material.base_color <= vec3f(0.0)) { return vec3f(0.0); }
+    let normal = view_facing_normal(hit.world_normal, wo);
+    let wi = sample_cosine_hemisphere(normal, rng);
+    let cosine = dot(normal, wi);
+    if cosine < 0.0001 { return vec3f(0.0); }
+    let diffuse = evaluate_diffuse_brdf(wo, wi, normal, hit.material) / cosine;
+    return diffuse * query_world_cache(hit.world_position, hit.geometric_world_normal,
+        view.world_position, ray_t, WORLD_CACHE_CELL_LIFETIME, rng);
+}
+
+fn sample_glossy_direct(hit: ResolvedRayHitFull, wo: vec3f, specular_only: bool, last: bool, rng: ptr<function, u32>) -> vec3f {
+    let shadow = sample_random_light_transmitted(hit.world_position, hit.world_normal, hit.geometric_world_normal, rng);
+    let light = shadow.light;
+    let normal = view_facing_normal(hit.world_normal, wo);
+    var brdf: vec3f;
+    var pdf = 0.0;
+    let compete = light.brdf_rays_can_hit && !last;
+    if specular_only {
+        brdf = evaluate_specular_brdf(wo, light.wi, normal, hit.material);
+        if compete { pdf = specular_brdf_pdf(wo, light.wi, normal, hit.material.roughness); }
+    } else {
+        brdf = evaluate_brdf(wo, light.wi, normal, hit.material);
+        if compete { pdf = evaluate_brdf_pdf(wo, light.wi, normal, hit.material); }
+    }
+    var weight = 1.0;
+    if compete { weight = power_heuristic(light.solid_angle_pdf, pdf * shadow.continuation_probability); }
+    return weight * light.radiance * light.inverse_pdf * brdf;
 }
 
 fn emissive_mis_weight(delta: bool, i: u32, initial_roughness: f32, p_bounce: f32, ray_hit: ResolvedRayHitFull, previous_position: vec3<f32>) -> f32 {

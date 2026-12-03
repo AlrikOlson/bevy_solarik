@@ -79,8 +79,16 @@ pub fn pathtracer(
     view_uniforms: Res<ViewUniforms>,
     render_device: Res<RenderDevice>,
     mut reset_stats: Local<(u32, u32)>,
+    #[cfg(feature = "graphics_debug")] timestamps: Query<&crate::SolarikPassTimestamps>,
     mut ctx: RenderContext,
 ) {
+    #[cfg(feature = "graphics_debug")]
+    let timestamp_writes = timestamps
+        .get(view.entity())
+        .ok()
+        .map(crate::SolarikPassTimestamps::writes);
+    #[cfg(not(feature = "graphics_debug"))]
+    let timestamp_writes = None;
     let (mut history, view_target, view_uniform_offset) = view.into_inner();
 
     let Some(pathtracer_pipelines) = pathtracer_pipelines else {
@@ -112,7 +120,7 @@ pub fn pathtracer(
 
     let mut pass = command_encoder.begin_compute_pass(&ComputePassDescriptor {
         label: Some("pathtracer"),
-        timestamp_writes: None,
+        timestamp_writes,
     });
     let span = diagnostics.time_span(&mut pass, "pathtracer");
     pass.set_pipeline(pipeline);

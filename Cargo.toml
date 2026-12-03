@@ -27,7 +27,7 @@ zstd_c = ["bevy_image/zstd_c"]
 dlss = ["bevy_anti_alias/dlss"]
 force_disable_dlss = ["bevy_anti_alias/force_disable_dlss"]
 # Native capture probes; no systems or readbacks in default builds.
-graphics_debug = ["bevy_pbr/graphics_debug"]
+graphics_debug = ["bevy_pbr/graphics_debug", "dep:wgpu"]
 
 [patch.crates-io]
 wgpu-core = { path = "vendor/wgpu-core" }
@@ -44,6 +44,7 @@ wesl = { version = "0.6.0", features = ["naga-ext"] }
 serde_json = "1"
 
 [dependencies]
+wgpu = { version = "=30.0.1", default-features = false, optional = true }
 bevy_anti_alias = "0.20.0"
 bevy_app = "0.20.0"
 bevy_asset = "0.20.0"

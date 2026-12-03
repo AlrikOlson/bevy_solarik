@@ -75,7 +75,8 @@ pub fn statistics(film: &Film) -> Value {
         "mean_rgb": mean,
         "peak_channel": peak,
         "frame_ms_median": median,
-        "frame_ms": film.frame_ms
+        "frame_ms": film.frame_ms,
+        "lighting_gpu_ms": film.lighting_gpu_ms
     })
 }
 

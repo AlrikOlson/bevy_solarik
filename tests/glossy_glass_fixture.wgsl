@@ -63,6 +63,15 @@ fn sample_sky(wi: vec3f) -> vec3f { return vec3(0.0); }
 fn analytic_light_radiance(origin: vec3f, wi: vec3f, limit: f32, owned: bool, scatter: vec3f) -> vec3f {
     return select(vec3(0.0), vec3(2.0), config[2].y > 0.0 && owned);
 }
+// These controls prescribe a scattering weight or an absorbing endpoint.
+fn sample_brdf_lobes(wo:vec3f, n:vec3f, m:Material, specular_only:bool, rng:ptr<function,u32>) -> Scatter {
+    return evaluate_and_sample_brdf(wo, n, m, rng);
+}
+fn view_facing_normal(n:vec3f, wo:vec3f) -> vec3f { return n; }
+fn sample_cosine_hemisphere(n:vec3f, rng:ptr<function,u32>) -> vec3f { return n; }
+fn evaluate_diffuse_brdf(wo:vec3f, wi:vec3f, n:vec3f, m:Material) -> vec3f { return vec3f(0); }
+fn evaluate_specular_brdf(wo:vec3f, wi:vec3f, n:vec3f, m:Material) -> vec3f { return vec3f(0); }
+fn specular_brdf_pdf(wo:vec3f, wi:vec3f, n:vec3f, roughness:f32) -> f32 { return 0.0; }
 fn get_cell_size(p: vec3f, eye: vec3f, rng: ptr<function,u32>) -> f32 { return 100.0; }
 fn query_world_cache(p: vec3f, n: vec3f, eye: vec3f, t: f32, life: u32, rng: ptr<function,u32>) -> vec3f { return vec3(0.0); }
 fn sample_random_light_transmitted(p: vec3f, n: vec3f, geo: vec3f, rng: ptr<function,u32>) -> ShadowSample { return ShadowSample(Light(n,1.0,false,vec3(0.0),0.0),1.0); }
