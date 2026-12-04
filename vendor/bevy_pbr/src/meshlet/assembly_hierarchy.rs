@@ -52,10 +52,10 @@ impl Hierarchy {
             .expect("grown hierarchy range")
     }
     fn allocate(&mut self, owner: SceneInstance, count: u32) -> Allocation {
-        if let Some(old) = self.allocations.get(&owner) {
-            if old.members.end - old.members.start >= count {
-                return old.clone();
-            }
+        if let Some(old) = self.allocations.get(&owner)
+            && old.members.end - old.members.start >= count
+        {
+            return old.clone();
         }
         let group = if let Some(old) = self.allocations.remove(&owner) {
             self.members.free_range(old.members);

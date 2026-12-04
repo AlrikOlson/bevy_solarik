@@ -1,4 +1,5 @@
 pub mod actor;
+pub mod arcade;
 pub mod kitchen;
 mod vanity;
 
@@ -18,6 +19,7 @@ pub const RADIANCE: [f32; 3] = [8.0, 2.0, 0.5];
 #[derive(Clone, Copy, PartialEq)]
 pub enum Subject {
     Calibration,
+    Arcade,
     Desk,
     Vanity,
     Kitchen,
@@ -31,6 +33,7 @@ impl Subject {
     pub fn name(self) -> &'static str {
         match self {
             Self::Calibration => "calibration",
+            Self::Arcade => "arcade",
             Self::Desk => "desk",
             Self::Vanity => "vanity",
             Self::Kitchen => "kitchen",
@@ -43,6 +46,10 @@ impl Subject {
 
     pub fn camera(self) -> (Vec3, Vec3, f32) {
         match self {
+            Self::Arcade => {
+                let pose = arcade::camera(0);
+                (pose.translation, pose.translation + *pose.forward(), 54.0)
+            }
             Self::Calibration => (Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO, 45.0),
             Self::Actor | Self::ActorBaked => actor::camera(),
             Self::Kitchen | Self::KitchenPanes | Self::KitchenCounter => kitchen::camera(0.0),
@@ -127,6 +134,7 @@ pub fn setup(world: &mut World, subject: Subject) -> Result<usize> {
             place(world, &mesh, &glow, Transform::IDENTITY);
         }
         Subject::Desk => desk(world)?,
+        Subject::Arcade => arcade::setup(world)?,
         Subject::Actor | Subject::ActorBaked => {
             actor::setup(world, subject == Subject::ActorBaked)?
         }
@@ -139,7 +147,13 @@ pub fn setup(world: &mut World, subject: Subject) -> Result<usize> {
         }
     }
     Ok(world
-        .query_filtered::<Entity, (With<SceneObject>, With<RaytracingMesh3d>)>()
+        .query_filtered::<Entity, (
+            With<SceneObject>,
+            Or<(
+                With<RaytracingMesh3d>,
+                With<bevy_solarik::scene::paging::PagedMesh3d>,
+            )>,
+        )>()
         .iter(world)
         .count())
 }

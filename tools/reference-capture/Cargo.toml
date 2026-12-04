@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [features]
+meshlet-capture = ["bevy/meshlet_processor", "bevy_solarik/meshlet"]
 vulkan-portability = ["wgpu/vulkan-portability"]
 playback = ["bevy/bevy_winit", "bevy/multi_threaded", "bevy/x11", "bevy/tonemapping_luts"]
 showcase = ["bevy/bevy_gltf", "bevy/bevy_post_process", "bevy/jpeg", "bevy/png", "bevy/reflect_auto_register", "bevy/tonemapping_luts"]

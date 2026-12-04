@@ -500,7 +500,9 @@ fn compute_meshlets(
 ) -> (Meshlets, Vec<TempMeshletCullData>) {
     if spatial {
         let points: Vec<_> = indices
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|t| {
                 t.iter()
                     .map(|&i| {

@@ -25,6 +25,7 @@ pub use bevy_render::texture::StreamedImageAssets;
 pub use material_residency::{MaterialTextureCapacity, SceneMaterialResidency};
 mod mesh;
 mod mesh_edits;
+pub mod paging;
 pub use mesh_edits::{MeshRevision, SolarikMeshRevisions};
 mod pose;
 pub use mesh::{MeshPreparationError, prepare_raytracing_mesh};
@@ -78,6 +79,7 @@ impl Plugin for RaytracingScenePlugin {
         app.add_plugins(crate::lommel::LommelSeeligerPlugin);
         app.add_plugins(crate::material::MaterialRegistrationPlugin);
         app.add_plugins(crate::publication::PublicationPlugin);
+        app.add_plugins(paging::GeometryPagingPlugin);
         app.add_plugins(crate::rings::RingPlugin);
         app.add_plugins(crate::filtered_canopy::CanopyPlugin);
         crate::coarse_scene::load_shader(app);

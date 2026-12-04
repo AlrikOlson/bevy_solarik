@@ -23,7 +23,7 @@ use std::{
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const USAGE: &str = concat!(
-    "solarik-reference --out DIRECTORY [--scene calibration|desk|vanity|kitchen|kitchen-panes|kitchen-counter|actor|actor-baked|all] ",
+    "solarik-reference --out DIRECTORY [--scene calibration|desk|arcade|vanity|kitchen|kitchen-panes|kitchen-counter|actor|actor-baked|all] ",
     "[--mode reference|realtime|both|geometry] [--coverage fixed|grid|taa|spatial] [--size WIDTHxHEIGHT] [--samples N | --gpu-ms N] ",
     "[--seeds 17,811,...] [--replay] [--motion-reference-spp N] [--denoising raw|spatiotemporal]\nDefaults: calibration and desk, both renderers, 256x160, ",
     "16 samples, two seeds (17,811). Output must be a new directory."
@@ -78,6 +78,7 @@ impl Options {
                     scenes = match value.as_str() {
                         "calibration" => vec![Subject::Calibration],
                         "desk" => vec![Subject::Desk],
+                        "arcade" => vec![Subject::Arcade],
                         "vanity" => vec![Subject::Vanity],
                         "actor" => vec![Subject::Actor],
                         "actor-baked" => vec![Subject::ActorBaked],
@@ -87,6 +88,7 @@ impl Options {
                         "all" => vec![
                             Subject::Calibration,
                             Subject::Desk,
+                            Subject::Arcade,
                             Subject::Vanity,
                             Subject::Kitchen,
                             Subject::Actor,
@@ -156,14 +158,16 @@ impl Options {
             }
         }
         let out = out.ok_or(USAGE)?;
-        if (replay || modes.is_empty())
+        let arcade_export = !replay && modes.is_empty() && scenes.as_slice() == [Subject::Arcade];
+        if !arcade_export
+            && (replay || modes.is_empty())
             && !matches!(
                 scenes.as_slice(),
                 [Subject::Kitchen | Subject::Actor | Subject::ActorBaked]
             )
         {
             return Err(
-                "replay and geometry export require --scene kitchen, actor or actor-baked".into(),
+                "replay supports kitchen, actor and actor-baked. Geometry export also supports arcade".into(),
             );
         }
         if motion_reference_spp.get() > 1 && (!replay || !modes.contains(&Mode::Reference)) {

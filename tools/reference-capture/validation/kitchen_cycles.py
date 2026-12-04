@@ -88,11 +88,11 @@ def build(data, no_media=False):
         normals = [(normal_matrix @ Vector(n)).normalized() for n in item["normals"]]
         faces = item["triangles"]
         if not item["transmission"]:
-            actor_part = item["name"] in ("Face", "Right sleeve") and water is None
-            if actor_part:
+            moving_part = item["name"] in ("Face", "Right sleeve", "Moving shutter") and water is None
+            if moving_part:
                 verts, normals = item["positions"], item["normals"]
             obj = mesh_object(item["name"], verts, faces, diffuse_or_metal(item))
-            if actor_part:
+            if moving_part:
                 obj.matrix_world = frame
             if item.get("colors"):
                 layer = obj.data.color_attributes.new(name="Color", type="FLOAT_COLOR", domain="POINT")
@@ -307,11 +307,19 @@ def kitchen_motion(water, frames):
 
 def render_motion(args, data, scene, devices):
     frames = json.loads(args.trajectory.read_text())
-    if [f["frame"] for f in frames] != list(range(121)):
-        raise ValueError("expected all 121 authored game poses")
-    water = next((i for i in data["objects"] if i["name"] == "Water"), None)
-    apply = kitchen_motion(water, frames) if water else actor_motion(args.trajectory, len(frames))
-    samples = (0, 31, 68, 120) if water else (0, 30, 60, 90)
+    arcade = any(i["name"] == "Moving shutter" for i in data["objects"])
+    expected = 120 if arcade else 121
+    if [f["frame"] for f in frames] != list(range(expected)):
+        raise ValueError(f"expected all {expected} authored game poses")
+    if arcade:
+        shutter = bpy.data.objects["Moving shutter"]
+        def apply(record):
+            shutter.matrix_world = Matrix(record["world_from_local"]["Moving shutter"]).transposed()
+        samples = (0, 42, 55, 75, 101, 119)
+    else:
+        water = next((i for i in data["objects"] if i["name"] == "Water"), None)
+        apply = kitchen_motion(water, frames) if water else actor_motion(args.trajectory, len(frames))
+        samples = (0, 31, 68, 120) if water else (0, 30, 60, 90)
     scene.render.use_persistent_data = True
     args.output.mkdir(parents=True)
     allocated = metal_allocation(args.device)
@@ -334,9 +342,11 @@ def render_motion(args, data, scene, devices):
     memory = [f["device_bytes"] for f in measured if f["device_bytes"] is not None]
     (args.output / "motion-cycles.json").write_text(json.dumps({
         "renderer": "Blender Cycles", "version": bpy.app.version_string, "devices": devices,
-        "samples_per_frame": args.samples, "seed": args.seed, "dimensions": data["dimensions"],
+        "samples_per_frame": args.samples, "seed": args.seed,
+        "dimensions": [scene.render.resolution_x, scene.render.resolution_y],
         "warmup_frame_ms": warm_ms, "frames": measured, "peak_device_bytes": max(memory, default=None),
-        "frame_ms_p50": times[60], "frame_ms_p95": times[114], "frame_ms_p99": times[119],
+        "frame_ms_p50": times[math.ceil(len(times)*.50)-1], "frame_ms_p95": times[math.ceil(len(times)*.95)-1],
+        "frame_ms_p99": times[math.ceil(len(times)*.99)-1],
         "timing": "Pose edit, dependency graph update, scene synchronization, and completed Cycles image. Persistent data on. Memory queries and EXR writes excluded.",
     }, indent=2) + "\n")
 
@@ -485,7 +495,8 @@ def main():
     args.output.with_suffix(".json").write_text(json.dumps({
         "renderer": "Blender Cycles", "version": bpy.app.version_string, "devices": devices,
         "samples": args.samples, "seed": args.seed, "wall_seconds_including_setup_and_write": time.perf_counter() - start,
-        "pose": args.pose.name, "no_media": args.no_media, "volume_inset_m": 0.000020, "dimensions": data["dimensions"]
+        "pose": args.pose.name, "no_media": args.no_media, "volume_inset_m": 0.000020,
+        "dimensions": [scene.render.resolution_x, scene.render.resolution_y]
     }, indent=2))
 
 

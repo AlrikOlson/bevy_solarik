@@ -36,6 +36,35 @@ pub(crate) fn export_poses(subject: Subject, size: UVec2, out: &Path) -> Result<
     let mut world = World::new();
     world.init_resource::<Assets<Mesh>>();
     world.init_resource::<Assets<StandardMaterial>>();
+    if subject == Subject::Arcade {
+        use solarik_reference::scene::arcade;
+        world.insert_resource(arcade::Detail::Exact);
+        solarik_reference::scene::setup(&mut world, subject)?;
+        let mut frames = Vec::new();
+        for frame in 0..120 {
+            let camera = arcade::camera(frame);
+            arcade::move_shutter(&mut world, frame);
+            let shutter = world
+                .query_filtered::<&Transform, With<arcade::Shutter>>()
+                .single(&world)?;
+            frames.push(
+                json!({"frame":frame, "world_from_camera":camera.to_matrix().to_cols_array_2d(),
+                "world_from_local":{"Moving shutter":shutter.to_matrix().to_cols_array_2d()}}),
+            );
+            if frame == 0 {
+                export_scene(
+                    &mut world,
+                    subject,
+                    camera,
+                    size,
+                    frame,
+                    &out.join("scene-exact.json"),
+                )?;
+            }
+        }
+        fs::write(out.join("trajectory.json"), serde_json::to_vec(&frames)?)?;
+        return Ok(());
+    }
     if subject != Subject::Kitchen {
         world.init_resource::<Assets<AnimationClip>>();
         world.init_resource::<Assets<AnimationGraph>>();
@@ -364,11 +393,9 @@ pub(super) fn export_scene(
     frame: u32,
     path: &Path,
 ) -> Result<()> {
-    let control = if subject == Subject::Kitchen {
-        None
-    } else {
-        Some(actor::control(world, actor::pose_time(frame))?)
-    };
+    let control = matches!(subject, Subject::Actor | Subject::ActorBaked)
+        .then(|| actor::control(world, actor::pose_time(frame)))
+        .transpose()?;
     let mut query = world.query::<(
         &Name,
         &Transform,
@@ -416,7 +443,7 @@ pub(super) fn export_scene(
     fs::write(
         path,
         serde_json::to_vec(&json!({
-            "frame":frame, "dimensions":size.to_array(),"vertical_fov":36.0,
+            "frame":frame, "dimensions":size.to_array(),"vertical_fov":subject.camera().2,
             "world_from_camera":camera.to_matrix().to_cols_array_2d(),"objects":objects
         }))?,
     )?;

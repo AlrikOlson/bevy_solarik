@@ -1,7 +1,7 @@
 use bevy_render::{
     render_resource::{
         BindingResource, Buffer, BufferAddress, BufferDescriptor, BufferUsages,
-        COPY_BUFFER_ALIGNMENT, CommandEncoderDescriptor,
+        COPY_BUFFER_ALIGNMENT, CommandEncoder, CommandEncoderDescriptor,
     },
     renderer::{RenderDevice, RenderQueue},
 };
@@ -48,9 +48,9 @@ impl<T: PersistentGpuBufferable> PersistentGpuBuffer<T> {
         }
 
         let buffer_size = self.allocation_planner.initial_range();
-        let double_buffer_size = (buffer_size.end - buffer_size.start) * 2;
-        let new_size = double_buffer_size.max(data_size);
-        self.allocation_planner.grow_to(buffer_size.end + new_size);
+        let additional = (buffer_size.end - buffer_size.start).max(data_size);
+        self.allocation_planner
+            .grow_to(buffer_size.end + additional);
 
         let buffer_slice = self.allocation_planner.allocate_range(data_size).unwrap();
         self.write_queue
@@ -58,12 +58,51 @@ impl<T: PersistentGpuBufferable> PersistentGpuBuffer<T> {
         buffer_slice
     }
 
-    /// Upload all pending data to the GPU buffer.
-    pub fn perform_writes(&mut self, render_queue: &RenderQueue, render_device: &RenderDevice) {
-        if self.allocation_planner.initial_range().end > self.buffer.size() {
-            self.expand_buffer(render_device, render_queue);
-        }
+    /// Mark a section of the GPU buffer as no longer needed.
+    pub fn mark_slice_unused(&mut self, buffer_slice: Range<BufferAddress>) {
+        self.allocation_planner.free_range(buffer_slice);
+    }
 
+    pub fn binding(&self) -> BindingResource<'_> {
+        self.buffer.as_entire_binding()
+    }
+}
+
+/// All nine geometry streams grow together. Submit their preservation copies once,
+/// before any writes targeting freshly allocated ranges on the same frame.
+pub(super) trait PendingBuffer {
+    fn reserve(&mut self, device: &RenderDevice, copies: &mut Option<CommandEncoder>);
+    fn flush(&mut self, render_queue: &RenderQueue);
+}
+
+impl<T: PersistentGpuBufferable> PendingBuffer for PersistentGpuBuffer<T> {
+    fn reserve(&mut self, render_device: &RenderDevice, copies: &mut Option<CommandEncoder>) {
+        let size = self.allocation_planner.initial_range();
+        if size.end <= self.buffer.size() {
+            return;
+        }
+        let new_buffer = render_device.create_buffer(&BufferDescriptor {
+            label: Some(self.label),
+            size: size.end - size.start,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+
+        if self.buffer.size() > 0 {
+            let encoder = copies.get_or_insert_with(|| {
+                render_device.create_command_encoder(&CommandEncoderDescriptor {
+                    label: Some("meshlet_geometry_growth"),
+                })
+            });
+            encoder.copy_buffer_to_buffer(&self.buffer, 0, &new_buffer, 0, self.buffer.size());
+        }
+        self.buffer = new_buffer;
+    }
+
+    fn flush(&mut self, render_queue: &RenderQueue) {
+        if self.write_queue.is_empty() {
+            return;
+        }
         let queue_count = self.write_queue.len();
 
         for (data, metadata, buffer_slice) in self.write_queue.drain(..) {
@@ -79,34 +118,6 @@ impl<T: PersistentGpuBufferable> PersistentGpuBuffer<T> {
         if queue_saturation < 0.3 {
             self.write_queue = Vec::new();
         }
-    }
-
-    /// Mark a section of the GPU buffer as no longer needed.
-    pub fn mark_slice_unused(&mut self, buffer_slice: Range<BufferAddress>) {
-        self.allocation_planner.free_range(buffer_slice);
-    }
-
-    pub fn binding(&self) -> BindingResource<'_> {
-        self.buffer.as_entire_binding()
-    }
-
-    /// Expand the buffer by creating a new buffer and copying old data over.
-    fn expand_buffer(&mut self, render_device: &RenderDevice, render_queue: &RenderQueue) {
-        let size = self.allocation_planner.initial_range();
-        let new_buffer = render_device.create_buffer(&BufferDescriptor {
-            label: Some(self.label),
-            size: size.end - size.start,
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
-
-        let mut command_encoder = render_device.create_command_encoder(&CommandEncoderDescriptor {
-            label: Some("persistent_gpu_buffer_expand"),
-        });
-        command_encoder.copy_buffer_to_buffer(&self.buffer, 0, &new_buffer, 0, self.buffer.size());
-        render_queue.submit([command_encoder.finish()]);
-
-        self.buffer = new_buffer;
     }
 }
 

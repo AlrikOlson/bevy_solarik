@@ -174,33 +174,29 @@ pub fn perform_pending_meshlet_mesh_writes(
     render_device: Res<RenderDevice>,
     readiness: Option<Res<bevy_render::scene_readiness::SceneGeometryReadiness>>,
 ) {
-    meshlet_mesh_manager
-        .vertex_positions
-        .perform_writes(&render_queue, &render_device);
-    meshlet_mesh_manager
-        .vertex_normals
-        .perform_writes(&render_queue, &render_device);
-    meshlet_mesh_manager
-        .vertex_uvs
-        .perform_writes(&render_queue, &render_device);
-    meshlet_mesh_manager
-        .vertex_tangents
-        .perform_writes(&render_queue, &render_device);
-    meshlet_mesh_manager
-        .vertex_tangent_indices
-        .perform_writes(&render_queue, &render_device);
-    meshlet_mesh_manager
-        .indices
-        .perform_writes(&render_queue, &render_device);
-    meshlet_mesh_manager
-        .bvh_nodes
-        .perform_writes(&render_queue, &render_device);
-    meshlet_mesh_manager
-        .meshlets
-        .perform_writes(&render_queue, &render_device);
-    meshlet_mesh_manager
-        .meshlet_cull_data
-        .perform_writes(&render_queue, &render_device);
+    use super::persistent_buffer::PendingBuffer;
+    let manager = &mut *meshlet_mesh_manager;
+    let mut streams: [&mut dyn PendingBuffer; 9] = [
+        &mut manager.vertex_positions,
+        &mut manager.vertex_normals,
+        &mut manager.vertex_uvs,
+        &mut manager.vertex_tangents,
+        &mut manager.vertex_tangent_indices,
+        &mut manager.indices,
+        &mut manager.bvh_nodes,
+        &mut manager.meshlets,
+        &mut manager.meshlet_cull_data,
+    ];
+    let mut copies = None;
+    for stream in &mut streams {
+        stream.reserve(&render_device, &mut copies);
+    }
+    if let Some(copies) = copies {
+        render_queue.submit([copies.finish()]);
+    }
+    for stream in streams {
+        stream.flush(&render_queue);
+    }
     if let Some(readiness) = readiness {
         for id in readiness.requested::<MeshletMesh>() {
             readiness.publish(

@@ -61,7 +61,9 @@ pub(super) fn dilate(
 
 fn surface_area(indices: &[u32], p: &impl Fn(u32) -> Vec3) -> f32 {
     indices
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .map(|t| (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).length() * 0.5)
         .sum()
 }
@@ -72,13 +74,13 @@ fn boundary(indices: &[u32], remap: &[u32], locks: &[bool]) -> Vec<[u32; 3]> {
         (a.min(b), a.max(b))
     };
     let mut counts = HashMap::<_, usize>::default();
-    for t in indices.chunks_exact(3) {
+    for t in indices.as_chunks::<3>().0 {
         for e in 0..3 {
             *counts.entry(key(t[e], t[(e + 1) % 3])).or_default() += 1;
         }
     }
     let mut edges = Vec::new();
-    for t in indices.chunks_exact(3) {
+    for t in indices.as_chunks::<3>().0 {
         for e in 0..3 {
             let (a, b) = (t[e], t[(e + 1) % 3]);
             if counts[&key(a, b)] == 1

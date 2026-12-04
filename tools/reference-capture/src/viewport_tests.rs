@@ -421,3 +421,81 @@ fn reconstructed_glass_uses_local_cells_at_an_odd_viewport_offset() -> Result<()
     renderer.finish(run)?;
     Ok(())
 }
+
+#[test]
+#[ignore = "requires two offscreen camera targets and a ray-query device"]
+fn geometry_pages_follow_each_active_camera() -> Result<()> {
+    use bevy::camera::visibility::RenderLayers;
+    use bevy_solarik::scene::{
+        RaytracingMesh3d,
+        paging::{GeometryPage, GeometryPageBudget, GeometryPageUsage, PagedMesh3d},
+    };
+    use scene::arcade::{self, ArcadeColumn};
+    let mut renderer = Renderer::new(&[Mode::Realtime])?;
+    renderer
+        .app
+        .world_mut()
+        .insert_resource(arcade::Detail::Root);
+    let size = UVec2::new(320, 180);
+    let first = renderer.start(Subject::Arcade, Mode::Realtime, size, 17, Coverage::Fixed)?;
+    let second = second_camera(&mut renderer, &first, size, 811);
+    let world = renderer.app.world_mut();
+    world
+        .entity_mut(second.camera)
+        .insert(RenderLayers::layer(1));
+    world.get_mut::<Camera>(second.camera).unwrap().is_active = false;
+    let root = GeometryPage::new(arcade::column(0, false))?;
+    let mut columns: Vec<_> = world
+        .query::<(Entity, &ArcadeColumn)>()
+        .iter(world)
+        .filter(|(_, c)| c.0 < 2)
+        .map(|(entity, c)| (c.0, entity))
+        .collect();
+    columns.sort_by_key(|(index, _)| *index);
+    assert_eq!(columns.len(), 2);
+    world.resource_mut::<GeometryPageBudget>().pixel_error = 0.0;
+    for (layer, entity) in &columns {
+        world.entity_mut(*entity).insert((
+            RenderLayers::layer(*layer),
+            PagedMesh3d::new(
+                root.clone(),
+                GeometryPage::new(arcade::column(*layer, true))?,
+                0.021,
+            )?,
+        ));
+    }
+    let levels = |r: &mut Renderer, coarse, fine| -> Result<()> {
+        for _ in 0..12 {
+            r.frame()?;
+        }
+        let world = r.app.world();
+        let stats = world.resource::<GeometryPageUsage>();
+        assert_eq!(
+            (stats.coarse_instances, stats.detailed_instances),
+            (coarse, fine)
+        );
+        for (_, entity) in &columns {
+            assert_eq!(
+                world.get::<Mesh3d>(*entity).unwrap().id(),
+                world.get::<RaytracingMesh3d>(*entity).unwrap().0.id()
+            );
+        }
+        Ok(())
+    };
+    levels(&mut renderer, 1, 1)?;
+    renderer
+        .app
+        .world_mut()
+        .get_mut::<Camera>(second.camera)
+        .unwrap()
+        .is_active = true;
+    levels(&mut renderer, 0, 2)?;
+    renderer
+        .app
+        .world_mut()
+        .get_mut::<Camera>(first.camera)
+        .unwrap()
+        .is_active = false;
+    levels(&mut renderer, 1, 1)?;
+    Ok(())
+}

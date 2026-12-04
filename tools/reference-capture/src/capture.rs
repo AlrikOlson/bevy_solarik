@@ -79,6 +79,10 @@ mod material_approach_tests;
 #[path = "live_scene_tests.rs"]
 mod live_scene_tests;
 
+#[cfg(all(test, feature = "meshlet-capture"))]
+#[path = "arcade_tests.rs"]
+mod arcade_tests;
+
 #[cfg(test)]
 fn second_camera(renderer: &mut Renderer, first: &CameraRun, size: UVec2, seed: u32) -> CameraRun {
     let mut image = Image::new_target_texture(size.x, size.y, TextureFormat::Rgba8UnormSrgb, None);
@@ -187,6 +191,10 @@ impl Renderer {
     }
 
     fn initialize(modes: &[Mode], diagnostics: bool) -> Result<Self> {
+        Self::with_geometry(modes, diagnostics, false)
+    }
+
+    fn with_geometry(modes: &[Mode], diagnostics: bool, meshlets: bool) -> Result<Self> {
         // Neither renderer uses cooperative matrices. Some Vulkan drivers expose
         // the extension name without support for the optional matrix feature.
         let settings = WgpuSettings {
@@ -244,6 +252,23 @@ impl Renderer {
         }
         if modes.contains(&Mode::Reference) {
             app.add_plugins(PathtracingPlugin);
+        }
+        if meshlets {
+            #[cfg(feature = "meshlet-capture")]
+            {
+                use bevy::pbr::experimental::meshlet::MeshletPlugin;
+                let missing = MeshletPlugin::required_wgpu_features().difference(device.features());
+                if !missing.is_empty() {
+                    return Err(format!("meshlet capture needs {missing:?}").into());
+                }
+                let slots = 65_536;
+                MeshletPlugin::validate_queue_capacity(slots, &device.limits())?;
+                app.add_plugins(MeshletPlugin {
+                    cluster_buffer_slots: slots,
+                });
+            }
+            #[cfg(not(feature = "meshlet-capture"))]
+            return Err("build the capture tool with meshlet-capture".into());
         }
         if diagnostics {
             app.add_plugins(bevy::render::diagnostic::RenderDiagnosticsPlugin);

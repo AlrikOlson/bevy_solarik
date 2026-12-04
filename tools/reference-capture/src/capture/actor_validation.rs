@@ -95,6 +95,11 @@ impl Renderer {
     /// Copy sampled depth and velocity to a diagnostic buffer without changing
     /// the production prepass texture usages or the measured frame.
     pub(super) fn save_actor_motion(&self, run: &CameraRun, path: &Path) -> Result<()> {
+        fs::write(path, self.prepass_motion_depth(run)?)?;
+        Ok(())
+    }
+
+    pub(super) fn prepass_motion_depth(&self, run: &CameraRun) -> Result<Vec<u8>> {
         let render = self.app.sub_app(RenderApp).world();
         let views = render
             .get::<ViewPrepassTextures>(self.render_entity(run.camera).ok_or("missing actor view")?)
@@ -167,8 +172,7 @@ fn main(@builtin(global_invocation_id) id:vec3u) {
             );
         }
         self.queue.submit([encoder.finish()]);
-        fs::write(path, self.buffer_bytes(&result, 0, size)?)?;
-        Ok(())
+        self.buffer_bytes(&result, 0, size)
     }
 }
 impl Renderer {
@@ -178,6 +182,21 @@ impl Renderer {
     }
 
     pub(super) fn actor_visibility(&self, run: &CameraRun) -> Result<Vec<u8>> {
+        self.trace_visibility(
+            run,
+            include_str!("actor_visibility.wgsl"),
+            UVec2::new(320, 180),
+            4,
+        )
+    }
+
+    pub(super) fn trace_visibility(
+        &self,
+        run: &CameraRun,
+        shader: &'static str,
+        pixels: UVec2,
+        bytes_per_pixel: u64,
+    ) -> Result<Vec<u8>> {
         use bevy::render::render_resource::PipelineCache;
         use bevy_solarik::scene::RaytracingSceneBindings;
         use wgpu::util::DeviceExt;
@@ -207,8 +226,8 @@ impl Renderer {
             immediate_size: 0,
         });
         let shader = raw.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("actor silhouettes"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("actor_visibility.wgsl").into()),
+            label: Some("scene silhouettes"),
+            source: wgpu::ShaderSource::Wgsl(shader.into()),
         });
         let pipeline = raw.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: None,
@@ -228,13 +247,15 @@ impl Renderer {
             .to_cols_array()
             .into_iter()
             .flat_map(f32::to_le_bytes)
+            .chain(pixels.to_array().into_iter().flat_map(u32::to_le_bytes))
+            .chain([0; 8])
             .collect();
         let parameters = raw.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: None,
             contents: &bytes,
             usage: wgpu::BufferUsages::STORAGE,
         });
-        let size = 320 * 180 * 4;
+        let size = u64::from(pixels.x) * u64::from(pixels.y) * bytes_per_pixel;
         let masks = raw.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size,
@@ -265,7 +286,7 @@ impl Renderer {
                 .ok_or("missing published ray scene")?;
             pass.set_bind_group(0, &**group, &[]);
             pass.set_bind_group(1, &bindings, &[]);
-            pass.dispatch_workgroups(40, 23, 1);
+            pass.dispatch_workgroups(pixels.x.div_ceil(8), pixels.y.div_ceil(8), 1);
         }
         self.queue.submit([encoder.finish()]);
         self.buffer_bytes(&masks, 0, size)

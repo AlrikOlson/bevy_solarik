@@ -24,8 +24,8 @@ Open `target/desk-pair/desk-realtime-17-display.png`. The default is 256 × 160,
 
 | Flag | What to choose |
 | --- | --- |
-| `--scene` | `desk` for a lamp and paper, `calibration` for a known emitter, `vanity` for facing mirrors, `kitchen` for a water-filled glass, or `actor` for an animated face and sleeve in a mirror. `all` renders all five. `actor-baked` uses independent rigid poses. `kitchen-panes` uses straight-through panes. `kitchen-counter` removes the tumbler and water for the opaque lighting control. Without `--scene`, the tool renders the desk and calibration panel. |
-| `--mode` | `realtime`, `reference` or `both`. For the kitchen and actor, `geometry` exports the four frozen poses and 121 camera and geometry updates. |
+| `--scene` | `desk` for a lamp and paper, `calibration` for a known emitter, `vanity` for facing mirrors, `kitchen` for a water-filled glass, or `actor` for an animated face and sleeve in a mirror. `arcade` streams fluted columns around a moving shutter. `all` renders all six. `actor-baked` uses independent rigid poses. `kitchen-panes` uses straight-through panes. `kitchen-counter` removes the tumbler and water for the opaque lighting control. Without `--scene`, the tool renders the desk and calibration panel. |
+| `--mode` | `realtime`, `reference` or `both`. For the kitchen and actor, `geometry` exports four frozen poses and 121 updates. For the arcade it exports exact triangles and the 120-frame walkthrough. [Arcade authoring and timing](paged-geometry.md). |
 | `--size` | For example `720x450`. |
 | `--samples` or `--gpu-ms` | A fixed count, or a lighting-pass time budget per seed on an adapter with timestamps. |
 | `--seeds` | At least two distinct integers, for example `17,811`. |

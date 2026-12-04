@@ -7,7 +7,9 @@ pub(super) fn weights(vertices: &[f32], stride: usize, indices: &[u32]) -> [f32;
         bevy_math::DVec2::new(vertices[offset] as f64, vertices[offset + 1] as f64)
     };
     let area: f64 = indices
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .map(|t| {
             let a = uv(t[1]) - uv(t[0]);
             let b = uv(t[2]) - uv(t[0]);

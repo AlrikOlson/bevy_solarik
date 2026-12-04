@@ -58,7 +58,10 @@ use crate::render::{EARLY_SHADOW_PASS, per_view_shadow_pass};
 use crate::{PreviousGlobalTransform, meshlet::meshlet_mesh_manager::init_meshlet_mesh_manager};
 use bevy_app::{App, Plugin};
 use bevy_asset::{AssetApp, AssetId, Handle, embedded_asset};
-use bevy_camera::visibility::{self, Visibility, VisibilityClass};
+use bevy_camera::{
+    Camera3d,
+    visibility::{self, Visibility, VisibilityClass},
+};
 use bevy_core_pipeline::{
     core_3d::main_opaque_pass_3d,
     deferred::node::late_deferred_prepass,
@@ -80,6 +83,7 @@ use bevy_reflect::{Reflect, std_traits::ReflectDefault};
 use bevy_render::{
     ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems,
     extract_resource::ExtractResourcePlugin,
+    render_resource::TextureUsages,
     renderer::RenderDevice,
     settings::WgpuFeatures,
     view::{Msaa, prepare_view_targets},
@@ -297,6 +301,7 @@ impl From<&MeshletMesh3d> for AssetId<MeshletMesh> {
 fn configure_meshlet_views(
     mut views_3d: Query<(
         Entity,
+        &mut Camera3d,
         &Msaa,
         Has<NormalPrepass>,
         Has<MotionVectorPrepass>,
@@ -304,7 +309,14 @@ fn configure_meshlet_views(
     )>,
     mut commands: Commands,
 ) {
-    for (entity, msaa, normal_prepass, motion_vector_prepass, deferred_prepass) in &mut views_3d {
+    for (entity, mut camera, msaa, normal_prepass, motion_vector_prepass, deferred_prepass) in
+        &mut views_3d
+    {
+        // Material shading samples the shared scene depth to reject occluded meshlets.
+        let sampled = TextureUsages::TEXTURE_BINDING.bits();
+        if camera.depth_texture_usages.0 & sampled == 0 {
+            camera.depth_texture_usages.0 |= sampled;
+        }
         if *msaa != Msaa::Off {
             error!(
                 "MeshletPlugin can't be used with MSAA. Add Msaa::Off to your camera to use this plugin."
