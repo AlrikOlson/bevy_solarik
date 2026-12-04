@@ -66,6 +66,35 @@ In the fitting room, the game loaded 5,001 unused materials, painted the head bl
 
 ![Streamed and fully resident Solarik beside Cycles before the edit, on approaching the blue prop, and after repainting it orange](images/guides/material-approach.png)
 
+### Frame time with two streamed views
+
+On Apple M5 Max Metal, the moving material replay finished faster in all 12 matched trials with two 1920 × 1080 cameras. **Frames over 16.67 ms fell from 1,194 to 86 out of 1,452.** The median of the 12 per-run p99s fell from 20.84 to 16.62 ms. Seven runs met the 16.67 ms p99 target. In the slowest pair, the previous renderer took 33.22 ms p99 and the current renderer took 31.23 ms.
+
+The four comparison runs selected before tuning used both lighting seeds and both renderer orders. Their p99 fell from 19.74–20.20 ms to 15.73–16.61 ms. Opening the second camera and repainting the prop took 29.25–35.22 ms. All 120 subsequent frames in each of those four runs met the budget. Across all 12 trials, opening the second camera took up to 48.29 ms.
+
+| Median across the 12 runs, except peak memory | Previous renderer | Current renderer |
+| --- | ---: | ---: |
+| Two cameras, median completed frame | 17.86 ms | 13.61 ms |
+| Two cameras, p95 | 19.77 ms | 15.79 ms |
+| Two cameras, p99 | 20.84 ms | 16.62 ms |
+| One camera, p99 | 11.61 ms | 9.76 ms |
+| Peak Metal allocation | 1,338.39 MiB | 1,335.08 MiB |
+
+The camera builds a list of surfaces that need opaque lighting. Direct, indirect and glossy shading use that list and reuse light samples. A newly visible pixel gets the full spatial denoising filter. A stable pixel can spread the same filter positions over two frames. The material upload limit remained 64 KiB per frame, and the paint reached full detail in 22 frames after both edits.
+
+![The same native-resolution mirror crop in the previous renderer, the current renderer and Blender Cycles. The reflected blue checker, woven cloth and cutout leaf are visible at the same exposure.](images/guides/streamed-reflected-materials.png)
+
+The three crops show the same frame at the same exposure. Against a 512-sample Cycles image, mean absolute error across the full 1080p frame was 0.00515 before and 0.00517 after, in scene-linear RGB. The reflected paint and dim leaf still show grain. At 320 × 180 the direct and reflected cutout silhouettes matched the previous renderer pixel for pixel at both measured poses. At 1080p the direct silhouette also matched exactly. Seventeen pixels changed in the reflection, where overlap with the independent Cycles silhouette moved from 98.79% to 98.72%.
+
+To replay a single seed offscreen, set a fresh output directory. Each frame includes the game update and waits for GPU completion. Repeat with seed `17` to use the same camera path with a different lighting seed.
+
+```sh
+SOLARIK_MATERIAL_WIDTH=1920 SOLARIK_MATERIAL_SEED=811 \
+  SOLARIK_MATERIAL_CAPTURE="$PWD/target/two-streamed-views-811" \
+  cargo test --locked --release -p solarik-reference --bin solarik-reference \
+  measure_material_approach -- --ignored --test-threads=1
+```
+
 ## Follow a shader edit
 
 **1. Find the source of the error.** In this desk scene we switched the camera to progressive rendering and edited its shader. The desk was still visible. The camera reported `PipelineFailed` with the name `pathtracer_pipeline` and a compiler message pointing at the unfinished expression in `pathtracer.wesl`.

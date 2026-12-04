@@ -182,12 +182,11 @@ impl Renderer {
     }
 
     pub(super) fn actor_visibility(&self, run: &CameraRun) -> Result<Vec<u8>> {
-        self.trace_visibility(
-            run,
-            include_str!("actor_visibility.wgsl"),
-            UVec2::new(320, 180),
-            4,
-        )
+        self.actor_visibility_at(run, UVec2::new(320, 180))
+    }
+
+    pub(super) fn actor_visibility_at(&self, run: &CameraRun, size: UVec2) -> Result<Vec<u8>> {
+        self.trace_visibility(run, include_str!("actor_visibility.wgsl"), size, 4)
     }
 
     pub(super) fn trace_visibility(

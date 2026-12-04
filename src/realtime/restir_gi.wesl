@@ -1,7 +1,7 @@
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::{trace_surface_ray, advance_ray_cone};
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::sampling::sample_light_footprint;
 import bevy_solarik::realtime::realtime_bindings::sky_changed;
-@if(UNTEXTURED_TRIANGLES) import bevy_solarik::scene::raytracing_scene_bindings::{constant_absorber, scene_hit_material};
+@if(UNTEXTURED_TRIANGLES || OPAQUE_TRANSPORT) import bevy_solarik::scene::raytracing_scene_bindings::{constant_absorber, scene_hit_material};
 import bevy_solarik::realtime::opaque_sampling::{shading_pixel, spatial_source};
 import bevy_solarik::realtime::gbuffer_utils::{mirror_pixel, previous_sample_pixel};
 import bevy_solarik::realtime::camera_visibility::raster_hidden;
@@ -181,7 +181,7 @@ fn generate_initial_reservoir(world_position: vec3<f32>, world_normal: vec3<f32>
         return reservoir;
     }
 
-@if(UNTEXTURED_TRIANGLES) {
+@if(UNTEXTURED_TRIANGLES || OPAQUE_TRANSPORT) {
     // Direct lighting owns an emissive mesh. A black absorbing surface
     // with no emission still supplies a real, zero-radiance GI endpoint.
     let raw = scene_hit_material(ray);

@@ -18,12 +18,12 @@ fn offset_surface_ray(p:vec3f,n:vec3f,eye:vec3f,raster_error:f32)->vec3f {return
 struct Source { selection_probability:f32 }
 var<private> light_sources:array<Source,1>;
 var<private> light_tile_samples:array<LightSample,1>;
-var<private> light_tile_resolved_samples:array<u32,1>;
+fn light_tile_count() -> u32 { return 1u; }
 fn rand_range_u(n:u32,rng:ptr<function,u32>)->u32 { return 0u; }
 fn rand_f(rng:ptr<function,u32>)->f32 { *rng += 1u; return 0.25; }
 fn luminance(v:vec3<f32>)->f32 { return dot(v,vec3(0.2126,0.7152,0.0722)); }
 fn resolve_light_sample(s:LightSample,l:Source)->ResolvedLightSample { return ResolvedLightSample(vec3(1.0),vec4(0.0,0.0,2.0,1.0)); }
-fn unpack_resolved_light_sample(s:u32,e:f32)->ResolvedLightSample { return resolve_light_sample(LightSample(0u,0u),Source(1.0)); }
+fn resolved_light_proposal(index:u32)->ResolvedLightSample { return resolve_light_sample(LightSample(0u,0u),Source(1.0)); }
 fn calculate_resolved_light_contribution(s:ResolvedLightSample,p:vec3<f32>,n:vec3<f32>)->LightContribution { return LightContribution(s.radiance,2.0,vec3(0.0,0.0,1.0),1.0); }
 fn trace_light_visibility(p:vec3<f32>,l:vec4<f32>)->f32 { return select(0.0,1.0,any(config[0].rgb>vec3(0.0))); }
 fn trace_light_transmission(p:vec3<f32>,l:vec4<f32>)->vec4<f32> { return vec4(config[0].rgb,1.0); }

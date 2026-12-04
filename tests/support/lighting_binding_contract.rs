@@ -17,7 +17,7 @@ fn every_lighting_entry_point_fits_its_view_layout() {
     let stages = &[
         ("sky_sampling", &[24][..]),
         ("sky_update", &[][..]),
-        ("presample_light_tiles", DIRECT_BINDINGS),
+        ("presample_light_tiles", super::PROPOSAL_BINDINGS),
         ("world_cache_compact", CACHE_BINDINGS),
         ("world_cache_priority", CACHE_BINDINGS),
         ("world_cache_update", CACHE_BINDINGS),
@@ -58,6 +58,9 @@ fn every_lighting_entry_point_fits_its_view_layout() {
                     .map(Into::into),
                 );
             }
+            if matches!(stage, "restir_gi" | "specular_gi") {
+                defs.push("VIEW_LIGHT_PROPOSALS".into());
+            }
             if stage == "specular_gi" && !extended {
                 defs.extend(
                     [
@@ -92,7 +95,7 @@ fn every_lighting_entry_point_fits_its_view_layout() {
                 let uses = info.get_entry_point(idx);
                 let view_slots = if stage == "opaque_sampling" {
                     match ep.name.as_str() {
-                        "classify_samples" => super::SHADING_MAP_BINDINGS,
+                        "classify_samples" | "finish_dispatch" => super::SHADING_MAP_BINDINGS,
                         "publish_samples" => super::SHADING_COPY_BINDINGS,
                         other => panic!("missing sampling layout for {other}"),
                     }

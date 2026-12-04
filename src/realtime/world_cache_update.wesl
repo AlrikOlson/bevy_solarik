@@ -11,8 +11,7 @@ import bevy_pbr::render::utils::rand_range_u;
 import bevy_pbr::render::utils::sample_cosine_hemisphere;
 import bevy_render::maths::PI;
 import bevy_render::view::View;
-import bevy_solarik::realtime::presample_light_tiles::ResolvedLightSamplePacked;
-import bevy_solarik::realtime::presample_light_tiles::unpack_resolved_light_sample;
+import bevy_solarik::realtime::presample_light_tiles::{resolved_light_proposal, light_tile_count};
 import bevy_solarik::scene::sampling::calculate_resolved_light_contribution;
 import bevy_solarik::scene::sampling::trace_light_transmission_with_support;
 import bevy_solarik::scene::sampling::trace_shadow_transmission_impl;
@@ -28,7 +27,6 @@ import bevy_solarik::realtime::world_cache_query::WORLD_CACHE_DIRECT_LIGHT_SAMPL
 import bevy_solarik::realtime::world_cache_query::WORLD_CACHE_MAX_GI_RAY_DISTANCE;
 import bevy_solarik::realtime::world_cache_query::WORLD_CACHE_CELL_UPDATES_SOFT_CAP;
 import bevy_solarik::realtime::world_cache_query::query_two_sided_world_cache_with_support;
-import bevy_solarik::realtime::realtime_bindings::light_tile_resolved_samples;
 import bevy_solarik::realtime::realtime_bindings::view;
 import bevy_solarik::realtime::realtime_bindings::constants;
 import bevy_solarik::realtime::realtime_bindings::world_cache_active_cells_count;
@@ -147,7 +145,7 @@ fn cache_blend_amount(sample_count: f32, old_luminance: f32, luminance_delta: f3
 
 fn sample_random_light_ris(world_position: vec3<f32>, world_normal: vec3<f32>, workgroup_id: vec2<u32>, rng: ptr<function, u32>) -> vec4<f32> {
     var workgroup_rng = (workgroup_id.x * 5782582u) + workgroup_id.y;
-    let light_tile_start = rand_range_u(128u, &workgroup_rng) * 1024u;
+    let light_tile_start = rand_range_u(light_tile_count(), &workgroup_rng) * 1024u;
 
     var weight_sum = 0.0;
     var selected_sample_radiance = vec3(0.0);
@@ -156,7 +154,7 @@ fn sample_random_light_ris(world_position: vec3<f32>, world_normal: vec3<f32>, w
     let mis_weight = 1.0 / f32(WORLD_CACHE_DIRECT_LIGHT_SAMPLE_COUNT);
     for (var i = 0u; i < WORLD_CACHE_DIRECT_LIGHT_SAMPLE_COUNT; i++) {
         let tile_sample = light_tile_start + rand_range_u(1024u, rng);
-        let resolved_light_sample = unpack_resolved_light_sample(light_tile_resolved_samples[tile_sample], view.exposure);
+        let resolved_light_sample = resolved_light_proposal(tile_sample);
         let light_contribution = calculate_resolved_light_contribution(resolved_light_sample, world_position, world_normal);
 
         let contribution = light_contribution.radiance * saturate(dot(light_contribution.wi, world_normal));

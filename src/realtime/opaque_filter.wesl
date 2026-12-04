@@ -1,5 +1,5 @@
 import bevy_solarik::realtime::mirror_motion::{MIRROR_DEPTH, MIRROR_READY};
-import bevy_solarik::realtime::opaque_sampling::NO_SCATTERING_SAMPLE;
+import bevy_solarik::realtime::opaque_sampling::{RESOLVED_MIRROR, NO_SCATTERING_SAMPLE};
 import bevy_solarik::realtime::camera_visibility::{hides_raster, HAS_CAMERA_HITS};
 import bevy_pbr::deferred::types::unpack_24bit_normal;
 import bevy_pbr::render::rgb9e5::rgb9e5_to_vec3_;
@@ -168,6 +168,7 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3u) {
     let size = vec2f(textureDimensions(signal));
     if any(id.xy >= vec2u(size)) { return; }
     let address = donor(id.xy);
+    if address == RESOLVED_MIRROR { return; }
     if address != 0u {
         textureStore(signal, id.xy, vec4f(0.0));
         let old = select(vec4u(0u, address, 0xffffffffu, 0u), vec4u(0u), address == NO_SCATTERING_SAMPLE);
@@ -209,16 +210,48 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3u) {
     let rotation = mat2x2f(footprint.axis, vec2f(-footprint.axis.y, footprint.axis.x));
     let key = material_key(surface);
     let luminance = log_luma(raw);
+    var history = vec4f(0.0);
+    var old_moments = vec2f(0.0);
+    if established {
+        var q = vec2i(round(vec2f(id.xy) - size * textureLoad(motion, pixel, 0).xy));
+        if all(q >= vec2i(0)) && all(q < vec2i(size)) {
+            var guide = textureLoad(previous_guides, q, 0);
+            if guide.x == 0u && guide.y != 0u && guide.z == 0xffffffffu {
+                q = vec2i(source_pixel(guide.y, u32(size.x)));
+                guide = textureLoad(previous_guides, q, 0);
+            }
+            let saved = textureLoad(previous_signal, q, 0);
+            if guide.x != 0u && (guide.x & MIRROR_DEPTH) == 0u && guide.y == key && saved.a >= 1.0 {
+                let old_point = reconstruct_world_position(vec2u(q), bitcast<f32>(guide.x), size, previous.world_from_clip);
+                let old_wo = camera_outgoing(old_point, previous.view_from_world, previous.clip_from_view);
+                let angle = length(old_wo - wo) + 2.0 * length(normal_of(guide.z) - normal);
+                let pixel_span = max(1e-6, 2.0 * abs((view.clip_from_world * vec4f(position,1.0)).w)
+                    / (size.y * abs(view.clip_from_view[1][1])));
+                if abs(dot(old_point - position, footprint.plane_normal)) <= plane_tolerance
+                    && length(old_point-position) <= (2.0 + spacing) * pixel_span / max(abs(dot(wo,normal)),0.1) && angle < 0.5 * slope {
+                    history = saved;
+                    old_moments = unpack2x16float(guide.w);
+                }
+            }
+        }
+    }
+    let old_variance = max(old_moments.y - old_moments.x * old_moments.x, 0.0);
+    // Split the same 32 positions across two frames only for a converged, compatible receiver.
+    // A new surface or a lighting change draws the entire footprint.
+    let interleaved = spacing >= 3.0 && history.a >= 4.0
+        && abs(luminance - old_moments.x) <= max(0.02, 3.0 * sqrt(old_variance));
+    let first = select(0u, (flags >> 8u) & 1u, interleaved);
+    let stride = select(1u, 2u, interleaved);
     var moments = vec2f(luminance, luminance * luminance);
     var sum = raw;
     var total = 1.0;
-    let phase = 6.2831853 * fract(dot(vec2f(id.xy), vec2f(0.75487767, 0.56984029)));
+    let phase = 6.2831853 * fract(dot(vec2f(id.xy), vec2f(0.75487767, 0.56984029))) + f32(first) * 2.3999632;
+    let turn = select(vec2f(-0.7373689, 0.6754903), vec2f(0.0874257, -0.9961710), interleaved);
     var direction = vec2f(cos(phase), sin(phase));
-    for (var i = 0u; i < 32u; i++) {
+    for (var i = first; i < 32u; i += stride) {
         let r2 = (f32(i) + 0.5) / 32.0;
         let q = vec2i(id.xy) + vec2i(round(rotation * (footprint.radii * sqrt(r2) * direction)));
-        direction = vec2f(dot(direction, vec2f(-0.7373689,-0.6754903)),
-                          dot(direction, vec2f(0.6754903,-0.7373689)));
+        direction = vec2f(direction.x * turn.x - direction.y * turn.y, dot(direction, turn.yx));
         if any(q < vec2i(0)) || any(q >= vec2i(size)) || all(q == vec2i(id.xy)) { continue; }
         if hidden(vec2u(q)) { continue; }
         let sample_pixel = offset + vec2u(q);
@@ -240,35 +273,12 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3u) {
     var color = sum / total;
     moments /= total;
     var count = 1.0;
-    if established {
-        var q = vec2i(round(vec2f(id.xy) - size * textureLoad(motion, pixel, 0).xy));
-        if all(q >= vec2i(0)) && all(q < vec2i(size)) {
-            var guide = textureLoad(previous_guides, q, 0);
-            if guide.x == 0u && guide.y != 0u && guide.z == 0xffffffffu {
-                q = vec2i(source_pixel(guide.y, u32(size.x)));
-                guide = textureLoad(previous_guides, q, 0);
-            }
-            let saved = textureLoad(previous_signal, q, 0);
-            if guide.x != 0u && (guide.x & MIRROR_DEPTH) == 0u && guide.y == key && saved.a >= 1.0 {
-                let old_point = reconstruct_world_position(vec2u(q), bitcast<f32>(guide.x), size, previous.world_from_clip);
-                let old_wo = camera_outgoing(old_point, previous.view_from_world, previous.clip_from_view);
-                let angle = length(old_wo - wo) + 2.0 * length(normal_of(guide.z) - normal);
-                let pixel_span = max(1e-6, 2.0 * abs((view.clip_from_world * vec4f(position,1.0)).w)
-                    / (size.y * abs(view.clip_from_view[1][1])));
-                if abs(dot(old_point - position, footprint.plane_normal)) <= plane_tolerance
-                    && length(old_point-position) <= (2.0 + spacing) * pixel_span / max(abs(dot(wo,normal)),0.1) && angle < 0.5 * slope {
-                    let old = unpack2x16float(guide.w);
-                    let variance = max(moments.y - moments.x*moments.x,0.0)
-                        + max(old.y - old.x*old.x,0.0);
-                    // An abrupt local radiance change shortens history even
-                    // when the screen-space depth and surface still agree.
-                    let confidence = saturate(1.0 - abs(old.x-moments.x) / max(0.02,3.0*sqrt(variance)));
-                    count += min(saved.a,15.0) * confidence;
-                    color = mix(color, saved.rgb, 1.0 - 1.0/count);
-                    moments = mix(moments,old,1.0 - 1.0/count);
-                }
-            }
-        }
+    if history.a > 0.0 {
+        let variance = max(moments.y - moments.x * moments.x, 0.0) + old_variance;
+        let confidence = saturate(1.0 - abs(old_moments.x - moments.x) / max(0.02, 3.0 * sqrt(variance)));
+        count += min(history.a, 15.0) * confidence;
+        color = mix(color, history.rgb, 1.0 - 1.0 / count);
+        moments = mix(moments, old_moments, 1.0 - 1.0 / count);
     }
     textureStore(signal, id.xy, vec4f(color, count));
     textureStore(guides, id.xy, vec4u(bitcast<u32>(depth),key,surface.a,pack2x16float(moments)));
@@ -282,7 +292,7 @@ fn publish(@builtin(global_invocation_id) id: vec3u) {
     let address = donor(id.xy);
     if address == NO_SCATTERING_SAMPLE { return; }
     var source = id.xy;
-    if address != 0u { source = source_pixel(address, textureDimensions(signal).x); }
+    if address != 0u && address != RESOLVED_MIRROR { source = source_pixel(address, textureDimensions(signal).x); }
     let value = textureLoad(signal,source);
     if value.a == 0.0 { return; }
     let pixel = vec2u(view.main_pass_viewport.xy) + id.xy;

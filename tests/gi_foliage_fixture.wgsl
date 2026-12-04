@@ -63,8 +63,8 @@ fn query_world_cache_with_support(p: vec3f, n: vec3f, v: vec3f, t: f32, life: u3
     let cold = config[4].z == 1.0 || (config[4].z == 2.0 && n.z > 0.0);
     return vec4f(irradiance, select(1.0, -1.0, cold));
 }
-struct LightSample { world_position: vec4<f32> }
-struct LightDraw { resolved_light_sample: LightSample }
+struct ResolvedLightSample { world_position: vec4<f32> }
+struct LightDraw { resolved_light_sample: ResolvedLightSample }
 struct LightContribution { radiance: vec3<f32>, inverse_pdf: f32, wi: vec3<f32> }
 struct TransmittedLightContribution { light: LightContribution, continuation_probability: f32 }
 fn light_direction() -> vec3<f32> {
@@ -72,9 +72,9 @@ fn light_direction() -> vec3<f32> {
 }
 fn generate_random_light_sample(rng: ptr<function, u32>) -> LightDraw {
     let unused = rand_f(rng);
-    return LightDraw(LightSample(vec4(light_direction(), 0.0)));
+    return LightDraw(ResolvedLightSample(vec4(light_direction(), 0.0)));
 }
-fn calculate_resolved_light_contribution(s: LightSample, p: vec3<f32>, n: vec3<f32>) -> LightContribution {
+fn calculate_resolved_light_contribution(s: ResolvedLightSample, p: vec3<f32>, n: vec3<f32>) -> LightContribution {
     return LightContribution(config[2].rgb, 3.0, light_direction());
 }
 fn trace_light_transmission(p: vec3<f32>, light: vec4<f32>) -> vec4<f32> {
@@ -82,6 +82,7 @@ fn trace_light_transmission(p: vec3<f32>, light: vec4<f32>) -> vec4<f32> {
     if distance(p, expected) > 0.000001 { errors += 1u; }
     return vec4(config[5].rgb, 1.0);
 }
+fn scene_requires_ordered_transport() -> bool { return true; }
 fn trace_point_visibility(p: vec3<f32>, endpoint: vec3<f32>) -> f32 { return 1.0; }
 fn trace_shadow_transmission_impl(p: vec3<f32>, d: vec3<f32>, t: f32, coverage: bool) -> vec4<f32> {
     if coverage || abs(t - (2.0 - 2.0 * RAY_T_MIN)) > 0.000001 { errors += 1u; }

@@ -13,9 +13,10 @@ use bevy_render::{
     extract_component::ExtractComponent,
     render_resource::{
         BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BindingResource,
-        ComputePass, ComputePipeline, ComputePipelineDescriptor, PipelineCache, ShaderStages,
-        StorageTextureAccess, TextureDescriptor, TextureDimension, TextureFormat,
-        TextureSampleType, TextureUsages, TextureView,
+        Buffer, BufferDescriptor, BufferUsages, ComputePass, ComputePipeline,
+        ComputePipelineDescriptor, PipelineCache, ShaderStages, StorageTextureAccess,
+        TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages,
+        TextureView,
         binding_types::{texture_2d, texture_depth_2d, texture_storage_2d, uniform_buffer},
     },
     renderer::RenderDevice,
@@ -68,11 +69,18 @@ struct HistoryFrame {
     guides: TextureView,
 }
 
+/// One view owns its native donor map, packed 8×8 work blocks and indirect dispatch arguments.
+pub(super) struct ShadingWork {
+    pub map: TextureView,
+    pub blocks: TextureView,
+    pub dispatch: Buffer,
+}
+
 #[derive(Component)]
 pub(super) struct History {
     frames: [HistoryFrame; 2],
     pub(super) optical: std::sync::OnceLock<super::optical_reconstruction::Scratch>,
-    sampling_map: std::sync::OnceLock<TextureView>,
+    sampling_work: std::sync::OnceLock<ShadingWork>,
     size: UVec2,
     key: CameraKey,
     pub enabled: bool,
@@ -106,9 +114,9 @@ impl History {
         (self.enabled && last != 0).then(|| &self.frames[(last & 1) as usize].guides)
     }
 
-    pub(super) fn sampling_map(&self, device: &RenderDevice) -> &TextureView {
-        self.sampling_map.get_or_init(|| {
-            device
+    pub(super) fn sampling_work(&self, device: &RenderDevice) -> &ShadingWork {
+        self.sampling_work.get_or_init(|| {
+            let map = device
                 .create_texture(&TextureDescriptor {
                     label: Some("solarik_opaque_shading_samples"),
                     size: UVec2::new(
@@ -123,7 +131,31 @@ impl History {
                     usage: TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING,
                     view_formats: &[],
                 })
-                .create_view(&Default::default())
+                .create_view(&Default::default());
+            let tiles = UVec2::new(self.size.x.div_ceil(16), self.size.y.div_ceil(16));
+            let blocks = device
+                .create_texture(&TextureDescriptor {
+                    label: Some("solarik_shading_blocks"),
+                    size: UVec2::new(tiles.x * 2, tiles.y * 2 + 1).to_extents(),
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: TextureDimension::D2,
+                    format: TextureFormat::Rg32Uint,
+                    usage: TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default());
+            let dispatch = device.create_buffer(&BufferDescriptor {
+                label: Some("solarik_shading_dispatch"),
+                size: 16,
+                usage: BufferUsages::STORAGE | BufferUsages::INDIRECT | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            ShadingWork {
+                map,
+                blocks,
+                dispatch,
+            }
         })
     }
 
@@ -163,7 +195,7 @@ impl History {
                 ),
             }),
             optical: Default::default(),
-            sampling_map: Default::default(),
+            sampling_work: Default::default(),
             size,
             key,
             enabled: true,
@@ -224,7 +256,7 @@ pub(super) fn prepare(
                 history.enabled = enabled;
                 if !enabled {
                     history.optical.take();
-                    history.sampling_map.take();
+                    history.sampling_work.take();
                 }
                 history.last.store(0, Ordering::Relaxed);
             }

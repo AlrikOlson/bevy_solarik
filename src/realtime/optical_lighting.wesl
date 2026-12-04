@@ -1,7 +1,6 @@
 import bevy_pbr::render::utils::{rand_f, rand_range_u};
 import bevy_solarik::realtime::direct_receiver::{direct_receiver, light_target};
-import bevy_solarik::realtime::presample_light_tiles::unpack_resolved_light_sample;
-import bevy_solarik::realtime::realtime_bindings::{light_tile_resolved_samples, view};
+import bevy_solarik::realtime::presample_light_tiles::{resolved_light_proposal, light_tile_count};
 import bevy_solarik::scene::brdf::{evaluate_brdf, evaluate_brdf_pdf, has_continuous_scattering};
 import bevy_solarik::scene::sampling::{calculate_resolved_light_contribution, power_heuristic, trace_light_transmission, LightContribution};
 import bevy_solarik::scene::raytracing_scene_bindings::{RAY_T_MIN, ResolvedRayHitFull};
@@ -13,7 +12,7 @@ var<private> first_proposal: u32;
 // A workgroup shares the tile. Each path picks and resamples its own candidates.
 fn select_proposal_tile(group: vec2u) {
     var tile_rng = group.x * 5782582u + group.y;
-    first_proposal = rand_range_u(arrayLength(&light_tile_resolved_samples) / 1024u, &tile_rng) * 1024u;
+    first_proposal = rand_range_u(light_tile_count(), &tile_rng) * 1024u;
 }
 
 // The light proposal owns direct scattering at the first hidden surface.
@@ -45,7 +44,7 @@ fn resample_direct(hit: ResolvedRayHitFull, wo: vec3f, candidates: u32, rng: ptr
     let receiver = direct_receiver(hit.world_position, hit.world_normal, hit.material, wo);
     for (var i = 0u; i < candidates; i++) {
         let entry = first_proposal + rand_range_u(1024u, rng);
-        let proposal = unpack_resolved_light_sample(light_tile_resolved_samples[entry], view.exposure);
+        let proposal = resolved_light_proposal(entry);
         let light = calculate_resolved_light_contribution(proposal, hit.world_position, hit.world_normal);
         let importance = light_target(receiver, light.radiance, light.wi) * light.inverse_pdf;
         if importance > 0.0 {

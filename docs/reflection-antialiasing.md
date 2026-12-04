@@ -94,7 +94,7 @@ Both 1920 × 1080 cameras rendered all 121 poses to separate image targets on an
 | Raw native lighting | 25.52 ms | 1,031 MiB |
 | Blender Cycles 5.3 Beta, one path per pixel | 159.19 ms | 5,574 MiB |
 
-The same two cameras at 1280 × 720 went from 17.74 ms p99 to 10.43–11.44 ms. A separate 1080p scene streams a library of textured materials while both cameras move. Its p99 fell from 26.41 ms to 20.19–21.50 ms and still exceeds the 16.67 ms target. Physical NVIDIA measurements remain open.
+The same two cameras at 1280 × 720 went from 17.74 ms p99 to 10.43–11.44 ms. With the current opaque lighting passes, the 1080p moving-mirror replay reached 9.92 and 10.00 ms p99. A separate scene streams a library of textured materials while both 1080p cameras move. Across 12 pairs the median two-view p99 fell from 20.84 to 16.62 ms. Seven runs met 16.67 ms. The slowest repeat took 31.23 ms, and opening the second camera took 29.25–48.29 ms in the streaming scene. Physical NVIDIA measurements remain open. [Streamed material images and frame times](camera-status.md#frame-time-with-two-streamed-views).
 
 At the resting pose, each seed received 400 ms of completed frame time. The final displayed frame had reflected-region log-RGB RMSE of 0.197 with raw lighting and 0.117 with native reconstruction against a separate 256-sample Cycles image. Averaging every frame in the same budget gave 0.115 and 0.112, respectively.
 

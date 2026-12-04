@@ -1,7 +1,8 @@
 import bevy_solarik::scene::fog::segment_transmission;
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::sampling::sample_light_footprint;
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::trace_glass_ray_filtered;
-@if(UNTEXTURED_TRIANGLES) import bevy_solarik::scene::raytracing_scene_bindings::constant_absorber;
+@if(UNTEXTURED_TRIANGLES || OPAQUE_TRANSPORT) import bevy_solarik::scene::raytracing_scene_bindings::constant_absorber;
+@if(VIEW_LIGHT_PROPOSALS) import bevy_solarik::realtime::presample_light_tiles::sample_view_light;
 import bevy_solarik::realtime::mirror_motion::MIRROR_READY;
 import bevy_solarik::realtime::opaque_sampling::shading_pixel;
 import bevy_solarik::realtime::camera_visibility::{raster_hidden, raster_incident_medium};
@@ -302,7 +303,7 @@ fn trace_glossy_in_medium(pixel_id: vec2<u32>, primary_surface: ResolvedGPixel, 
             continue;
         }
 }
-@if(UNTEXTURED_TRIANGLES) {
+@if(UNTEXTURED_TRIANGLES || OPAQUE_TRANSPORT) {
         var terminal_guide = false;
 @if(DLSS_RR_GUIDE_BUFFERS) {
         terminal_guide = guide;
@@ -455,13 +456,19 @@ fn cached_diffuse_scattering(hit: ResolvedRayHitFull, wo: vec3f, ray_t: f32, rng
 }
 
 fn sample_glossy_direct(hit: ResolvedRayHitFull, wo: vec3f, specular_only: bool, last: bool, rng: ptr<function, u32>) -> vec3f {
-@if(RAY_MATERIAL_FOOTPRINTS) {
+@if(VIEW_LIGHT_PROPOSALS) {
+@if(RAY_MATERIAL_FOOTPRINTS) { let diameter = hit.ray_cone.x; }
+@if(!RAY_MATERIAL_FOOTPRINTS) { let diameter = 0.0; }
+    let shadow = sample_view_light(hit.world_position, hit.world_normal, hit.geometric_world_normal, diameter, view_facing_normal(hit.world_normal, wo), rng);
+}
+@if(!VIEW_LIGHT_PROPOSALS && RAY_MATERIAL_FOOTPRINTS) {
     let shadow = sample_light_footprint(hit.world_position, hit.world_normal, hit.geometric_world_normal, hit.ray_cone.x, rng);
 }
-@if(!RAY_MATERIAL_FOOTPRINTS) {
+@if(!VIEW_LIGHT_PROPOSALS && !RAY_MATERIAL_FOOTPRINTS) {
     let shadow = sample_random_light_transmitted(hit.world_position, hit.world_normal, hit.geometric_world_normal, rng);
 }
     let light = shadow.light;
+    if all(light.radiance == vec3f(0.0)) { return vec3f(0.0); }
     let normal = view_facing_normal(hit.world_normal, wo);
     var brdf: vec3f;
     var pdf = 0.0;

@@ -1,66 +1,75 @@
-import bevy_pbr::render::rgb9e5::vec3_to_rgb9e5_;
-import bevy_pbr::render::rgb9e5::rgb9e5_to_vec3_;
-import bevy_render::utils::octahedral_encode;
-import bevy_render::utils::octahedral_decode;
-import bevy_render::view::View;
-import bevy_solarik::scene::sampling::generate_random_light_sample;
-import bevy_solarik::scene::sampling::LightSample;
-import bevy_solarik::scene::sampling::ResolvedLightSample;
-import bevy_solarik::scene::sampling::LIGHT_SAMPLE_DIRECTIONAL;
-import bevy_solarik::scene::sampling::LIGHT_SAMPLE_EMISSIVE_MESH;
-import bevy_solarik::scene::sampling::LIGHT_SAMPLE_LOCAL;
-import bevy_solarik::realtime::realtime_bindings::light_tile_samples;
-import bevy_solarik::realtime::realtime_bindings::light_tile_resolved_samples;
-import bevy_solarik::realtime::realtime_bindings::view;
-import bevy_solarik::realtime::realtime_bindings::constants;
-import bevy_solarik::realtime::realtime_bindings::ResolvedLightSamplePacked;
-
-// https://cwyman.org/papers/hpg21_rearchitectingReSTIR.pdf
+import bevy_pbr::render::utils::rand_range_u;
+import bevy_render::utils::{octahedral_encode, octahedral_decode};
+import bevy_solarik::realtime::realtime_bindings::{constants, light_tile_samples, light_tile_resolved_samples};
+import bevy_solarik::scene::sampling::{generate_random_light_sample, connect_light_sample, ResolvedLightSample, TransmittedLightContribution,
+    LIGHT_SAMPLE_DIRECTIONAL, LIGHT_SAMPLE_EMISSIVE_MESH, LIGHT_SAMPLE_LOCAL};
 
 enable wgpu_ray_query;
 
+@group(1) @binding(39) var proposal_output: texture_storage_2d<rgba32uint, write>;
 
+// Each camera draws fresh emitter proposals before any receiver uses them.
+// Direct-light reservoirs retain their source IDs for reevaluation after motion.
+const TILE_WIDTH: u32 = 1024u;
+const PROPOSAL_ROWS: u32 = 3u;
 
 @compute @workgroup_size(1024, 1, 1)
-fn presample_light_tiles(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invocation_index) sample_index: u32) {
-    let tile_id = workgroup_id.x;
-    var rng = (tile_id * 5782582u) + sample_index + constants.frame_index;
-
+fn presample_light_tiles(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lane: u32) {
+    var rng = group.x * 5782582u + lane + constants.frame_index;
     let sample = generate_random_light_sample(&rng);
+    light_tile_samples[group.x * TILE_WIDTH + lane] = sample.light_sample;
 
-    let i = (tile_id * 1024u) + sample_index;
-    light_tile_samples[i] = sample.light_sample;
-    light_tile_resolved_samples[i] = pack_resolved_light_sample(sample.resolved_light_sample);
+    let proposal = sample.resolved_light_sample;
+    let at = vec2u(lane, group.x * PROPOSAL_ROWS);
+    let directional = proposal.world_position.w == LIGHT_SAMPLE_DIRECTIONAL;
+    // A directional sample carries its own normal. Reserve one octahedral code for it;
+    // an emitter at that exact pole moves at most one 16-bit quantization step.
+    var normal = 0xffffffffu;
+    if !directional {
+        normal = min(pack2x16unorm(octahedral_encode(proposal.world_normal)), 0xfffffffeu);
+    }
+    let shaped = proposal.world_position.w == LIGHT_SAMPLE_LOCAL || proposal.range == -2.0;
+    let density = select(proposal.inverse_pdf, -proposal.inverse_pdf, shaped);
+    textureStore(proposal_output, at, vec4u(bitcast<vec3u>(proposal.world_position.xyz), normal));
+    textureStore(proposal_output, at + vec2u(0u, 1u), bitcast<vec4u>(vec4f(proposal.radiance, density)));
+    if shaped {
+        let axis = select(vec3f(0.0, 0.0, 1.0), proposal.spot_direction, any(proposal.spot_direction != vec3f(0.0)));
+        textureStore(proposal_output, at + vec2u(0u, 2u), vec4u(pack2x16unorm(octahedral_encode(axis)),
+            pack2x16float(proposal.spot_cos), bitcast<u32>(proposal.range), bitcast<u32>(proposal.world_position.w)));
+    }
 }
 
-// The kind rides in two signs: a negative inverse_pdf is a directional light
-// (upstream), a positive range is a point/spot light (whose range is always
-// positive; emissive meshes store -1).
-fn pack_resolved_light_sample(sample: ResolvedLightSample) -> ResolvedLightSamplePacked {
-    let local = sample.world_position.w == LIGHT_SAMPLE_LOCAL;
-    return ResolvedLightSamplePacked(
-        sample.world_position.x,
-        sample.world_position.y,
-        sample.world_position.z,
-        pack2x16unorm(octahedral_encode(sample.world_normal)),
-        vec3_to_rgb9e5_(log2(sample.radiance * view.exposure + 1.0)),
-        sample.inverse_pdf * select(1.0, -1.0, sample.world_position.w == LIGHT_SAMPLE_DIRECTIONAL),
-        pack2x16unorm(octahedral_encode(select(vec3(0.0, 0.0, 1.0), sample.spot_direction, local || sample.range == -2.0))),
-        pack2x16float(sample.spot_cos),
-        select(select(-1.0, -2.0, sample.range == -2.0), max(sample.range, 1e-4), local),
-    );
+fn light_tile_count() -> u32 {
+    return textureDimensions(light_tile_resolved_samples).y / PROPOSAL_ROWS;
 }
 
-fn unpack_resolved_light_sample(packed: ResolvedLightSamplePacked, exposure: f32) -> ResolvedLightSample {
-    let local = packed.range > 0.0;
-    let kind = select(select(LIGHT_SAMPLE_EMISSIVE_MESH, LIGHT_SAMPLE_LOCAL, local), LIGHT_SAMPLE_DIRECTIONAL, packed.inverse_pdf < 0.0);
-    return ResolvedLightSample(
-        vec4(packed.world_position_x, packed.world_position_y, packed.world_position_z, kind),
-        octahedral_decode(unpack2x16unorm(packed.world_normal)),
-        (exp2(rgb9e5_to_vec3_(packed.radiance)) - 1.0) / exposure,
-        abs(packed.inverse_pdf),
-        octahedral_decode(unpack2x16unorm(packed.spot_direction)),
-        unpack2x16float(packed.spot_cos),
-        select(0.0, packed.range, local || packed.range == -2.0),
-    );
+fn resolved_light_proposal(index: u32) -> ResolvedLightSample {
+    let at = vec2u(index % TILE_WIDTH, (index / TILE_WIDTH) * PROPOSAL_ROWS);
+    let location = textureLoad(light_tile_resolved_samples, at, 0);
+    let position = bitcast<vec3f>(location.xyz);
+    let energy = bitcast<vec4f>(textureLoad(light_tile_resolved_samples, at + vec2u(0u, 1u), 0));
+    var sample: ResolvedLightSample;
+    sample.radiance = energy.xyz;
+    sample.inverse_pdf = abs(energy.w);
+    if location.w == 0xffffffffu {
+        sample.world_position = vec4f(position, LIGHT_SAMPLE_DIRECTIONAL);
+        sample.world_normal = -position;
+    } else {
+        sample.world_normal = octahedral_decode(unpack2x16unorm(location.w));
+        sample.world_position = vec4f(position, LIGHT_SAMPLE_EMISSIVE_MESH);
+        if energy.w < 0.0 {
+            let shape = textureLoad(light_tile_resolved_samples, at + vec2u(0u, 2u), 0);
+            sample.spot_direction = octahedral_decode(unpack2x16unorm(shape.x));
+            sample.spot_cos = unpack2x16float(shape.y);
+            sample.range = bitcast<f32>(shape.z);
+            sample.world_position.w = bitcast<f32>(shape.w);
+        }
+    }
+    return sample;
+}
+
+fn sample_view_light(position: vec3f, normal: vec3f, geometric: vec3f, diameter: f32,
+    hemisphere: vec3f, rng: ptr<function, u32>) -> TransmittedLightContribution {
+    let index = rand_range_u(light_tile_count() * TILE_WIDTH, rng);
+    return connect_light_sample(resolved_light_proposal(index), position, normal, geometric, diameter, hemisphere);
 }

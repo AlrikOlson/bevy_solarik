@@ -38,9 +38,6 @@ pub(super) fn prepare_camera_target(
 /// Size of the `LightSample` shader struct in bytes.
 const LIGHT_SAMPLE_STRUCT_SIZE: u64 = 8;
 
-/// Size of the `ResolvedLightSamplePacked` shader struct in bytes.
-const RESOLVED_LIGHT_SAMPLE_STRUCT_SIZE: u64 = 36;
-
 /// Size of the GI `Reservoir` shader struct in bytes.
 const GI_RESERVOIR_STRUCT_SIZE: u64 = 48;
 fn gi_reservoir_size() -> u64 {
@@ -51,8 +48,14 @@ fn gi_reservoir_size() -> u64 {
     }
 }
 
-pub const LIGHT_TILE_BLOCKS: u64 = 128;
 pub const LIGHT_TILE_SAMPLES_PER_BLOCK: u64 = 1024;
+
+/// One bank supplies 1,024 independent emitters. The bank count scales with the
+/// receiving area while each receiver retains its full number of candidates.
+pub(super) fn light_tile_count(size: UVec2) -> u32 {
+    let pixels = u64::from(size.x) * u64::from(size.y);
+    pixels.div_ceil(32_768).clamp(16, 128) as u32
+}
 
 /// Amount of entries in the world cache (must be a power of 2, and >= 2^10)
 pub const WORLD_CACHE_SIZE: u64 = 2u64.pow(20);
@@ -66,7 +69,7 @@ pub(crate) const WORLD_CACHE_BYTES: u64 = SKY_REVISIONS_OFFSET + 16;
 #[derive(Component)]
 pub struct SolarikLightingResources {
     pub light_tile_samples: Buffer,
-    pub light_tile_resolved_samples: Buffer,
+    pub light_tile_resolved_samples: TextureView,
     pub di_reservoirs_a: TextureView,
     pub di_reservoirs_b: TextureView,
     pub(super) previous_surface: TextureView,
@@ -152,21 +155,31 @@ pub fn prepare_solari_lighting_resources(
             continue;
         }
 
+        let light_tiles = u64::from(light_tile_count(view_size));
         let light_tile_samples = render_device.create_buffer(&BufferDescriptor {
             label: Some("solarik_lighting_light_tile_samples"),
-            size: LIGHT_TILE_BLOCKS * LIGHT_TILE_SAMPLES_PER_BLOCK * LIGHT_SAMPLE_STRUCT_SIZE,
+            size: light_tiles * LIGHT_TILE_SAMPLES_PER_BLOCK * LIGHT_SAMPLE_STRUCT_SIZE,
             usage: BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
 
-        let light_tile_resolved_samples = render_device.create_buffer(&BufferDescriptor {
-            label: Some("solarik_lighting_light_tile_resolved_samples"),
-            size: LIGHT_TILE_BLOCKS
-                * LIGHT_TILE_SAMPLES_PER_BLOCK
-                * RESOLVED_LIGHT_SAMPLE_STRUCT_SIZE,
-            usage: BufferUsages::STORAGE,
-            mapped_at_creation: false,
-        });
+        // Each proposal occupies three RGBA32Uint texels in presample_light_tiles.wesl.
+        let light_tile_resolved_samples = render_device
+            .create_texture(&TextureDescriptor {
+                label: Some("solarik_resolved_light_tiles"),
+                size: UVec2::new(
+                    LIGHT_TILE_SAMPLES_PER_BLOCK as u32,
+                    (3 * light_tiles) as u32,
+                )
+                .to_extents(),
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::Rgba32Uint,
+                usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
 
         let uint_history = |name| {
             render_device

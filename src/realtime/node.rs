@@ -1,6 +1,6 @@
 use super::{
     SolarikLighting, SolarikReflectionAntialiasing,
-    prepare::{LIGHT_TILE_BLOCKS, SolarikLightingResources, WORLD_CACHE_SIZE},
+    prepare::{SolarikLightingResources, WORLD_CACHE_SIZE, light_tile_count},
     view_pipelines::{DeferredPipeline, ViewLightingMode, ViewPipelineSet, ViewPipelineVariants},
 };
 use crate::scene::RaytracingSceneBindings;
@@ -38,13 +38,14 @@ use bevy_utils::default;
 
 use super::pass_bindings::{
     CACHE_BINDINGS, DIRECT_BINDINGS, INDIRECT_BINDINGS, MIRROR_BINDINGS, PRIMARY_BINDINGS,
-    SHADING_COPY_BINDINGS, SHADING_MAP_BINDINGS, SPECULAR_BINDINGS, VISIBILITY_BINDINGS,
-    pass_group, pass_layout,
+    PROPOSAL_BINDINGS, SHADING_COPY_BINDINGS, SHADING_MAP_BINDINGS, SPECULAR_BINDINGS,
+    VISIBILITY_BINDINGS, pass_group, pass_layout,
 };
 
 /// Resource holding the Solarik lighting pipeline configuration.
 #[derive(Resource)]
 pub struct SolarikLightingPipelines {
+    proposal_layout: BindGroupLayoutDescriptor,
     direct_layout: BindGroupLayoutDescriptor,
     cache_layout: BindGroupLayoutDescriptor,
     indirect_layout: BindGroupLayoutDescriptor,
@@ -53,6 +54,7 @@ pub struct SolarikLightingPipelines {
     visibility_layout: BindGroupLayoutDescriptor,
     visibility: DeferredPipeline,
     shading_map: (BindGroupLayoutDescriptor, DeferredPipeline),
+    shading_dispatch: DeferredPipeline,
     shading_copy: (BindGroupLayoutDescriptor, DeferredPipeline),
     empty_visibility: bevy_render::render_resource::TextureView,
     mirrors: (
@@ -555,9 +557,14 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         filtering.and_then(|history| {
             let class =
                 pipeline_cache.get_compute_pipeline(pipelines.shading_map.1.id(&pipeline_cache));
+            let dispatch =
+                pipeline_cache.get_compute_pipeline(pipelines.shading_dispatch.id(&pipeline_cache));
             let copy =
                 pipeline_cache.get_compute_pipeline(pipelines.shading_copy.1.id(&pipeline_cache));
-            Some((class?, copy?, history.sampling_map(&render_device)))
+            Some((
+                [class?, dispatch?, copy?],
+                history.sampling_work(&render_device),
+            ))
         })
     };
     let shading_flags = visibility_flags
@@ -566,7 +573,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         } else {
             0
         };
-    let rate_map = sampling.map_or(&pipelines.empty_visibility, |(_, _, map)| map);
+    let rate_map = sampling.map_or(&pipelines.empty_visibility, |(_, work)| &work.map);
     let eye = if has_hits {
         s.camera_hits.medium(&render_device)
     } else {
@@ -587,10 +594,14 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     } else {
         None
     };
+    let work_blocks = sampling.map_or(&pipelines.empty_visibility, |(_, work)| &work.blocks);
+    let work_dispatch = sampling.map_or(&s.world_cache_active_cells_dispatch, |(_, work)| {
+        &work.dispatch
+    });
     let entries = BindGroupEntries::with_indices((
         (0, view_target_attachment.view),
         (1, s.light_tile_samples.as_entire_binding()),
-        (2, s.light_tile_resolved_samples.as_entire_binding()),
+        (2, &s.light_tile_resolved_samples),
         (3, &s.di_reservoirs_a),
         (4, &s.di_reservoirs_b),
         (5, s.gi_reservoirs_a.as_entire_binding()),
@@ -615,6 +626,10 @@ pub fn solarik_lighting<const PRIMARY: bool>(
             31,
             mirror_pass.map_or(&pipelines.empty_visibility, |(h, _)| h.next_guides()),
         ),
+        (36, work_blocks),
+        (37, work_blocks),
+        (38, work_dispatch.as_entire_binding()),
+        (39, &s.light_tile_resolved_samples),
     ));
     let group = |layout| pass_group(&render_device, &pipeline_cache, layout, &entries[..]);
     let bind_group = group(if PRIMARY {
@@ -673,6 +688,9 @@ pub fn solarik_lighting<const PRIMARY: bool>(
 
     let command_encoder = ctx.command_encoder();
 
+    if let Some((_, work)) = sampling {
+        command_encoder.clear_buffer(&work.dispatch, 0, None);
+    }
     // Clear the view target if we're the first node to write to it
     if !PRIMARY && matches!(view_target_attachment.ops.load, LoadOp::Clear(_)) {
         command_encoder.begin_render_pass(&RenderPassDescriptor {
@@ -804,7 +822,9 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     }
 
     let d = diagnostics.time_span(&mut pass, "solarik_lighting/presample_light_tiles");
+    let proposal_group = group(&pipelines.proposal_layout);
     pass.set_pipeline(presample_light_tiles_pipeline);
+    pass.set_bind_group(1, &proposal_group, &[]);
     pass.set_immediates(
         0,
         bytemuck::cast_slice(&[
@@ -814,7 +834,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
             stable_radius.to_bits(),
         ]),
     );
-    pass.dispatch_workgroups(LIGHT_TILE_BLOCKS as u32, 1, 1);
+    pass.dispatch_workgroups(light_tile_count(s.view_size), 1, 1);
     d.end(&mut pass);
 
     let d = diagnostics.time_span(&mut pass, "solarik_lighting/world_cache");
@@ -925,120 +945,6 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         s.camera_hits.publish(frame_count.0);
         span.end(&mut pass);
     }
-    if let Some((pipeline, _, _)) = sampling {
-        let group = group(&pipelines.shading_map.0);
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(1, &group, &[view_uniform_offset.offset]);
-        pass.set_immediates(
-            0,
-            bytemuck::cast_slice(&[frame_index, visibility_flags | rate, render_frame, 0]),
-        );
-        pass.dispatch_workgroups(dx.div_ceil(2), dy.div_ceil(2), 1);
-    }
-    let dispatch_shading = |pass: &mut bevy_render::render_resource::ComputePass,
-                            pipeline: &bevy_render::render_resource::ComputePipeline,
-                            mut values: [u32; 4],
-                            flags: usize| {
-        pass.set_pipeline(pipeline);
-        if sampling.is_some() {
-            values[flags] |= (rate << 16)
-                | ((render_frame % rate) << 19)
-                | (((render_frame / rate) % rate) << 21);
-            let mut dense = values;
-            dense[flags] |= 1 << 28;
-            pass.set_immediates(0, bytemuck::cast_slice(&dense));
-            pass.dispatch_workgroups(dx.div_ceil(rate), dy.div_ceil(rate), 1);
-            pass.set_immediates(0, bytemuck::cast_slice(&values));
-            pass.dispatch_workgroups(dx.next_multiple_of(2), dy.next_multiple_of(2), 1);
-        } else {
-            pass.set_immediates(0, bytemuck::cast_slice(&values));
-            pass.dispatch_workgroups(dx, dy, 1);
-        }
-    };
-    let d = diagnostics.time_span(&mut pass, "solarik_lighting/direct_lighting");
-    pass.set_bind_group(
-        1,
-        &bind_group,
-        &[
-            view_uniform_offset.offset,
-            previous_view_uniform_offset.offset,
-        ],
-    );
-    dispatch_shading(
-        &mut pass,
-        di_initial_and_temporal_pipeline,
-        [
-            frame_index,
-            reset_flags | shading_flags,
-            render_frame,
-            stable_radius.to_bits(),
-        ],
-        1,
-    );
-
-    dispatch_shading(
-        &mut pass,
-        di_spatial_and_shade_pipeline,
-        [
-            frame_index,
-            reset_flags | shading_flags,
-            render_frame,
-            stable_radius.to_bits(),
-        ],
-        1,
-    );
-
-    d.end(&mut pass);
-
-    let d = diagnostics.time_span(&mut pass, "solarik_lighting/diffuse_indirect_lighting");
-
-    let indirect_group = group(&pipelines.indirect_layout);
-    pass.set_bind_group(
-        1,
-        &indirect_group,
-        &[
-            view_uniform_offset.offset,
-            previous_view_uniform_offset.offset,
-        ],
-    );
-    dispatch_shading(
-        &mut pass,
-        gi_initial_and_temporal_pipeline,
-        [
-            frame_index,
-            reset_flags | shading_flags,
-            render_frame,
-            stable_radius.to_bits(),
-        ],
-        1,
-    );
-
-    dispatch_shading(
-        &mut pass,
-        gi_spatial_and_shade_pipeline,
-        [
-            frame_index,
-            reset_flags | shading_flags,
-            render_frame,
-            stable_radius.to_bits(),
-        ],
-        1,
-    );
-
-    d.end(&mut pass);
-
-    // Write the opaque guides before specular shading replaces them at mirror pixels.
-    // The indirect layout leaves room for all five guide outputs on eight-slot devices.
-    #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
-    if let (Some(bind_group_resolve_dlss_rr_textures), Some(resolve_dlss_rr_textures_pipeline)) = (
-        &bind_group_resolve_dlss_rr_textures,
-        resolve_dlss_rr_textures_pipeline,
-    ) {
-        pass.set_bind_group(2, bind_group_resolve_dlss_rr_textures, &[]);
-        pass.set_pipeline(resolve_dlss_rr_textures_pipeline);
-        pass.dispatch_workgroups(dx, dy, 1);
-    }
-
     let local_motion = !solarik_lighting.reset
         && scene_bindings.history_motion_only
         && s.history
@@ -1080,6 +986,114 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         );
         pass.dispatch_workgroups(dx, dy, 1);
     }
+    if let Some(([classify, finish_dispatch, _], _)) = sampling {
+        let group = group(&pipelines.shading_map.0);
+        pass.set_pipeline(classify);
+        pass.set_bind_group(1, &group, &[view_uniform_offset.offset]);
+        pass.set_immediates(
+            0,
+            bytemuck::cast_slice(&[
+                frame_index,
+                visibility_flags | rate | (u32::from(mirror_pass.is_some()) << 27),
+                render_frame,
+                0,
+            ]),
+        );
+        pass.dispatch_workgroups(dx.div_ceil(2), dy.div_ceil(2), 1);
+        pass.set_pipeline(finish_dispatch);
+        pass.dispatch_workgroups(1, 1, 1);
+    }
+    let dispatch_shading = |pass: &mut bevy_render::render_resource::ComputePass,
+                            pipeline: &bevy_render::render_resource::ComputePipeline,
+                            values: [u32; 4]| {
+        pass.set_pipeline(pipeline);
+        pass.set_immediates(0, bytemuck::cast_slice(&values));
+        if let Some((_, work)) = sampling {
+            pass.dispatch_workgroups_indirect(&work.dispatch, 0);
+        } else {
+            pass.dispatch_workgroups(dx, dy, 1);
+        }
+    };
+    let d = diagnostics.time_span(&mut pass, "solarik_lighting/direct_lighting");
+    pass.set_bind_group(
+        1,
+        &bind_group,
+        &[
+            view_uniform_offset.offset,
+            previous_view_uniform_offset.offset,
+        ],
+    );
+    dispatch_shading(
+        &mut pass,
+        di_initial_and_temporal_pipeline,
+        [
+            frame_index,
+            reset_flags | shading_flags,
+            render_frame,
+            stable_radius.to_bits(),
+        ],
+    );
+
+    dispatch_shading(
+        &mut pass,
+        di_spatial_and_shade_pipeline,
+        [
+            frame_index,
+            reset_flags | shading_flags,
+            render_frame,
+            stable_radius.to_bits(),
+        ],
+    );
+
+    d.end(&mut pass);
+
+    let d = diagnostics.time_span(&mut pass, "solarik_lighting/diffuse_indirect_lighting");
+
+    let indirect_group = group(&pipelines.indirect_layout);
+    pass.set_bind_group(
+        1,
+        &indirect_group,
+        &[
+            view_uniform_offset.offset,
+            previous_view_uniform_offset.offset,
+        ],
+    );
+    dispatch_shading(
+        &mut pass,
+        gi_initial_and_temporal_pipeline,
+        [
+            frame_index,
+            reset_flags | shading_flags,
+            render_frame,
+            stable_radius.to_bits(),
+        ],
+    );
+
+    dispatch_shading(
+        &mut pass,
+        gi_spatial_and_shade_pipeline,
+        [
+            frame_index,
+            reset_flags | shading_flags,
+            render_frame,
+            stable_radius.to_bits(),
+        ],
+    );
+
+    d.end(&mut pass);
+
+    // Write the opaque guides before specular shading replaces them at mirror pixels.
+    // The indirect layout leaves room for all five guide outputs on eight-slot devices.
+    #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
+    if let (Some(bind_group_resolve_dlss_rr_textures), Some(resolve_dlss_rr_textures_pipeline)) = (
+        &bind_group_resolve_dlss_rr_textures,
+        resolve_dlss_rr_textures_pipeline,
+    ) {
+        pass.set_bind_group(2, bind_group_resolve_dlss_rr_textures, &[]);
+        pass.set_pipeline(resolve_dlss_rr_textures_pipeline);
+        pass.dispatch_workgroups(dx, dy, 1);
+    }
+
     let specular_group = group(&pipelines.specular_layout);
     pass.set_bind_group(
         1,
@@ -1099,13 +1113,12 @@ pub fn solarik_lighting<const PRIMARY: bool>(
             shading_flags,
             u32::from(denoiser.is_some()) | (u32::from(mirror_pass.is_some()) << 1),
         ],
-        2,
     );
     d.end(&mut pass);
 
-    if let Some((_, pipeline, _)) = sampling {
+    if let Some(([_, _, publish], _)) = sampling {
         let group = group(&pipelines.shading_copy.0);
-        pass.set_pipeline(pipeline);
+        pass.set_pipeline(publish);
         pass.set_bind_group(1, &group, &[view_uniform_offset.offset]);
         pass.set_immediates(
             0,
@@ -1135,6 +1148,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
                     size: bevy_render::render_resource::BufferSize::new(8),
                 },
                 flags: shading_flags
+                    | ((render_frame & 1) << 8)
                     | (if sampling.is_some() { rate } else { 1 } << 16)
                     | (u32::from(mirror_pass.is_some()) << 27),
                 view: view_uniforms_binding,
@@ -1217,7 +1231,7 @@ pub fn init_solari_lighting_pipelines(
                 texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::ReadWrite),
             ),
             (1, storage_buffer_sized(false, None)),
-            (2, storage_buffer_sized(false, None)),
+            (2, texture_2d(TextureSampleType::Uint)),
             (
                 3,
                 texture_storage_2d(TextureFormat::Rgba32Uint, StorageTextureAccess::ReadWrite),
@@ -1270,8 +1284,19 @@ pub fn init_solari_lighting_pipelines(
                 35,
                 texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
             ),
+            (
+                36,
+                texture_storage_2d(TextureFormat::Rg32Uint, StorageTextureAccess::WriteOnly),
+            ),
+            (37, texture_2d(TextureSampleType::Uint)),
+            (38, storage_buffer_sized(false, None)),
+            (
+                39,
+                texture_storage_2d(TextureFormat::Rgba32Uint, StorageTextureAccess::WriteOnly),
+            ),
         ),
     );
+    let proposal_layout = pass_layout("solarik_light_proposals", &entries[..], PROPOSAL_BINDINGS);
     let direct_layout = pass_layout("solarik_direct", &entries[..], DIRECT_BINDINGS);
     let cache_layout = pass_layout("solarik_cache", &entries[..], CACHE_BINDINGS);
     let indirect_layout = pass_layout("solarik_indirect", &entries[..], INDIRECT_BINDINGS);
@@ -1428,6 +1453,7 @@ pub fn init_solari_lighting_pipelines(
         &scene_bindings.bind_group_layout,
     ));
     commands.insert_resource(SolarikLightingPipelines {
+        proposal_layout: proposal_layout.clone(),
         direct_layout: direct_layout.clone(),
         cache_layout: cache_layout.clone(),
         indirect_layout: indirect_layout.clone(),
@@ -1444,6 +1470,14 @@ pub fn init_solari_lighting_pipelines(
                 None,
                 vec![],
             ),
+        ),
+        shading_dispatch: deferred_pipeline(
+            &sampling_layout,
+            "solarik_finish_opaque_dispatch",
+            "finish_dispatch",
+            load_embedded_asset!(asset_server.as_ref(), "opaque_sampling.wesl"),
+            None,
+            vec![],
         ),
         shading_copy: (
             copy_layout.clone(),
@@ -1578,7 +1612,7 @@ pub fn init_solari_lighting_pipelines(
             vec!["WORLD_CACHE_PRIORITY_ATOMIC_BUFFER".into()],
         ),
         presample_light_tiles_pipeline: create_pipeline(
-            &direct_layout,
+            &proposal_layout,
             "solarik_lighting_presample_light_tiles_pipeline",
             "presample_light_tiles",
             load_embedded_asset!(asset_server.as_ref(), "presample_light_tiles.wesl"),
@@ -1614,6 +1648,7 @@ pub fn init_solari_lighting_pipelines(
                 None,
                 vec![
                     "WORLD_CACHE_FIRST_BOUNCE_LIGHT_LEAK_PREVENTION".into(),
+                    "VIEW_LIGHT_PROPOSALS".into(),
                     "FOLIAGE_TRANSMISSION".into(),
                 ],
             ),
@@ -1669,6 +1704,7 @@ pub fn init_solari_lighting_pipelines(
                     vec![
                         "FOLIAGE_TRANSMISSION".into(),
                         "NATIVE_MIRROR_SAMPLING".into(),
+                        "VIEW_LIGHT_PROPOSALS".into(),
                     ],
                 )),
                 guides: None,

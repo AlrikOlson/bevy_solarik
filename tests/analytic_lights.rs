@@ -49,6 +49,8 @@ fn analytic_lights_gpu() {
         for name in ["analytic_light_radiance", "local_light_attenuation"] {
             source.push_str(&function(sampling, name));
         }
+        let vacuum = preprocess::select(include_str!("../src/scene/fog.wesl"), &["NO_FOG_VOLUMES"]);
+        source.push_str(&function(&vacuum, "fog_transmission"));
         source.push_str(include_str!("analytic_lights_fixture.wgsl"));
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("production analytic lights"),

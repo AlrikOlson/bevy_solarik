@@ -443,8 +443,14 @@ fn sample_random_light_transmitted(ray_origin: vec3<f32>, world_normal: vec3<f32
 }
 fn sample_light_footprint(ray_origin: vec3f, world_normal: vec3f, geometric_normal: vec3f, diameter: f32, rng: ptr<function, u32>) -> TransmittedLightContribution {
     let sample = generate_random_light_sample(rng).resolved_light_sample;
+    return connect_light_sample(sample, ray_origin, world_normal, geometric_normal, diameter, vec3f(0.0));
+}
+
+fn connect_light_sample(sample: ResolvedLightSample, ray_origin: vec3f, world_normal: vec3f, geometric_normal: vec3f, diameter: f32, hemisphere: vec3f) -> TransmittedLightContribution {
     var light = calculate_resolved_light_contribution(sample, ray_origin, world_normal);
-    if light.inverse_pdf <= 0.0 { return TransmittedLightContribution(light, 0.0); }
+    // A zero hemisphere accepts both sides for transmissive materials.
+    if dot(hemisphere, light.wi) < 0.0 { light.radiance = vec3f(0.0); }
+    if light.inverse_pdf <= 0.0 || all(light.radiance == vec3f(0.0)) { return TransmittedLightContribution(light, 0.0); }
     let side = select(-1.0, 1.0, dot(geometric_normal, light.wi) >= 0.0);
     let origin = ray_origin + geometric_normal * (side * RAY_T_MIN);
 @if(RAY_MATERIAL_FOOTPRINTS) {

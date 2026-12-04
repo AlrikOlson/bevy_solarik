@@ -21,7 +21,7 @@ import bevy_solarik::realtime::gbuffer_utils::{gpixel_resolve, camera_outgoing, 
 import bevy_solarik::realtime::gbuffer_utils::pixel_dissimilar;
 import bevy_solarik::realtime::gbuffer_utils::permute_pixel;
 import bevy_solarik::realtime::gbuffer_utils::raster_reconstruction_error;
-import bevy_solarik::realtime::presample_light_tiles::unpack_resolved_light_sample;
+import bevy_solarik::realtime::presample_light_tiles::{resolved_light_proposal, light_tile_count};
 import bevy_solarik::scene::sampling::LightSample;
 import bevy_solarik::scene::sampling::ResolvedLightSample;
 import bevy_solarik::scene::sampling::NULL_LIGHT_ID;
@@ -38,7 +38,6 @@ import bevy_solarik::scene::raytracing_scene_bindings::offset_surface_ray;
 import bevy_solarik::realtime::specular_gi::SPECULAR_GI_FOR_DI_ROUGHNESS_THRESHOLD;
 import bevy_solarik::realtime::realtime_bindings::view_output;
 import bevy_solarik::realtime::realtime_bindings::light_tile_samples;
-import bevy_solarik::realtime::realtime_bindings::light_tile_resolved_samples;
 import bevy_solarik::realtime::realtime_bindings::di_reservoirs_a;
 import bevy_solarik::realtime::realtime_bindings::di_reservoirs_b;
 import bevy_solarik::realtime::realtime_bindings::gbuffer;
@@ -48,7 +47,6 @@ import bevy_solarik::realtime::gbuffer_utils::matching_previous_surface;
 import bevy_solarik::realtime::realtime_bindings::{view, previous_view};
 import bevy_solarik::realtime::realtime_bindings::attachment_pixel;
 import bevy_solarik::realtime::realtime_bindings::constants as lighting_constants;
-import bevy_solarik::realtime::realtime_bindings::ResolvedLightSamplePacked;
 
 // https://intro-to-restir.cwyman.org/presentations/2023ReSTIR_Course_Notes.pdf
 // https://d1qx31qr3h6wln.cloudfront.net/publications/ReSTIR%20GI.pdf
@@ -186,7 +184,7 @@ fn shade_di_reservoir(result: ReservoirMergeResult, world_position: vec3<f32>, w
 
 fn generate_initial_reservoir(receiver: DirectReceiver, workgroup_id: vec2<u32>, samples: u32, rng: ptr<function, u32>) -> Reservoir {
     var workgroup_rng = (workgroup_id.x * 5782582u) + workgroup_id.y;
-    let light_tile_start = rand_range_u(128u, &workgroup_rng) * 1024u;
+    let light_tile_start = rand_range_u(light_tile_count(), &workgroup_rng) * 1024u;
 
     var reservoir = empty_reservoir();
     var weight_sum = 0.0;
@@ -196,7 +194,7 @@ fn generate_initial_reservoir(receiver: DirectReceiver, workgroup_id: vec2<u32>,
     var selected_tile_sample = 0u;
     for (var i = 0u; i < samples; i++) {
         let tile_sample = light_tile_start + rand_range_u(1024u, rng);
-        let resolved_light_sample = unpack_resolved_light_sample(light_tile_resolved_samples[tile_sample], view.exposure);
+        let resolved_light_sample = resolved_light_proposal(tile_sample);
         let light_contribution = calculate_resolved_light_contribution(resolved_light_sample, receiver.position, receiver.normal);
 
         let target_function = light_target(receiver, light_contribution.radiance, light_contribution.wi);

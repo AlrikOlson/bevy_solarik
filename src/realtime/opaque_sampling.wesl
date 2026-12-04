@@ -1,4 +1,6 @@
 import bevy_solarik::realtime::camera_visibility::raster_hidden;
+import bevy_solarik::realtime::gbuffer_utils::mirror_pixel;
+import bevy_solarik::realtime::mirror_motion::MIRROR_READY;
 import bevy_solarik::realtime::gbuffer_utils::{reconstruct_world_position, camera_outgoing, retain_sample_address, retain_surface};
 import bevy_solarik::realtime::realtime_bindings::{constants, view, view_output, gbuffer, depth_buffer, attachment_pixel};
 import bevy_pbr::deferred::types::unpack_24bit_normal;
@@ -7,7 +9,13 @@ import bevy_render::utils::octahedral_decode;
 
 @group(1) @binding(27) var shading_samples: texture_2d<u32>;
 @group(1) @binding(28) var sampling_output: texture_storage_2d<rg32uint, write>;
+@group(1) @binding(31) var reflected_surfaces: texture_2d<u32>;
 const HAS_SHADING_MAP: u32 = 0x20000000u;
+@group(1) @binding(36) var output_blocks: texture_storage_2d<rg32uint, write>;
+@group(1) @binding(37) var shading_blocks: texture_2d<u32>;
+@group(1) @binding(38) var<storage, read_write> dispatch_args: array<atomic<u32>, 4>;
+const BLOCKS_PER_ROW: u32 = 65535u;
+const RESOLVED_MIRROR: u32 = 0xfffffffeu;
 const NO_SCATTERING_SAMPLE: u32 = 0xffffffffu;
 
 fn sample_address(pixel: vec2u, flags: u32) -> u32 {
@@ -15,20 +23,19 @@ fn sample_address(pixel: vec2u, flags: u32) -> u32 {
     return textureLoad(shading_samples, pixel, 0).x;
 }
 
-// Dense jobs put neighboring paid rays in the same workgroup. The second
-// dispatch visits only native samples whose geometry needs separate lighting.
+// Each listed 8x8 block holds up to 64 native lighting receivers.
 fn shading_pixel(id: vec2u, flags: u32) -> vec2u {
     if (flags & HAS_SHADING_MAP) == 0u { return id; }
     let size = vec2u(view.main_pass_viewport.zw);
-    let width = max(1u, (flags >> 16u) & 7u);
-    let phase = vec2u((flags >> 19u) & 3u, (flags >> 21u) & 3u);
-    if (flags & 0x10000000u) != 0u {
-        let start = id * width;
-        if any(start >= size) { return size; }
-        let pixel = min(start + phase, size - 1u);
-        return select(pixel, size, sample_address(pixel, flags) == NO_SCATTERING_SAMPLE);
+    let dims = textureDimensions(shading_blocks);
+    var block = id.x / 8u;
+    if id.y >= 8u {
+        let grid = textureLoad(shading_blocks, vec2u(0u, dims.y - 1u), 0).xy;
+        block += (id.y / 8u) * grid.y;
+        if block >= grid.x { return size; }
     }
-    let work = textureLoad(shading_samples, id, 0).y;
+    let base = textureLoad(shading_blocks, vec2u(block % dims.x, block / dims.x), 0).xy;
+    let work = textureLoad(shading_samples, base + (id & vec2u(7u)), 0).y;
     if work == 0u { return size; }
     return address_pixel(work);
 }
@@ -42,7 +49,7 @@ fn address_pixel(address: u32) -> vec2u {
 fn spatial_source(pixel: vec2u, flags: u32) -> vec2u {
     let address = sample_address(pixel, flags);
     if address == 0u { return pixel; }
-    if address == NO_SCATTERING_SAMPLE { return vec2u(view.main_pass_viewport.zw); }
+    if address >= RESOLVED_MIRROR { return vec2u(view.main_pass_viewport.zw); }
     return address_pixel(address);
 }
 
@@ -121,6 +128,10 @@ fn classify(pixel: vec2u, size: vec2u, stride: u32, phase: vec2u) -> u32 {
     if raster_hidden(pixel, constants.reset) || textureLoad(depth_buffer, p, 0) == 0.0 || absorbing {
         return NO_SCATTERING_SAMPLE;
     }
+    if (constants.reset & 0x08000000u) != 0u && mirror_pixel(material)
+        && (textureLoad(reflected_surfaces, pixel, 0).w & MIRROR_READY) != 0u {
+        return RESOLVED_MIRROR;
+    }
     // A sharp lobe owns its native sample; none of the coarse anchors can serve it.
     if (material.r >> 24u) <= 38u { return 0u; }
     var address = coarse_source(pixel, stride, phase, size);
@@ -136,10 +147,10 @@ fn classify(pixel: vec2u, size: vec2u, stride: u32, phase: vec2u) -> u32 {
     return address;
 }
 
-// Compact the residual jobs once for all five lighting dispatches. Pack
+// Compact the native receivers once for all five lighting dispatches. Pack
 // each 8x8 workgroup contiguously within a padded 16x16 camera tile.
 var<workgroup> count: atomic<u32>;
-var<workgroup> residual: array<u32,256>;
+var<workgroup> receivers: array<u32,256>;
 @compute @workgroup_size(16, 16)
 fn classify_samples(@builtin(global_invocation_id) id: vec3u, @builtin(local_invocation_id) local: vec3u,
     @builtin(local_invocation_index) lane: u32) {
@@ -149,15 +160,39 @@ fn classify_samples(@builtin(global_invocation_id) id: vec3u, @builtin(local_inv
     let stride = max(1u, constants.reset & 7u);
     let phase = vec2u(constants.render_frame, constants.render_frame / stride) % stride;
     let address = classify(id.xy, size, stride, phase);
-    let anchor = min(id.xy / stride * stride + phase, size - 1u);
-    if address == 0u && any(id.xy != anchor) {
-        residual[atomicAdd(&count, 1u)] = 1u + id.x + id.y * size.x;
+    if address == 0u {
+        receivers[atomicAdd(&count, 1u)] = 1u + id.x + id.y * size.x;
     }
     workgroupBarrier();
+    if lane == 0u {
+        let n = (atomicLoad(&count) + 63u) / 64u;
+        if n != 0u {
+            let start = atomicAdd(&dispatch_args[3], n);
+            let width = textureDimensions(output_blocks).x;
+            for (var b = 0u; b < n; b++) {
+                let base = id.xy + 8u * vec2u(b & 1u, b >> 1u);
+                let index = start + b;
+                textureStore(output_blocks, vec2u(index % width, index / width), vec4u(base, 0u, 0u));
+            }
+        }
+    }
     let order = (local.x & 7u) + 8u*(local.y & 7u) + 64u*((local.x >> 3u) + 2u*(local.y >> 3u));
     var work = 0u;
-    if order < atomicLoad(&count) { work = residual[order]; }
+    if order < atomicLoad(&count) { work = receivers[order]; }
     textureStore(sampling_output, id.xy, vec4u(address, work, 0u, 0u));
+}
+
+// The dispatch arguments and the last partially filled row are published after every tile finishes.
+@compute @workgroup_size(1)
+fn finish_dispatch() {
+    let count = atomicLoad(&dispatch_args[3]);
+    let rows = (count + BLOCKS_PER_ROW - 1u) / BLOCKS_PER_ROW;
+    let columns = (count + max(rows, 1u) - 1u) / max(rows, 1u);
+    atomicStore(&dispatch_args[0], columns);
+    atomicStore(&dispatch_args[1], rows);
+    atomicStore(&dispatch_args[2], 1u);
+    let last_row = textureDimensions(output_blocks).y - 1u;
+    textureStore(output_blocks, vec2u(0u, last_row), vec4u(count, columns, 0u, 0u));
 }
 
 @compute @workgroup_size(8, 8)
@@ -165,6 +200,10 @@ fn publish_samples(@builtin(global_invocation_id) id: vec3u) {
     if any(id.xy >= vec2u(view.main_pass_viewport.zw)) { return; }
     let address = sample_address(id.xy, constants.reset);
     if address == 0u { return; }
+    if address == RESOLVED_MIRROR {
+        retain_surface(id.xy, 0.0, vec4u(0u));
+        return;
+    }
     if address == NO_SCATTERING_SAMPLE {
         retain_surface(id.xy, 0.0, vec4u(0u));
         let p = attachment_pixel(id.xy);

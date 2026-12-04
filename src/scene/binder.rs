@@ -817,6 +817,18 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         ],
     );
     raytracing_scene_bindings.material_residency = residency;
+    // Texture publication can replace descriptor views while the acceleration
+    // structure still points at the same meshes. Check every physical instance
+    // below when its BLAS and entity-to-mesh assignment are known to be current.
+    let compare_tlas = instance_inputs_unchanged
+        && !full_inputs
+        && !blas_changed
+        && !mesh_allocator.is_changed()
+        && raytracing_scene_bindings.bind_group.is_some()
+        && scene_cache
+            .tlas
+            .get()
+            .is_some_and(|t| t.get().len() >= count);
     scene_cache.prepared = publication_delta::PreparedSources::default();
     scene_cache.inputs = Some(inputs);
     raytracing_scene_bindings.settle_light_history = false;
@@ -866,7 +878,16 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         .get_mut()
         .resize(slot_capacity, GpuInstanceGeometryIds::default());
     storage.material_ids.get_mut().resize(slot_capacity, 0);
-    let (tlas, tlas_reused) = tlas.prepare(&render_device, count);
+    let (tlas, tlas_reused) = if compare_tlas {
+        (
+            tlas.retained(count)
+                .expect("checked retained TLAS capacity"),
+            true,
+        )
+    } else {
+        tlas.prepare(&render_device, count)
+    };
+    let mut build_tlas = !compare_tlas;
     bevy_render::diagnostic::profile_value(
         "scene.tlas_allocation_reused",
         f64::from(tlas_reused),
@@ -1216,23 +1237,32 @@ pub(crate) fn prepare_raytracing_scene_bindings(
             .get(&input.mesh)
             .and_then(Option::as_ref)
             .expect("active source");
+        let transform = tlas_transform(&transforms.get()[index as usize]);
+        let mask = super::medium_index::mask(
+            index,
+            input.shadow_only,
+            instance_mask(materials.get()[material_ids.get()[index as usize] as usize].flags),
+            &medium_index.bodies[..medium_index.indexed_count()],
+        );
+        if compare_tlas
+            && tlas.get()[address].as_ref().is_some_and(|old| {
+                old.custom_data == index && old.mask == mask && old.transform == transform
+            })
+        {
+            continue;
+        }
         super::tlas::publish_slot(
             tlas,
             address as u32,
-            Some(TlasInstance::new(
-                blas,
-                tlas_transform(&transforms.get()[index as usize]),
-                index,
-                super::medium_index::mask(
-                    index,
-                    input.shadow_only,
-                    instance_mask(
-                        materials.get()[material_ids.get()[index as usize] as usize].flags,
-                    ),
-                    &medium_index.bodies[..medium_index.indexed_count()],
-                ),
-            )),
+            Some(TlasInstance::new(blas, transform, index, mask)),
         );
+        build_tlas = true;
+    }
+    if compare_tlas {
+        for address in slots.active_indices().len()..active_indices.get().len() {
+            super::tlas::publish_slot(tlas, address as u32, None);
+            build_tlas = true;
+        }
     }
 
     bevy_render::diagnostic::profile_value(
@@ -1468,15 +1498,17 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         };
     }
 
-    let mut command_encoder = render_device.create_command_encoder(&CommandEncoderDescriptor {
-        label: Some("build_tlas_command_encoder"),
-    });
-    use bevy_render::diagnostic::RecordDiagnostics;
-    let diagnostics = diagnostics.as_deref();
-    let span = diagnostics.time_span(&mut command_encoder, "scene/tlas_build");
-    command_encoder.build_acceleration_structures(&[], [&*tlas]);
-    span.end(&mut command_encoder);
-    render_queue.submit([command_encoder.finish()]);
+    if build_tlas {
+        let mut command_encoder = render_device.create_command_encoder(&CommandEncoderDescriptor {
+            label: Some("build_tlas_command_encoder"),
+        });
+        use bevy_render::diagnostic::RecordDiagnostics;
+        let diagnostics = diagnostics.as_deref();
+        let span = diagnostics.time_span(&mut command_encoder, "scene/tlas_build");
+        command_encoder.build_acceleration_structures(&[], [&*tlas]);
+        span.end(&mut command_encoder);
+        render_queue.submit([command_encoder.finish()]);
+    }
 
     let sky_image = sky_light
         .image

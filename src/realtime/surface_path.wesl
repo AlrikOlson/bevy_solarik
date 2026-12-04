@@ -1,6 +1,9 @@
-@if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::sampling::sample_light_footprint;
+@if(VIEW_LIGHT_PROPOSALS) import bevy_solarik::realtime::presample_light_tiles::sample_view_light;
+@if(VIEW_LIGHT_PROPOSALS) import bevy_solarik::scene::brdf::view_facing_normal;
+@if(!VIEW_LIGHT_PROPOSALS && RAY_MATERIAL_FOOTPRINTS) import bevy_solarik::scene::sampling::sample_light_footprint;
+@if(!VIEW_LIGHT_PROPOSALS && !RAY_MATERIAL_FOOTPRINTS) import bevy_solarik::scene::sampling::sample_random_light_transmitted;
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::trace_glass_ray_filtered;
-@if(UNTEXTURED_TRIANGLES) import bevy_solarik::scene::raytracing_scene_bindings::constant_absorber;
+@if(UNTEXTURED_TRIANGLES || OPAQUE_TRANSPORT) import bevy_solarik::scene::raytracing_scene_bindings::constant_absorber;
 import bevy_solarik::scene::brdf::has_zero_scattering;
 import bevy_solarik::scene::solid_boundary::{medium_at, sample_solid};
 import bevy_solarik::scene::fog::segment_transmission;
@@ -20,7 +23,6 @@ import bevy_solarik::scene::brdf::evaluate_brdf;
 import bevy_solarik::scene::brdf::evaluate_and_sample_brdf;
 import bevy_solarik::scene::brdf::evaluate_brdf_pdf;
 import bevy_solarik::scene::sampling::analytic_light_radiance;
-import bevy_solarik::scene::sampling::sample_random_light_transmitted;
 import bevy_solarik::scene::sampling::random_emissive_light_solid_angle_pdf;
 import bevy_solarik::scene::sampling::power_heuristic;
 import bevy_solarik::scene::raytracing_scene_bindings::emitted_radiance;
@@ -72,7 +74,8 @@ fn scatter_in_medium(initial: ResolvedRayHitFull, initial_wo: vec3f, incident_me
     var cone = initial.ray_cone;
 }
     var wo = initial_wo;
-    var medium = incident_medium;
+@if(OPAQUE_TRANSPORT) { let medium = vec4f(0.0, 0.0, 0.0, 1.0); }
+@if(!OPAQUE_TRANSPORT) { var medium = incident_medium; }
     var throughput = vec3(1.0);
     var radiance = vec3(0.0);
 @if(PRIMARY_CANOPY_DIRECT_ONLY) {
@@ -85,13 +88,17 @@ fn scatter_in_medium(initial: ResolvedRayHitFull, initial_wo: vec3f, incident_me
     for (var bounce = 0u; bounce < vertex_count; bounce += 1u) {
         let last = bounce + 1u == vertex_count;
         if (!first_direct_sampled || bounce != 0u) && has_continuous_scattering(hit.material) && arrayLength(&light_sources) > 0u {
-@if(RAY_MATERIAL_FOOTPRINTS) {
-            let shadow = sample_light_footprint(hit.world_position,
-                hit.world_normal, hit.geometric_world_normal, hit.ray_cone.x, rng);
+@if(VIEW_LIGHT_PROPOSALS) {
+@if(RAY_MATERIAL_FOOTPRINTS) { let diameter = hit.ray_cone.x; }
+@if(!RAY_MATERIAL_FOOTPRINTS) { let diameter = 0.0; }
+            let hemisphere = select(view_facing_normal(hit.world_normal, wo), vec3f(0.0), hit.material.diffuse_transmission > 0.0);
+            let shadow = sample_view_light(hit.world_position, hit.world_normal, hit.geometric_world_normal, diameter, hemisphere, rng);
 }
-@if(!RAY_MATERIAL_FOOTPRINTS) {
-            let shadow = sample_random_light_transmitted(hit.world_position,
-                hit.world_normal, hit.geometric_world_normal, rng);
+@if(!VIEW_LIGHT_PROPOSALS && RAY_MATERIAL_FOOTPRINTS) {
+            let shadow = sample_light_footprint(hit.world_position, hit.world_normal, hit.geometric_world_normal, hit.ray_cone.x, rng);
+}
+@if(!VIEW_LIGHT_PROPOSALS && !RAY_MATERIAL_FOOTPRINTS) {
+            let shadow = sample_random_light_transmitted(hit.world_position, hit.world_normal, hit.geometric_world_normal, rng);
 }
             let light = shadow.light;
             var weight = 1.0;
@@ -142,6 +149,7 @@ fn scatter_in_medium(initial: ResolvedRayHitFull, initial_wo: vec3f, incident_me
 }
             throughput *= segment_transmission(medium, origin, wi, ray.t);
             let raw = scene_hit_material(ray);
+@if(!OPAQUE_TRANSPORT) {
             if (raw.flags & MATERIAL_FLAG_SOLID_DIELECTRIC) != 0u {
                 if panes == 32u { return radiance; }
                 let position = origin + wi * ray.t;
@@ -156,7 +164,8 @@ fn scatter_in_medium(initial: ResolvedRayHitFull, initial_wo: vec3f, incident_me
                 previous_position = position;
                 continue;
             }
-@if(UNTEXTURED_TRIANGLES) {
+}
+@if(UNTEXTURED_TRIANGLES || OPAQUE_TRANSPORT) {
             // A delta path owns emission at this hit without a competing light
             // sample. A constant emitter needs neither UVs nor a surface frame.
             if delta && constant_absorber(raw) {
@@ -169,6 +178,8 @@ fn scatter_in_medium(initial: ResolvedRayHitFull, initial_wo: vec3f, incident_me
 @if(!(RAY_MATERIAL_FOOTPRINTS)) {
             let candidate = resolve_ray_hit_full(ray);
 }
+@if(OPAQUE_TRANSPORT) { let alpha = 1.0; let glass = false; }
+@if(!OPAQUE_TRANSPORT) {
             let glass = (raw.flags & MATERIAL_FLAG_ALPHA_BLEND) != 0u;
             let coverage = (raw.flags & MATERIAL_FLAG_DIFFUSE_BLEND) != 0u;
             if (glass || coverage) && panes == 32u { return radiance; }
@@ -178,12 +189,14 @@ fn scatter_in_medium(initial: ResolvedRayHitFull, initial_wo: vec3f, incident_me
                 origin = offset_thin_glass_ray(candidate.world_position, candidate.geometric_world_normal, wi, RAY_T_MIN);
                 continue;
             }
+}
             var emission_weight = 1.0;
             if !delta {
                 emission_weight = power_heuristic(path_pdf,
                     random_emissive_light_solid_angle_pdf(candidate, previous_position));
             }
             radiance += throughput * emitted_radiance(candidate.material, -wi) * emission_weight * select(1.0, alpha, glass);
+@if(!OPAQUE_TRANSPORT) {
             if glass {
                 let weights = thin_glass_weights(-wi, candidate.geometric_world_normal,
                     candidate.material.base_color, alpha, candidate.material.reflectance);
@@ -201,6 +214,7 @@ fn scatter_in_medium(initial: ResolvedRayHitFull, initial_wo: vec3f, incident_me
                 origin = offset_thin_glass_ray(candidate.world_position, candidate.geometric_world_normal, wi, RAY_T_MIN);
                 continue;
             }
+}
             if has_zero_scattering(candidate.material) { return radiance; }
             hit = candidate;
             wo = -wi;

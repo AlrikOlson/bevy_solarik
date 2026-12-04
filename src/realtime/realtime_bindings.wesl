@@ -8,7 +8,7 @@ enable wgpu_ray_query;
 
 @group(1) @binding(0) var view_output: texture_storage_2d<rgba16float, read_write>;
 @group(1) @binding(1) var<storage, read_write> light_tile_samples: array<LightSample>;
-@group(1) @binding(2) var<storage, read_write> light_tile_resolved_samples: array<ResolvedLightSamplePacked>;
+@group(1) @binding(2) var light_tile_resolved_samples: texture_2d<u32>;
 @group(1) @binding(3) var di_reservoirs_a: texture_storage_2d<rgba32uint, read_write>;
 @group(1) @binding(4) var di_reservoirs_b: texture_storage_2d<rgba32uint, read_write>;
 @group(1) @binding(5) var<storage, read_write> gi_reservoirs_a: array<Reservoir>;
@@ -73,21 +73,6 @@ struct PushConstants {
     @if(DEFER_OPTICAL_LIGHTING) shading_width: u32,
 }
 var<immediate> constants: PushConstants;
-
-// Don't adjust the size of this struct without also adjusting `prepare::RESOLVED_LIGHT_SAMPLE_STRUCT_SIZE`.
-struct ResolvedLightSamplePacked {
-    world_position_x: f32,
-    world_position_y: f32,
-    world_position_z: f32,
-    world_normal: u32,
-    radiance: u32,
-    inverse_pdf: f32,
-    // Point/spot lights: octahedral cone axis, cos(outer)/cos(inner) as two
-    // f16, and the range (negative for every other kind of light).
-    spot_direction: u32,
-    spot_cos: u32,
-    range: f32,
-}
 
 // Don't adjust the size of this struct without also adjusting `prepare::GI_RESERVOIR_STRUCT_SIZE`.
 struct Reservoir {

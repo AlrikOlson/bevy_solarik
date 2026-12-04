@@ -11,13 +11,15 @@ use bevy_render::{
     renderer::RenderDevice,
 };
 
-pub(super) const DIRECT_BINDINGS: &[u32] = &[0, 1, 2, 3, 4, 7, 8, 9, 10, 12, 13, 25, 27];
-pub(super) const INDIRECT_BINDINGS: &[u32] = &[0, 5, 6, 7, 8, 9, 10, 12, 13, 14, 24, 25, 27, 30];
-pub(super) const SPECULAR_BINDINGS: &[u32] = &[0, 7, 8, 12, 13, 14, 25, 27, 30, 31];
+pub(super) const PROPOSAL_BINDINGS: &[u32] = &[1, 39];
+pub(super) const DIRECT_BINDINGS: &[u32] = &[0, 1, 2, 3, 4, 7, 8, 9, 10, 12, 13, 25, 27, 37];
+pub(super) const INDIRECT_BINDINGS: &[u32] =
+    &[0, 2, 5, 6, 7, 8, 9, 10, 12, 13, 14, 24, 25, 27, 30, 37];
+pub(super) const SPECULAR_BINDINGS: &[u32] = &[0, 2, 7, 8, 12, 13, 14, 25, 27, 30, 31, 37];
 pub(super) const MIRROR_BINDINGS: &[u32] = &[7, 8, 12, 13, 14, 25, 32, 33, 34, 35];
 pub(super) const CACHE_BINDINGS: &[u32] = &[2, 12, 14, 21, 23];
 pub(super) const PRIMARY_BINDINGS: &[u32] = &[0, 2, 7, 8, 9, 10, 12, 13, 14, 25, 30];
-pub(super) const SHADING_MAP_BINDINGS: &[u32] = &[7, 8, 12, 25, 28];
+pub(super) const SHADING_MAP_BINDINGS: &[u32] = &[7, 8, 12, 25, 28, 31, 36, 38];
 pub(super) const SHADING_COPY_BINDINGS: &[u32] = &[0, 7, 8, 10, 12, 25, 27];
 pub(super) const VISIBILITY_BINDINGS: &[u32] = &[8, 12, 26, 29];
 

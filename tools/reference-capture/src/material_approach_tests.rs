@@ -460,8 +460,14 @@ fn measure_material_approach() -> Result<()> {
     if let Some(dir) = &out {
         fs::create_dir_all(dir)?;
     }
+    let image_frame = std::env::var("SOLARIK_MATERIAL_IMAGE_FRAME")
+        .ok()
+        .map(|v| v.parse::<usize>())
+        .transpose()?;
     let profile = std::env::var_os("SOLARIK_MATERIAL_PROFILE").is_some();
+    let startup = Instant::now();
     let mut game = Renderer::initialize(&[Mode::Realtime], profile)?;
+    let init_ms = startup.elapsed().as_secs_f64() * 1000.0;
     let first = game.start(
         Subject::ActorBaked,
         Mode::Realtime,
@@ -469,6 +475,7 @@ fn measure_material_approach() -> Result<()> {
         seed,
         Coverage::Fixed,
     )?;
+    let camera_ready_ms = startup.elapsed().as_secs_f64() * 1000.0;
     let props = install(&mut game, managed)?;
     const BUDGET: usize = 65_536;
     game.app
@@ -481,11 +488,13 @@ fn measure_material_approach() -> Result<()> {
     for _ in 0..52 {
         game.frame()?;
     }
+    let warmed_ms = startup.elapsed().as_secs_f64() * 1000.0;
     let library_source = patterned(64, false, false);
     let mut library = Vec::new();
     let mut second = None;
     let mut stages = Vec::new();
     let mut frames = Vec::new();
+    let mut previous_counts: Vec<u32> = Vec::new();
     for frame in 0..242 {
         let start = Instant::now();
         if frame == 121 {
@@ -568,6 +577,27 @@ fn measure_material_approach() -> Result<()> {
             assert_eq!(status.scene_revision, other.scene_revision);
         }
         let live = solarik_reference::device_allocation(game.device.wgpu_device()).map(|r| r.0);
+        let completed: Vec<_> = std::iter::once(&first)
+            .chain(second.iter())
+            .map(|run| {
+                let view = game.render_entity(run.camera).unwrap();
+                completed_frames(game.app.sub_app(RenderApp).world(), view).unwrap_or(0)
+            })
+            .collect();
+        if !previous_counts.is_empty() {
+            assert!(
+                completed
+                    .iter()
+                    .zip(&previous_counts)
+                    .all(|(now, old)| *now == old + 1),
+                "stalled lighting at frame {frame}: {completed:?}"
+            );
+        }
+        assert!(
+            completed.iter().all(|n| *n > 0),
+            "unlit view at frame {frame}"
+        );
+        previous_counts.clone_from(&completed);
         let lighting_ms = if profile && let Some(timer) = &game.timer {
             timer.milliseconds(&game.device, &game.queue)?
         } else {
@@ -592,10 +622,10 @@ fn measure_material_approach() -> Result<()> {
             .world()
             .resource::<bevy::diagnostic::FrameCount>()
             .0;
-        frames.push(json!({"render_frame":render_frame,"lighting_ms":lighting_ms,"frame":frame,"views":1+usize::from(second.is_some()),"ms":ms,"gpu_bytes":live,"uploaded":uploads.bytes,"streamed":uploads.streamed_bytes,"paint_width":paint_width,"textures":status.material_residency.textures,"atlases":status.material_residency.scan_atlases,"revision":status.scene_revision,"library":library.len()}));
+        frames.push(json!({"completed":completed,"render_frame":render_frame,"lighting_ms":lighting_ms,"frame":frame,"views":1+usize::from(second.is_some()),"ms":ms,"gpu_bytes":live,"uploaded":uploads.bytes,"streamed":uploads.streamed_bytes,"paint_width":paint_width,"textures":status.material_residency.textures,"atlases":status.material_residency.scan_atlases,"revision":status.scene_revision,"library":library.len()}));
         if let Some(out) = out.as_deref()
-            && width == 320
-            && [23, 24, 34, 55, 83, 120, 121, 143, 180, 241].contains(&frame)
+            && ((width == 320 && [23, 24, 34, 55, 83, 120, 121, 143, 180, 241].contains(&frame))
+                || image_frame == Some(frame))
         {
             for (i, view) in std::iter::once(&first).chain(second.iter()).enumerate() {
                 crate::output::write_linear(
@@ -604,9 +634,19 @@ fn measure_material_approach() -> Result<()> {
                     &game.linear_frame(view, 0)?,
                 )?;
             }
-            let masks = game.actor_visibility(&first)?;
+            if image_frame == Some(frame) {
+                let view = game.render_entity(first.camera).unwrap();
+                let world = game.app.sub_app(RenderApp).world();
+                let guides =
+                    bevy_solarik::realtime::graphics_debug::denoising_guides(world, view).unwrap();
+                fs::write(
+                    out.join(format!("guides-{frame:03}")),
+                    read_rows(&game.device, &game.queue, guides.texture(), 16)?,
+                )?;
+            }
+            let masks = game.actor_visibility_at(&first, size)?;
             fs::write(out.join(format!("mask-{frame:03}.rgba")), masks)?;
-            if [23, 55, 180].contains(&frame) {
+            if [23, 55, 180].contains(&frame) || image_frame == Some(frame) {
                 export_approach(&mut game, &props, out, size, frame)?;
             }
         }
@@ -616,7 +656,7 @@ fn measure_material_approach() -> Result<()> {
         fs::write(
             out.join("frames.json"),
             serde_json::to_vec(
-                &json!({"managed":managed,"size":size.to_array(),"seed":seed,"adapter":game.adapter,"frames":frames,"stages":stages}),
+                &json!({"startup":{"device_init_ms":init_ms,"camera_ready_ms":camera_ready_ms,"scene_warmed_ms":warmed_ms},"managed":managed,"size":size.to_array(),"seed":seed,"adapter":game.adapter,"frames":frames,"stages":stages}),
             )?,
         )?;
     }

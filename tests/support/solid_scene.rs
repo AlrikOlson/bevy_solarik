@@ -12,9 +12,13 @@ pub fn solid_scene_fixture() -> String {
         _ => false,
     });
     format!(
-        "{}\n{}\n{}",
+        "{}\n{}\n{}\n{}",
         include_str!("../../src/scene/dielectric.wesl"),
         module,
+        super::preprocess::select(
+            include_str!("../../src/scene/fog.wesl"),
+            &["NO_FOG_VOLUMES"]
+        ),
         include_str!("solid_scene_fixture.wgsl")
     )
 }
