@@ -72,6 +72,10 @@ mod viewport_tests;
 mod material_stream_tests;
 
 #[cfg(test)]
+#[path = "volume_tests.rs"]
+mod volume_tests;
+
+#[cfg(test)]
 #[path = "mirror_tests.rs"]
 mod mirror_tests;
 

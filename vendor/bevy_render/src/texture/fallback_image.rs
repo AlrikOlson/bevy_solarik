@@ -138,6 +138,7 @@ fn fallback_image_new(
         texture_descriptor: image.texture_descriptor,
         texture_view_descriptor: image.texture_view_descriptor,
         had_data: true,
+        sparse_red_volume: false,
         content_revision: 1,
         sampler_descriptor: ImageSampler::Default,
     }

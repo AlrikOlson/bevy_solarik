@@ -109,6 +109,17 @@ fn henyey_greenstein(neg_LdotV: f32) -> f32 {
     return FRAC_4_PI * (1.0 - g * g) / (denom * sqrt(denom));
 }
 
+// The sampler may wrap an authored offset, but density outside the volume hull is zero.
+// An empty sample has unit transmission and no scattered light from any source.
+@if(DENSITY_TEXTURE)
+fn sample_fog_density(uvw: vec3<f32>) -> f32 {
+    if (any(uvw < vec3(0.0)) || any(uvw > vec3(1.0))) {
+        return 0.0;
+    }
+    return volumetric_fog.density_factor * textureSampleLevel(density_texture, density_sampler,
+        uvw + volumetric_fog.density_texture_offset, 0.0).r;
+}
+
 @fragment
 fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     // Unpack the `volumetric_fog` settings.
@@ -121,7 +132,6 @@ fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let absorption = volumetric_fog.absorption;
     let scattering = volumetric_fog.scattering;
     let density_factor = volumetric_fog.density_factor;
-    let density_texture_offset = volumetric_fog.density_texture_offset;
     let light_tint = volumetric_fog.light_tint;
     let light_intensity = volumetric_fog.light_intensity;
     let jitter_strength = volumetric_fog.jitter_strength;
@@ -260,18 +270,12 @@ fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
             let P_view = view_start_pos + Rd_view * f32(step) * step_size_world;
 
             var density = density_factor;
-            // Take the density texture into account, if there is one.
-            //
-            // The uvs should never go outside the (0, 0, 0) to (1, 1, 1) box,
-            // but sometimes due to floating point error they can. Handle this
-            // case.
-            @if(DENSITY_TEXTURE)
-            let P_uvw = Ro_uvw + Rd_step_uvw * f32(step);
-            @if(DENSITY_TEXTURE)
-            if (all(P_uvw >= vec3(0.0)) && all(P_uvw <= vec3(1.0))) {
-                density *= textureSampleLevel(density_texture, density_sampler, P_uvw + density_texture_offset, 0.0).r;
-            } else {
-                density = 0.0;
+            @if(DENSITY_TEXTURE) {
+                density = sample_fog_density(Ro_uvw + Rd_step_uvw * f32(step));
+                @if(SPARSE_FOG)
+                if (density == 0.0) {
+                    continue;
+                }
             }
 
             // Calculate absorption (amount of light absorbed by the fog) and
@@ -354,19 +358,13 @@ fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
         let P_view = view_start_pos + Rd_view * f32(step) * step_size_world;
 
         var density = density_factor;
-            // Take the density texture into account, if there is one.
-            //
-            // The uvs should never go outside the (0, 0, 0) to (1, 1, 1) box,
-            // but sometimes due to floating point error they can. Handle this
-            // case.
-            @if(DENSITY_TEXTURE)
-            let P_uvw = Ro_uvw + Rd_step_uvw * f32(step);
-            @if(DENSITY_TEXTURE)
-            if (all(P_uvw >= vec3(0.0)) && all(P_uvw <= vec3(1.0))) {
-                density *= textureSampleLevel(density_texture, density_sampler, P_uvw + density_texture_offset, 0.0).r;
-            } else {
-                density = 0.0;
+        @if(DENSITY_TEXTURE) {
+            density = sample_fog_density(Ro_uvw + Rd_step_uvw * f32(step));
+            @if(SPARSE_FOG)
+            if (density == 0.0) {
+                continue;
             }
+        }
 
         var sample_color = vec3(0.0);
 

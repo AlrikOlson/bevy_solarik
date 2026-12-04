@@ -43,3 +43,26 @@ cargo test --locked --test thin_volume -- --include-ignored --test-threads=1
 ```
 
 The production shader is compared with 32,768-step numerical integration along 64 finite rays. The fixture also checks total emission, rotated axes and invalid inputs.
+
+## Frame cost of editable workshop fog
+
+For smoke that obscures a surface, the workshop uses Bevy’s `FogVolume` with a 32³ density texture, a `VolumetricFog` camera and ordinary volumetric lights. The game scrolls the texture across a furnace grate. On image upload, the renderer probes 64 voxels. If at least 16 have zero red-channel density, the fog shader can skip lighting and shadow lookups at samples whose **filtered** density is exactly zero. A low positive density still contributes. Replacing the pixels on the same image handle updates the choice.
+
+![The furnace grate in clear air and at the beginning and end of the same moving smoke plume](images/guides/workshop-fog.png)
+
+Two runs in opposite order rendered 121 completed frames each on Apple M5 Max Metal. The comparison uses Bevy 0.20’s original volumetric-fog shader with the same assets, camera, three directional lights, one point light and 64 steps per ray. The timer covers the density edit, game update and GPU completion. Image readback and encoding happen outside it.
+
+| Output | Previous p95 | Current p95 | Previous p99 | Current p99 | Peak device allocation on both |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1920 × 1080 | 9.57–9.78 ms | 8.25–8.38 ms | 9.68–10.10 ms | 8.45–8.53 ms | 93.36 MiB |
+| 1280 × 720 | 5.31–5.34 ms | 4.71–4.72 ms | 5.52–5.66 ms | 5.01–5.14 ms | 67.17 MiB |
+
+Every pixel matched in the 30 paired scene-linear HDR images, including clear air and both plume positions. With a fully dense texture, 1080p p99 went from 9.91 to 10.15 ms. With one directional light and a point light, p95 fell on both runs, while p99 reached 4.88 and 7.19 ms against 6.13 and 6.08 ms. Uniform fog measured 8.09–8.14 ms p99 against 7.73–7.86 ms. [Editable scene and timing fixture](../tools/reference-capture/src/volume_tests.rs) · [HDR and timing comparison](../tools/reference-capture/validation/compare_workshop_fog.py).
+
+```sh
+SOLARIK_FOG_WIDTH=1920 SOLARIK_FOG_FRAMES=121 SOLARIK_FOG_CAPTURE="$PWD/target/workshop-fog" \
+  cargo test --locked --release -p solarik-reference --bin solarik-reference \
+  workshop_fog_frame_cost -- --ignored --test-threads=1
+```
+
+A separate Blender Cycles control checks transmission from outside the medium, from inside, through a mirror and along the light path to a receiver. Two media with the same total optical depth transmit about 0.368 from outside. Halfway through, the uniform slab transmits 0.607 and a slab whose density increases with the cube of height transmits 0.939. These are reference values for extending Solarik’s ray-traced shadows and reflections to the same world-space field. [Reproduce the four reference paths](../tools/reference-capture/validation/furnace_transmission.py).

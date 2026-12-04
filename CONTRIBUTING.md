@@ -6,7 +6,7 @@ A report is easiest to act on when another person can get the same frame. A mesh
 
 Solarik’s ambition is to outperform the best shipping game renderers, including Unreal, in visual quality, physical realism, performance and the experience of making a game. Start a feature with a scene someone wants to build. A filled water glass is a good example. The developer sets the glass and water properties, slides the glass across a table and sees the spoon bend at the waterline.
 
-When a new game scene or a matched competitor result exposes a larger gap, use it to revisit which feature comes next.
+Before each implementation task and each roadmap update, check current primary research and a shipping renderer against the code and scene at hand. Record what would change the choice. After every completed task, refresh the roadmap using its measured result. Give a missing capability that changes what a player can see priority over polish, and keep the frame budget attached to that capability.
 
 - **Build the visible capability.** Check what Bevy and Solarik already provide. Give the missing behavior an author control and identify who owns the geometry, material, lighting or camera state it needs. Another scene should be able to use the same change.
 - **Give the shot a budget.** Pick the hardware, resolution, memory limit and frame-time target before tuning. Measure the full frame through motion and a live edit. Keep cold starts, slow frames and any quality loss alongside the typical frame.

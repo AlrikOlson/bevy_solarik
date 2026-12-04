@@ -26,6 +26,8 @@ pub struct GpuImage {
     pub texture_descriptor: TextureDescriptor<Option<&'static str>, &'static [TextureFormat]>,
     pub texture_view_descriptor: Option<TextureViewDescriptor<Option<&'static str>>>,
     pub had_data: bool,
+    /// Whether a sparse red-channel volume was observed on upload. A scheduling hint only.
+    pub sparse_red_volume: bool,
     /// Increments on each successfully submitted source update, including in-place writes.
     pub content_revision: u64,
 }
@@ -192,6 +194,53 @@ fn upload_data(image: &Image) -> Option<&[u8]> {
     Some(bytes)
 }
 
+/// Probe the base level on upload. A wrong sparsity estimate changes only the shader's cost.
+/// Keep the regular shader for GPU-written volumes and formats without CPU colour access.
+fn sparse_red_volume(image: &Image) -> bool {
+    let desc = &image.texture_descriptor;
+    if desc.dimension != wgpu::TextureDimension::D3
+        || desc
+            .usage
+            .intersects(TextureUsages::STORAGE_BINDING | TextureUsages::RENDER_ATTACHMENT)
+        || desc.format.block_dimensions() != (1, 1)
+        || image.texture_view_descriptor.is_some()
+    {
+        return false;
+    }
+    let Some(data) = image.data.as_deref() else {
+        return false;
+    };
+    let size = desc.size;
+    let Some(pixels) = size
+        .width
+        .checked_mul(size.height)
+        .and_then(|n| n.checked_mul(size.depth_or_array_layers))
+    else {
+        return false;
+    };
+    let Some(stride) = desc.format.block_copy_size(None) else {
+        return false;
+    };
+    if pixels == 0 || data.len() / (stride as usize) < pixels as usize {
+        return false;
+    }
+
+    // The centres of a 4×4×4 grid avoid sampling a single row of a power-of-two texture.
+    let centres = |length: u32| [1, 3, 5, 7].map(|i| (u64::from(length) * i / 8) as u32);
+    let mut empty = 0;
+    for z in centres(size.depth_or_array_layers) {
+        for y in centres(size.height) {
+            for x in centres(size.width) {
+                let Ok(color) = image.get_color_at_3d(x, y, z) else {
+                    return false;
+                };
+                empty += u32::from(color.to_linear().red == 0.0);
+            }
+        }
+    }
+    empty >= 16
+}
+
 impl GpuImage {
     pub(super) fn from_texture(
         image: &Image,
@@ -222,6 +271,15 @@ impl GpuImage {
                 device.create_sampler(&descriptor.as_wgpu())
             }
         };
+        let sparse_red_volume = if image.data.is_none() {
+            previous.is_some_and(|old| {
+                old.sparse_red_volume
+                    && old.texture.id() == texture.id()
+                    && old.texture_view_descriptor == image.texture_view_descriptor
+            })
+        } else {
+            sparse_red_volume(image)
+        };
         Self {
             texture,
             texture_view,
@@ -230,6 +288,7 @@ impl GpuImage {
             texture_descriptor: image.texture_descriptor.clone(),
             texture_view_descriptor: image.texture_view_descriptor.clone(),
             had_data: image.data.is_some(),
+            sparse_red_volume,
             content_revision: previous.map_or(1, |old| old.content_revision.wrapping_add(1)),
         }
     }

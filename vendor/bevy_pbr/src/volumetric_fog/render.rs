@@ -91,15 +91,14 @@ pub struct VolumetricFogPipeline {
     shader: Handle<Shader>,
 }
 
-/// The two render pipelines that we use for fog volumes: one for when a 3D
-/// density texture is present and one for when it isn't.
-#[derive(Component)]
+/// Fog pipelines compatible with this view's output and bind group layout.
+#[derive(Component, PartialEq, Eq)]
 pub struct ViewVolumetricFogPipelines {
     /// The render pipeline that we use when no density texture is present, and
     /// the density distribution is uniform.
     pub textureless: CachedRenderPipelineId,
-    /// The render pipeline that we use when a density texture is present.
-    pub textured: CachedRenderPipelineId,
+    /// The regular and sparse textured variants, in that order.
+    pub textured: [Option<CachedRenderPipelineId>; 2],
 }
 
 /// Identifies a single specialization of the volumetric fog shader.
@@ -119,7 +118,14 @@ pub struct VolumetricFogPipelineKey {
     target_format: TextureFormat,
 
     /// The volumetric fog has a 3D voxel density texture.
-    has_density_texture: bool,
+    density: FogDensity,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum FogDensity {
+    Uniform,
+    Textured,
+    Sparse,
 }
 
 /// The same as [`VolumetricFog`] and [`FogVolume`], but formatted for
@@ -307,19 +313,16 @@ pub fn volumetric_fog(
         msaa,
     ) = view.into_inner();
 
-    // Fetch the uniform buffer and binding.
-    let (
-        Some(textureless_pipeline),
-        Some(textured_pipeline),
-        Some(volumetric_lighting_uniform_buffer_binding),
-    ) = (
-        pipeline_cache.get_render_pipeline(view_volumetric_lighting_pipelines.textureless),
-        pipeline_cache.get_render_pipeline(view_volumetric_lighting_pipelines.textured),
-        volumetric_lighting_uniform_buffers.binding(),
-    )
+    let Some(volumetric_lighting_uniform_buffer_binding) =
+        volumetric_lighting_uniform_buffers.binding()
     else {
         return;
     };
+    let textureless_pipeline =
+        pipeline_cache.get_render_pipeline(view_volumetric_lighting_pipelines.textureless);
+    let [regular, sparse] = view_volumetric_lighting_pipelines
+        .textured
+        .map(|id| id.and_then(|id| pipeline_cache.get_render_pipeline(id)));
 
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
@@ -355,13 +358,14 @@ pub fn volumetric_fog(
             .density_texture
             .and_then(|density_texture| image_assets.get(density_texture));
 
-        // Pick the right pipeline, depending on whether a density texture
-        // is present or not.
-        let pipeline = if density_image.is_some() {
-            textured_pipeline
-        } else {
-            textureless_pipeline
+        // Both textured variants produce the same pixels. Keep drawing with a ready variant
+        // while a live density edit requests a different one.
+        let pipeline = match density_image {
+            Some(image) if image.sparse_red_volume => sparse.or(regular),
+            Some(_) => regular.or(sparse),
+            None => textureless_pipeline,
         };
+        let Some(pipeline) = pipeline else { continue };
 
         // This should always succeed, but if the asset was unloaded don't
         // panic.
@@ -480,7 +484,7 @@ impl SpecializedRenderPipeline for VolumetricFogPipeline {
         );
         bind_group_layout_key.set(
             VolumetricFogBindGroupLayoutKey::DENSITY_TEXTURE,
-            key.has_density_texture,
+            key.density != FogDensity::Uniform,
         );
 
         let volumetric_view_bind_group_layout =
@@ -508,8 +512,11 @@ impl SpecializedRenderPipeline for VolumetricFogPipeline {
             shader_defs.push("ATMOSPHERE".into());
         }
 
-        if key.has_density_texture {
+        if key.density != FogDensity::Uniform {
             shader_defs.push("DENSITY_TEXTURE".into());
+        }
+        if key.density == FogDensity::Sparse {
+            shader_defs.push("SPARSE_FOG".into());
         }
 
         let layout = self
@@ -569,16 +576,36 @@ pub fn prepare_volumetric_fog_pipelines(
     mut pipelines: ResMut<SpecializedRenderPipelines<VolumetricFogPipeline>>,
     volumetric_lighting_pipeline: Res<VolumetricFogPipeline>,
     fog_assets: Res<FogAssets>,
-    view_targets: Query<(Entity, &ExtractedView), With<VolumetricFog>>,
+    view_targets: Query<
+        (Entity, &ExtractedView, Option<&ViewVolumetricFogPipelines>),
+        With<VolumetricFog>,
+    >,
     meshes: Res<RenderAssets<RenderMesh>>,
     view_key_cache: Res<ViewKeyCache>,
+    fog_volumes: Query<&FogVolume>,
+    images: Res<RenderAssets<GpuImage>>,
 ) {
     let Some(plane_mesh) = meshes.get(&fog_assets.plane_mesh) else {
         // There's an off chance that the mesh won't be prepared yet if `RenderAssetBytesPerFrame` limiting is in use.
         return;
     };
 
-    for (entity, view) in view_targets.iter() {
+    if view_targets.is_empty() {
+        return;
+    }
+    let mut requested = [false; 2];
+    for texture in fog_volumes
+        .iter()
+        .filter_map(|fog| fog.density_texture.as_ref())
+        .filter_map(|handle| images.get(handle.id()))
+    {
+        requested[usize::from(texture.sparse_red_volume)] = true;
+    }
+    // Warm the ordinary textured pipeline for a volume whose image is still loading.
+    if !requested[1] {
+        requested[0] = true;
+    }
+    for (entity, view, previous) in view_targets.iter() {
         let Some(mesh_pipeline_key) = view_key_cache.get(&view.retained_view_entity) else {
             continue;
         };
@@ -588,26 +615,38 @@ pub fn prepare_volumetric_fog_pipelines(
             mesh_pipeline_view_key: (*mesh_pipeline_key).into(),
             vertex_buffer_layout: plane_mesh.layout.clone(),
             target_format: view.target_format,
-            has_density_texture: false,
+            density: FogDensity::Uniform,
         };
         let textureless_pipeline_id = pipelines.specialize(
             &pipeline_cache,
             &volumetric_lighting_pipeline,
             textureless_pipeline_key.clone(),
         );
-        let textured_pipeline_id = pipelines.specialize(
-            &pipeline_cache,
-            &volumetric_lighting_pipeline,
-            VolumetricFogPipelineKey {
-                has_density_texture: true,
-                ..textureless_pipeline_key
-            },
-        );
-
-        commands.entity(entity).insert(ViewVolumetricFogPipelines {
+        let mut textured = previous
+            .filter(|old| old.textureless == textureless_pipeline_id)
+            .map_or([None; 2], |old| old.textured);
+        for (index, density) in [FogDensity::Textured, FogDensity::Sparse]
+            .into_iter()
+            .enumerate()
+        {
+            if requested[index] && textured[index].is_none() {
+                textured[index] = Some(pipelines.specialize(
+                    &pipeline_cache,
+                    &volumetric_lighting_pipeline,
+                    VolumetricFogPipelineKey {
+                        density,
+                        ..textureless_pipeline_key.clone()
+                    },
+                ));
+            }
+        }
+        let next = ViewVolumetricFogPipelines {
             textureless: textureless_pipeline_id,
-            textured: textured_pipeline_id,
-        });
+            textured,
+        };
+        if previous != Some(&next) {
+            commands.entity(entity).insert(next);
+        }
     }
 }
 
