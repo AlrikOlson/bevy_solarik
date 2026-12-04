@@ -212,6 +212,7 @@ pub enum RenderMeshBufferInfo {
 }
 
 impl RenderAsset for RenderMesh {
+    const BUDGETED_BEFORE_PREPARE: bool = true;
     type SourceAsset = Mesh;
 
     #[cfg(not(feature = "morph"))]

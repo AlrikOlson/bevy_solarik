@@ -257,7 +257,9 @@ fn offset_surface_ray(position: vec3<f32>, normal: vec3<f32>, camera_position: v
 // RAY_T_MAX retains the historical default for external shader compatibility.
 fn ray_max_distance() -> f32 { return sky_light.ray_max_distance; }
 
-const RAY_NO_CULL = 0xFFu;
+// Bit 0 is ordinary geometry, bits 1–6 are closed media, bit 7 is shadow-only.
+const RAY_VISIBLE = 0x7Fu;
+const RAY_SHADOW_ONLY = 0x80u;
 
 fn trace_ray(ray_origin: vec3<f32>, ray_direction: vec3<f32>, ray_t_min: f32, ray_t_max: f32, ray_flag: u32) -> SceneHit {
     return trace_ray_impl(ray_origin, ray_direction, ray_t_min, ray_t_max, ray_flag, false);
@@ -272,7 +274,12 @@ fn trace_glass_ray(ray_origin: vec3<f32>, ray_direction: vec3<f32>, ray_t_min: f
 // Partial coverage needs ordered transport. A scene containing only cutouts,
 // opaque surfaces and closed media can terminate at its first shadow blocker.
 fn trace_shadow_blocker(origin: vec3f, direction: vec3f, minimum: f32, maximum: f32) -> SceneHit {
-    return trace_ray_impl(origin, direction, minimum, maximum, RAY_FLAG_TERMINATE_ON_FIRST_HIT, true);
+    return trace_shadow_ray(origin, direction, minimum, maximum, RAY_FLAG_TERMINATE_ON_FIRST_HIT, true);
+}
+
+fn trace_shadow_ray(origin: vec3f, direction: vec3f, minimum: f32, maximum: f32, flags: u32, include_glass: bool) -> SceneHit {
+    let mask = select(1u, RAY_VISIBLE, include_glass) | RAY_SHADOW_ONLY;
+    return trace_ray_query(origin, direction, minimum, maximum, flags, mask, false);
 }
 
 fn scene_hit_from_triangle(hit: RayIntersection) -> SceneHit {
@@ -285,20 +292,20 @@ fn scene_hit_from_triangle(hit: RayIntersection) -> SceneHit {
     return invalid;
 }
 fn trace_ray_impl(ray_origin: vec3<f32>, ray_direction: vec3<f32>, ray_t_min: f32, ray_t_max: f32, ray_flag: u32, include_glass: bool) -> SceneHit {
-    return trace_ray_query(ray_origin,ray_direction,ray_t_min,ray_t_max,ray_flag,include_glass,false);
+    return trace_ray_query(ray_origin,ray_direction,ray_t_min,ray_t_max,ray_flag,select(1u, RAY_VISIBLE, include_glass),false);
 }
 fn trace_primary_ray(ray_origin:vec3f,ray_direction:vec3f,ray_t_min:f32,ray_t_max:f32,ray_flag:u32)->SceneHit {
-    return trace_ray_query(ray_origin,ray_direction,ray_t_min,ray_t_max,ray_flag,false,true);
+    return trace_ray_query(ray_origin,ray_direction,ray_t_min,ray_t_max,ray_flag,1u,true);
 }
 struct PrimaryCanopyRay { background:SceneHit, canopy:ForestConditioned, maximum:f32 }
 fn trace_primary_conditioned(origin:vec3f,direction:vec3f,minimum:f32,maximum:f32,flags:u32)->PrimaryCanopyRay {
-    let background=scene_hit_from_triangle(trace_triangle_ray_impl(origin,direction,minimum,maximum,flags,false));
+    let background=scene_hit_from_triangle(trace_triangle_ray_impl(origin,direction,minimum,maximum,flags,1u));
     let clipped=select(min(maximum,ray_max_distance()),background.t,scene_hit_is_triangle(background));
     let canopy=forest_conditioned_primary(origin,direction,minimum,clipped,forest_next_seed());
     return PrimaryCanopyRay(background,canopy,clipped);
 }
-fn trace_ray_query(ray_origin:vec3f,ray_direction:vec3f,ray_t_min:f32,ray_t_max:f32,ray_flag:u32,include_glass:bool,primary:bool)->SceneHit {
-    let triangle=scene_hit_from_triangle(trace_triangle_ray_impl(ray_origin, ray_direction, ray_t_min, ray_t_max, ray_flag, include_glass));
+fn trace_ray_query(ray_origin:vec3f,ray_direction:vec3f,ray_t_min:f32,ray_t_max:f32,ray_flag:u32,mask:u32,primary:bool)->SceneHit {
+    let triangle=scene_hit_from_triangle(trace_triangle_ray_impl(ray_origin, ray_direction, ray_t_min, ray_t_max, ray_flag, mask));
 @if(!FULL_COVERAGE_TRIANGLES) {
     let maximum=select(min(ray_t_max,ray_max_distance()),triangle.t,scene_hit_is_triangle(triangle));
     let event=forest_trace_scene_impl(ray_origin,ray_direction,ray_t_min,maximum,forest_next_seed(),primary);
@@ -306,7 +313,7 @@ fn trace_ray_query(ray_origin:vec3f,ray_direction:vec3f,ray_t_min:f32,ray_t_max:
 }
     return triangle;
 }
-fn trace_triangle_ray_impl(ray_origin: vec3<f32>, ray_direction: vec3<f32>, ray_t_min: f32, ray_t_max: f32, ray_flag: u32, include_glass: bool) -> RayIntersection {
+fn trace_triangle_ray_impl(ray_origin: vec3<f32>, ray_direction: vec3<f32>, ray_t_min: f32, ray_t_max: f32, ray_flag: u32, mask: u32) -> RayIntersection {
     let minimum = max(ray_t_min, max(max(abs(ray_origin.x), abs(ray_origin.y)), abs(ray_origin.z)) * sky_light.relative_ray_min);
     let maximum = min(ray_t_max, ray_max_distance());
     if minimum > maximum {
@@ -324,7 +331,7 @@ fn trace_triangle_ray_impl(ray_origin: vec3<f32>, ray_direction: vec3<f32>, ray_
 @if(FULL_COVERAGE_TRIANGLES) {
     let query_flags = ray_flag | RAY_FLAG_FORCE_OPAQUE;
 }
-    let ray = RayDesc(query_flags, select(1u, RAY_NO_CULL, include_glass), minimum, maximum, ray_origin, ray_direction);
+    let ray = RayDesc(query_flags, mask, minimum, maximum, ray_origin, ray_direction);
     var rq: ray_query;
     rayQueryInitialize(&rq, tlas, ray);
     // Opaque geometry commits in hardware and never shows up here. Meshes
@@ -334,7 +341,7 @@ fn trace_triangle_ray_impl(ray_origin: vec3<f32>, ray_direction: vec3<f32>, ray_
     while rayQueryProceed(&rq) {
 @if(!FULL_COVERAGE_TRIANGLES) {
         let candidate = rayQueryGetCandidateIntersection(&rq);
-        if candidate.kind == RAY_QUERY_INTERSECTION_TRIANGLE && candidate_is_solid(candidate, include_glass, ray_origin, ray_direction) {
+        if candidate.kind == RAY_QUERY_INTERSECTION_TRIANGLE && candidate_is_solid(candidate, (mask & 0x7Eu) != 0u, ray_origin, ray_direction) {
             rayQueryConfirmIntersection(&rq);
         }
 }

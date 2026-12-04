@@ -37,14 +37,44 @@ impl MediumIndex {
     }
 }
 
-/// Bit one admits all closed media. The six upper mask bits select individual
-/// bodies when every active body fits. Slot IDs fit exactly in f32 (24-bit TLAS).
-pub(super) fn mask(slot: u32, material_mask: u8, indexed: &[MediumBounds]) -> u8 {
+/// Bits 1–6 select closed bodies. Unindexed bodies share bit 1. Bit 0
+/// selects ordinary geometry and bit 7 selects shadow-only geometry.
+pub(super) fn mask(
+    slot: u32,
+    shadow_only: bool,
+    material_mask: u8,
+    indexed: &[MediumBounds],
+) -> u8 {
+    if shadow_only {
+        return 0x80;
+    }
     if material_mask != 2 {
         return material_mask;
     }
     indexed
         .iter()
         .position(|body| body.lower.w == slot as f32)
-        .map_or(material_mask, |i| material_mask | (4 << i))
+        .map_or(material_mask, |i| 2 << i)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn camera_shadow_and_six_body_masks_are_disjoint() {
+        let mut index = MediumIndex::default();
+        for slot in 7..13 {
+            index.add(slot, Vec3::ZERO, Vec3::ONE);
+        }
+        let bodies = &index.bodies[..index.indexed_count()];
+        for (i, slot) in (7..13).enumerate() {
+            assert_eq!(mask(slot, false, 2, bodies), 2 << i);
+            assert_eq!(mask(slot, true, 2, bodies), 0x80);
+        }
+        assert_eq!(mask(1, false, 1, bodies), 1);
+        index.add(13, Vec3::ZERO, Vec3::ONE);
+        assert_eq!(index.indexed_count(), 0);
+        assert_eq!(mask(13, false, 2, &[]), 2);
+    }
 }

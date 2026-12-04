@@ -37,8 +37,8 @@ var<workgroup> w2: array<u32, 1024>;
 "#,
         );
         let production = include_str!("../../src/realtime/world_cache_compact.wesl");
-        for entry in entries {
-            code.push_str("\n@compute @workgroup_size(1024)\n");
+        for (entry, lanes) in entries.into_iter().zip([128, 1024, 128]) {
+            code.push_str(&format!("\n@compute @workgroup_size({lanes})\n"));
             code.push_str(
                 &function(production, entry)
                     .replace("world_cache_b[", "world_cache.block_offsets[")
@@ -59,11 +59,21 @@ var<workgroup> w2: array<u32, 1024>;
                 | wgpu::BufferUsages::COPY_SRC
                 | wgpu::BufferUsages::COPY_DST,
         });
-        let mut live: Vec<u32> = (0..251).collect();
-        live.extend([1023, 1024, 2047, 2048, CELLS - 2, CELLS - 1]);
+        // Dense and empty blocks, every bit position, and both ends of the table.
+        let live: Vec<u32> = (0..CELLS)
+            .filter(|&i| {
+                i < 1025
+                    || i == 2047
+                    || i == 2048
+                    || i >= CELLS - 2
+                    || (i >= 4096 && i.is_multiple_of(89))
+            })
+            .collect();
+        let mut life = vec![0_u32; CELLS as usize];
         for &cell in &live {
-            queue.write_buffer(&cache, u64::from(cell) * 4, bytemuck::bytes_of(&1u32));
+            life[cell as usize] = 1;
         }
+        queue.write_buffer(&cache, 0, bytemuck::cast_slice(&life));
         let result = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: 32 + 4 * live.len() as u64,
@@ -106,8 +116,12 @@ var<workgroup> w2: array<u32, 1024>;
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         let mapped = result.get_mapped_range(..).unwrap();
         let words: &[u32] = bytemuck::cast_slice(&mapped);
-        assert_eq!(words[0], 257);
-        assert_eq!(&words[4..7], &[2, 1, 1], "priority groups have 256 lanes");
+        assert_eq!(words[0], live.len() as u32);
+        assert_eq!(
+            &words[4..7],
+            &[(live.len() as u32).div_ceil(256), 1, 1],
+            "priority groups have 256 lanes"
+        );
         assert_eq!(&words[8..], live);
     });
 }

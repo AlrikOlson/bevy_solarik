@@ -22,7 +22,7 @@ fn triangle_face_normal(geometry: u32, primitive: u32) -> vec3f {
 }
 fn next_medium(origin: vec3f, direction: vec3f) -> f32 {
     var query: ray_query;
-    rayQueryInitialize(&query, tlas, RayDesc(RAY_FLAG_FORCE_OPAQUE, 2u, 0.0, 100.0, origin, direction));
+    rayQueryInitialize(&query, tlas, RayDesc(RAY_FLAG_FORCE_OPAQUE, 0x7Eu, 0.0, 100.0, origin, direction));
     while rayQueryProceed(&query) {}
     let hit = rayQueryGetCommittedIntersection(&query);
     if hit.kind == RAY_QUERY_INTERSECTION_NONE { return 0.0; }

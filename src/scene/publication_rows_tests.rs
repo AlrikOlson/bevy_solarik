@@ -101,6 +101,7 @@ fn fixture(count: usize) -> (bevy_render::scene_slots::SceneSlots, Vec<RayInstan
             assert_eq!(slots.touch_part(entity).index as usize, index);
             RayInstanceInput {
                 entity,
+                shadow_only: false,
                 mesh: Handle::<Mesh>::default().id(),
                 material: Handle::<StandardMaterial>::default().id(),
                 transform: Affine3A::from_scale_rotation_translation(

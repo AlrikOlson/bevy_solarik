@@ -53,6 +53,10 @@ fn scene_has_solid_media() -> bool { return false; }
 fn may_hit_primary_glass(o: vec3f, d: vec3f, hi: f32) -> bool { return false; }
 fn medium_at(o: vec3f) -> vec4f { return vec4f(0, 0, 0, 1); }
 fn medium_transmission(m: vec4f, t: f32) -> vec3f { return exp(-m.xyz * t); }
+fn trace_shadow_ray(o: vec3f, d: vec3f, lo: f32, hi: f32, flags: u32, include_glass: bool) -> Ray {
+    if include_glass { return trace_glass_ray(o, d, lo, hi); }
+    return trace_ray(o, d, lo, hi, flags);
+}
 fn trace_shadow_blocker(o: vec3f, d: vec3f, lo: f32, hi: f32) -> Ray {
     return trace_ray(o,d,lo,hi,RAY_FLAG_TERMINATE_ON_FIRST_HIT);
 }

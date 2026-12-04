@@ -193,6 +193,7 @@ struct SceneStorage {
 #[derive(Clone)]
 pub(super) struct RayInstanceInput {
     pub(super) entity: SceneInstance,
+    pub(super) shadow_only: bool,
     pub(super) mesh: AssetId<Mesh>,
     pub(super) material: AssetId<StandardMaterial>,
     pub(super) transform: Affine3A,
@@ -201,6 +202,7 @@ pub(super) struct RayInstanceInput {
 impl PartialEq for RayInstanceInput {
     fn eq(&self, other: &Self) -> bool {
         self.entity == other.entity
+            && self.shadow_only == other.shadow_only
             && self.mesh == other.mesh
             && self.material == other.material
             && self.transform.to_cols_array().map(f32::to_bits)
@@ -325,6 +327,7 @@ fn update_input_history(
 }
 fn same_occluder(old: &RayInstanceInput, new: &RayInstanceInput) -> bool {
     old.entity == new.entity
+        && old.shadow_only == new.shadow_only
         && old.mesh == new.mesh
         && old.material == new.material
         && old.transform.to_cols_array().map(f32::to_bits)
@@ -555,7 +558,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
     let full_inputs = !scene_cache.input_roots.initialized
         || scene_cache.slots.counts().0 != scene_cache.slots.active_indices().len();
     let dependency_profile = bevy_render::diagnostic::profile_scope("scene.prepare_dependencies");
-    let changes = if instance_inputs_unchanged && !resources_changed && !full_inputs {
+    let mut changes = if instance_inputs_unchanged && !resources_changed && !full_inputs {
         super::dependencies::Changes::default()
     } else {
         scene_cache.dependencies.observe(
@@ -570,6 +573,9 @@ pub(crate) fn prepare_raytracing_scene_bindings(
             [inputs.sky, inputs.weather],
         )
     };
+    // A compacted BLAS needs a new TLAS descriptor but has the same geometry
+    // and radiance. Keep compaction out of each camera's history change set.
+    changes.rebound.clone_from(&blas_manager.compacted);
     drop(dependency_profile);
     let resource_roots = instances_query.affected_roots(&changes);
     bevy_render::diagnostic::profile_value(
@@ -1017,7 +1023,10 @@ pub(crate) fn prepare_raytracing_scene_bindings(
             slots.deactivate(slot);
             continue;
         };
-        if material.flags & MATERIAL_FLAG_SOLID_DIELECTRIC != 0 {
+        if input.shadow_only {
+            prepared.shadow_only.insert(slot.index);
+            material_transport_flags |= SCENE_HAS_SHADOW_ONLY;
+        } else if material.flags & MATERIAL_FLAG_SOLID_DIELECTRIC != 0 {
             let (min, max) = blas_manager
                 .bounds
                 .get(&mesh)
@@ -1030,13 +1039,13 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         material_transport_flags |= material.flags;
         prepared.transport.add(material.flags);
         raytracing_scene_bindings.has_foliage |= alpha_testing.0 && (material.flags >> 16) != 0;
-        if alpha_testing.0 && material.flags & COMPOSITED_MATERIALS != 0 {
+        if !input.shadow_only && alpha_testing.0 && material.flags & COMPOSITED_MATERIALS != 0 {
             raytracing_scene_bindings
                 .glass_entities
                 .insert(entity.entity);
         }
         assert!(slot.index < (1 << 24), "TLAS custom slot capacity");
-        let emitter_geometry = (material.emissive != Vec3::ZERO).then(|| {
+        let emitter_geometry = (!input.shadow_only && material.emissive != Vec3::ZERO).then(|| {
             // Texture-average emission is not available on the CPU. The
             // material factor is a power estimate; PDFs remain exact.
             let (area, max_triangle_area) =
@@ -1114,6 +1123,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
                 index,
                 super::medium_index::mask(
                     index,
+                    input.shadow_only,
                     instance_mask(
                         materials.get()[material_ids.get()[index as usize] as usize].flags,
                     ),
@@ -1619,7 +1629,9 @@ const MATERIAL_FLAG_SOLID_DIELECTRIC: u32 = 64;
 const COMPOSITED_MATERIALS: u32 =
     MATERIAL_FLAG_ALPHA_BLEND | MATERIAL_FLAG_DIFFUSE_BLEND | MATERIAL_FLAG_SOLID_DIELECTRIC;
 
-// Every ordinary scene ray accepts both masks. Containment probes visit only closed media.
+// Scene-wide shadow visibility is independent of each material's alpha behavior.
+const SCENE_HAS_SHADOW_ONLY: u32 = 128;
+
 fn instance_mask(flags: u32) -> u8 {
     if flags & MATERIAL_FLAG_SOLID_DIELECTRIC != 0 {
         2
@@ -1977,6 +1989,7 @@ mod tests {
         let entity = bevy_ecs::world::World::new().spawn_empty().id();
         let input = RayInstanceInput {
             entity: entity.into(),
+            shadow_only: false,
             mesh: mesh.id(),
             material: material.id(),
             transform: Affine3A::from_translation(Vec3::X * 1000.0),

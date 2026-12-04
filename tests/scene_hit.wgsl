@@ -3,7 +3,7 @@ struct Output { a:vec4u,b:vec4u }
 @group(0) @binding(0) var tlas:acceleration_structure;
 @group(0) @binding(1) var<storage,read> requests:array<Request>;
 @group(0) @binding(2) var<storage,read_write> output:array<Output>;
-const RAY_NO_CULL=255u;
+const RAY_VISIBLE=0x7Fu;
 const MATERIAL_FLAG_OPAQUE=1u;
 const MATERIAL_FLAG_ALPHA_MASK=2u;
 const MATERIAL_FLAG_ALPHA_BLEND=4u;
@@ -61,7 +61,7 @@ fn main(@builtin(global_invocation_id) id:vec3u) {
     if id.x>=arrayLength(&requests) {return;}
     let r=requests[id.x];
     fixture_coarse=false;
-    let raw=trace_triangle_ray_impl(r.origin_min.xyz,r.direction_max.xyz,r.origin_min.w,r.direction_max.w,r.policy.x,r.policy.y!=0u);
+    let raw=trace_triangle_ray_impl(r.origin_min.xyz,r.direction_max.xyz,r.origin_min.w,r.direction_max.w,r.policy.x,select(1u,RAY_VISIBLE,r.policy.y!=0u));
     let hit=scene_hit_from_triangle(raw);
     let query=trace_ray_impl(r.origin_min.xyz,r.direction_max.xyz,r.origin_min.w,r.direction_max.w,r.policy.x,r.policy.y!=0u);
     var mismatch=u32(!same(hit,query));

@@ -255,3 +255,24 @@ fn resource_user_roots_match_full_parts_at_forest_scale_and_after_replacement() 
             .is_empty()
     );
 }
+
+#[test]
+fn shadow_participation_tracks_an_assembly_and_its_single_mesh() {
+    use super::super::RaytracingShadowOnly;
+    let mut world = World::new();
+    let root = world
+        .spawn((assembly(&[1.0, 2.0]), RaytracingMesh3d::default()))
+        .id();
+    let mut state = SystemState::<(SceneRows, RayInstanceChanges)>::new(&mut world);
+    for shadow_only in [false, true, false] {
+        if shadow_only {
+            world.entity_mut(root).insert(RaytracingShadowOnly);
+        } else {
+            world.entity_mut(root).remove::<RaytracingShadowOnly>();
+        }
+        let (rows, changed) = rows_for(&mut world, &mut state, root);
+        assert!(changed.contains(&root));
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|row| row.shadow_only == shadow_only));
+    }
+}

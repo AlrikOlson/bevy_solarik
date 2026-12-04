@@ -1,5 +1,6 @@
 use super::{RaytracingMesh3d, collimated::RaytracingMaterial3d};
 use bevy_asset::{AssetEvent, AssetId, Assets};
+use bevy_camera::visibility::InheritedVisibility;
 use bevy_ecs::{
     change_detection::DetectChangesMut,
     lifecycle::RemovedComponents,
@@ -18,6 +19,7 @@ pub fn extract_raytracing_scene(
         Query<(
             RenderEntity,
             &RaytracingMesh3d,
+            &InheritedVisibility,
             Option<&bevy_render::mesh::PosedMesh3d>,
             Option<&MeshMaterial3d<StandardMaterial>>,
             Option<&RaytracingMaterial3d>,
@@ -45,6 +47,7 @@ pub fn extract_raytracing_scene(
     for (
         render_entity,
         source,
+        visibility,
         pose,
         material,
         override_material,
@@ -52,10 +55,16 @@ pub fn extract_raytracing_scene(
         previous_frame_transform,
     ) in &instances
     {
+        if !visibility.get() {
+            if existing.contains(render_entity) {
+                commands.entity(render_entity).remove::<RaytracingMesh3d>();
+            }
+            continue;
+        }
         let mesh = pose.map_or(&source.0, |p| &p.0.0);
         let Some(material) = override_material
-            .map(|m| MeshMaterial3d(m.0.clone()))
-            .or_else(|| material.cloned())
+            .map(|m| &m.0)
+            .or_else(|| material.map(|m| &m.0))
         else {
             commands.entity(render_entity).remove::<RaytracingMesh3d>();
             continue;
@@ -77,11 +86,15 @@ pub fn extract_raytracing_scene(
         match previous_frame_transform.cloned() {
             Some(previous_frame_transform) => commands.insert((
                 RaytracingMesh3d(mesh.clone()),
-                material.clone(),
+                MeshMaterial3d(material.clone()),
                 *transform,
                 previous_frame_transform,
             )),
-            None => commands.insert((RaytracingMesh3d(mesh.clone()), material.clone(), *transform)),
+            None => commands.insert((
+                RaytracingMesh3d(mesh.clone()),
+                MeshMaterial3d(material.clone()),
+                *transform,
+            )),
         };
     }
 }
@@ -252,6 +265,7 @@ mod tests {
             .spawn((
                 RenderEntity::from(render_entity),
                 RaytracingMesh3d::default(),
+                InheritedVisibility::VISIBLE,
                 MeshMaterial3d(material.clone()),
                 GlobalTransform::IDENTITY,
                 PreviousGlobalTransform(Affine3A::IDENTITY),
@@ -359,6 +373,21 @@ mod tests {
             .insert(MeshMaterial3d(material));
         extract(&mut render, &mut schedule);
         assert!(render.get::<RaytracingMesh3d>(render_entity).is_some());
+        for (visibility, drawable) in [
+            (InheritedVisibility::HIDDEN, false),
+            (InheritedVisibility::VISIBLE, true),
+        ] {
+            render
+                .resource_mut::<MainWorld>()
+                .entity_mut(main_entity)
+                .insert(visibility);
+            extract(&mut render, &mut schedule);
+            assert_eq!(
+                render.get::<RaytracingMesh3d>(render_entity).is_some(),
+                drawable,
+                "rays follow propagated hierarchy visibility"
+            );
+        }
         render
             .resource_mut::<MainWorld>()
             .entity_mut(main_entity)

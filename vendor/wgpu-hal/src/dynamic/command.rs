@@ -204,6 +204,11 @@ pub trait DynCommandEncoder: DynResource + core::fmt::Debug {
 
     unsafe fn set_ray_tracing_pipeline(&mut self, pipeline: &dyn DynRayTracingPipeline);
 
+    unsafe fn use_acceleration_structure_build_inputs<'a>(
+        &mut self,
+        inputs: &mut dyn Iterator<Item = &'a dyn DynAccelerationStructure>,
+    );
+
     unsafe fn build_acceleration_structures<'a>(
         &mut self,
         descriptors: &'a [BuildAccelerationStructureDescriptor<
@@ -697,6 +702,18 @@ impl<C: CommandEncoder + DynResource> DynCommandEncoder for C {
                 downcast_group_data(miss_group_data),
                 downcast_group_data(intersection_group_data),
             );
+        }
+    }
+
+    unsafe fn use_acceleration_structure_build_inputs<'a>(
+        &mut self,
+        inputs: &mut dyn Iterator<Item = &'a dyn DynAccelerationStructure>,
+    ) {
+        unsafe {
+            C::use_acceleration_structure_build_inputs(
+                self,
+                inputs.map(|input| input.expect_downcast_ref()),
+            )
         }
     }
 

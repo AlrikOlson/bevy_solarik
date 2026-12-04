@@ -1,6 +1,7 @@
 //! Ray geometry shares immutable source parts with one extracted scene root.
 use alloc::sync::Arc;
 use bevy_asset::Handle;
+use bevy_camera::visibility::{InheritedVisibility, Visibility};
 use bevy_ecs::{
     component::Component,
     lifecycle::RemovedComponents,
@@ -23,7 +24,7 @@ pub struct RaytracingAssemblyPart {
     pub transform: Affine3A,
 }
 #[derive(Component, Clone)]
-#[require(Transform, SyncToRenderWorld)]
+#[require(Transform, Visibility, SyncToRenderWorld)]
 pub struct RaytracingAssembly3d(pub Arc<[RaytracingAssemblyPart]>);
 impl RaytracingAssembly3d {
     pub fn new(parts: impl Into<Arc<[RaytracingAssemblyPart]>>) -> Self {
@@ -62,6 +63,7 @@ pub(super) fn extract(
         Query<(
             RenderEntity,
             &RaytracingAssembly3d,
+            &InheritedVisibility,
             &GlobalTransform,
             Option<&PreviousGlobalTransform>,
         )>,
@@ -80,7 +82,13 @@ pub(super) fn extract(
             commands.entity(render).remove::<RaytracingAssembly3d>();
         }
     }
-    for (entity, assembly, transform, previous) in &roots {
+    for (entity, assembly, visibility, transform, previous) in &roots {
+        if !visibility.get() {
+            if existing.contains(entity) {
+                commands.entity(entity).remove::<RaytracingAssembly3d>();
+            }
+            continue;
+        }
         if existing
             .get(entity)
             .is_ok_and(|(old, old_transform, old_previous)| {

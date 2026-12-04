@@ -125,6 +125,8 @@ pub struct SolarikCameraFrame {
     pub output: SolarikCameraTarget,
     /// The shared scene had a published geometry and material bind group for this frame.
     pub scene_ready: bool,
+    /// Scene edit generation available to this frame. Check the path state for a completed draw.
+    pub scene_revision: Option<u64>,
     /// Realtime lighting work for this camera.
     pub realtime: SolarikViewState,
     /// Progressive lighting work for this camera.
@@ -278,6 +280,10 @@ fn begin_frame(
             target,
             output,
             scene_ready: scene.as_ref().is_some_and(|s| s.bind_group.is_some()),
+            scene_revision: scene
+                .as_ref()
+                .filter(|s| s.bind_group.is_some())
+                .map(|s| s.history_generation),
             realtime: initial(status.realtime, paths.realtime, device.realtime),
             reference: initial(status.reference, paths.reference, device.reference),
         });

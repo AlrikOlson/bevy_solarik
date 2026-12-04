@@ -6,9 +6,9 @@ enable wgpu_ray_query;
 
 struct Hit { point: vec3f, id: u32 }
 const NONE = 0xffffffffu;
-fn trace_scene(origin:vec3f, direction:vec3f, limit:f32) -> Hit {
+fn trace_scene(origin:vec3f, direction:vec3f, limit:f32, mask:u32) -> Hit {
     var q:ray_query;
-    rayQueryInitialize(&q,scene,RayDesc(0u,255u,0.0002,limit,origin,direction));
+    rayQueryInitialize(&q,scene,RayDesc(0u,mask,0.0002,limit,origin,direction));
     while rayQueryProceed(&q) {}
     let hit=rayQueryGetCommittedIntersection(&q);
     return Hit(origin+hit.t*direction,select(NONE,hit.instance_custom_data,hit.kind!=RAY_QUERY_INTERSECTION_NONE));
@@ -27,18 +27,18 @@ fn main(@builtin(global_invocation_id) id:vec3u) {
     if id.x>=320u || id.y>=180u {return;}
     let uv=(vec2f(id.xy)+.5)/vec2f(320.,180.);
     let ray=normalize((camera*vec4f((uv*2.-1.)*vec2f(320./180.,-1.)*tan(radians(18.)),-1.,0.)).xyz);
-    let hit=trace_scene(camera[3].xyz,ray,100.);
+    let hit=trace_scene(camera[3].xyz,ray,100.,0x7Fu);
     var mask=part(hit.id);
     if hit.id!=NONE {
         let xform=transforms[hit.id];
         let center=xform[3].xyz;
         if distance(center,vec3f(.60,1.08,-.81))>.045 && distance(center,vec3f(.60,1.08,-.81))<.07 {
             let reflected=reflect(ray,normalize(xform[2].xyz));
-            mask |= part(trace_scene(hit.point,reflected,100.).id)<<8u;
+            mask |= part(trace_scene(hit.point,reflected,100.,0x7Fu).id)<<8u;
         }
         if distance(center,vec3f(0.,-.06,0.))<.001 || distance(center,vec3f(0.,1.55,-1.35))<.001 {
             let light=vec3f(-1.66,2.37,1.45)-hit.point;
-            mask |= part(trace_scene(hit.point,normalize(light),length(light)).id)<<16u;
+            mask |= part(trace_scene(hit.point,normalize(light),length(light),0xFFu).id)<<16u;
         }
     }
     masks[id.y*320u+id.x]=mask;

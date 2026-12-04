@@ -67,6 +67,37 @@ mod projection_tests;
 #[path = "viewport_tests.rs"]
 mod viewport_tests;
 
+#[cfg(test)]
+#[path = "live_scene_tests.rs"]
+mod live_scene_tests;
+
+#[cfg(test)]
+fn second_camera(renderer: &mut Renderer, first: &CameraRun, size: UVec2, seed: u32) -> CameraRun {
+    let mut image = Image::new_target_texture(size.x, size.y, TextureFormat::Rgba8UnormSrgb, None);
+    image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+    let world = renderer.app.world_mut();
+    let display = world.resource_mut::<Assets<Image>>().add(image);
+    let camera = spawn_camera(
+        world,
+        first.subject,
+        Mode::Realtime,
+        display.clone(),
+        seed,
+        Coverage::Fixed,
+    );
+    world.entity_mut(camera).insert(renderer.denoising);
+    world.entity_mut(camera).get_mut::<Camera>().unwrap().order = if seed == 17 { 1 } else { -1 };
+    CameraRun {
+        subject: first.subject,
+        camera,
+        mode: first.mode,
+        mesh_count: first.mesh_count,
+        warmup_frame_ms: Vec::new(),
+        display,
+        coverage: Coverage::Fixed,
+    }
+}
+
 pub const EXPOSURE: Exposure = Exposure { ev100: 0.0 };
 
 pub struct Renderer {

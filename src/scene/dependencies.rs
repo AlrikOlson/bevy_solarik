@@ -40,6 +40,7 @@ pub(super) struct Dependencies {
 #[derive(Default)]
 pub(super) struct Changes {
     pub meshes: HashSet<AssetId<Mesh>>,
+    pub rebound: HashSet<AssetId<Mesh>>,
     pub materials: HashSet<AssetId<StandardMaterial>>,
     pub global: bool,
     old_bounds: HashMap<AssetId<Mesh>, Option<Bounds>>,

@@ -1,6 +1,8 @@
 //! Manages mesh vertex and index buffers.
 
 use alloc::borrow::Cow;
+#[path = "uploads.rs"]
+mod uploads;
 use bevy_app::{App, Plugin};
 use bevy_asset::AssetId;
 use bevy_derive::{Deref, DerefMut};
@@ -14,6 +16,7 @@ use bevy_log::warn;
 use bevy_mesh::Indices;
 use bevy_shape::{Aabb2d, BoundingVolume};
 use glam::Vec4;
+pub use uploads::admit_mesh_uploads;
 use wgpu::{BufferUsages, COPY_BUFFER_ALIGNMENT, DownlevelFlags};
 
 #[cfg(feature = "morph")]
@@ -204,7 +207,8 @@ impl Plugin for MeshAllocatorPlugin {
             .init_resource::<MeshAllocatorSettings>()
             .add_systems(
                 Render,
-                allocate_and_free_meshes
+                (admit_mesh_uploads, allocate_and_free_meshes)
+                    .chain()
                     .in_set(RenderSystems::PrepareAssets)
                     .before(prepare_assets::<RenderMesh>),
             );
@@ -254,8 +258,11 @@ pub fn allocate_and_free_meshes(
     render_device: Res<RenderDevice>,
     render_queue: Res<RenderQueue>,
 ) {
-    // Clear the list of meshes displaced by last frame's slab growth.
-    mesh_allocator.clear_displaced_keys();
+    // Taking a mutable borrow also marks the allocator changed. An already
+    // empty displacement list must leave retained scene bindings reusable.
+    if !mesh_allocator.keys_displaced_by_slab_growth().is_empty() {
+        mesh_allocator.clear_displaced_keys();
+    }
 
     if extracted_meshes.extracted.is_empty()
         && extracted_meshes.removed.is_empty()

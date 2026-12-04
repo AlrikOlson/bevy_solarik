@@ -69,7 +69,7 @@ fn enclosing_body(position: vec3f, probe: vec3f, exited_slot: u32) -> u32 {
             let body = sky_light.solid_bodies[i];
             // Immediately beyond an outward crossing, this closed body is outside.
             if u32(body.lower.w) == exited_slot || any(position < body.lower.xyz) || any(position > body.upper.xyz) { continue; }
-            rayQueryInitialize(&body_query, tlas, RayDesc(RAY_FLAG_FORCE_OPAQUE, 4u << i, 0.0, nearest, position, probe));
+            rayQueryInitialize(&body_query, tlas, RayDesc(RAY_FLAG_FORCE_OPAQUE, 2u << i, 0.0, nearest, position, probe));
             while rayQueryProceed(&body_query) {}
             let face = rayQueryGetCommittedIntersection(&body_query);
             if face.kind == RAY_QUERY_INTERSECTION_TRIANGLE
@@ -81,7 +81,7 @@ fn enclosing_body(position: vec3f, probe: vec3f, exited_slot: u32) -> u32 {
         return inside;
     }
     var closest: ray_query;
-    rayQueryInitialize(&closest, tlas, RayDesc(RAY_FLAG_FORCE_OPAQUE, 2u, 0.0, limit, position, probe));
+    rayQueryInitialize(&closest, tlas, RayDesc(RAY_FLAG_FORCE_OPAQUE, 0x7Eu, 0.0, limit, position, probe));
     while rayQueryProceed(&closest) {}
     let face = rayQueryGetCommittedIntersection(&closest);
     if face.kind == RAY_QUERY_INTERSECTION_NONE { return OUTSIDE; }
@@ -100,7 +100,7 @@ fn enclosing_body(position: vec3f, probe: vec3f, exited_slot: u32) -> u32 {
         var first: array<f32, 8>;
         for (var i = 0u; i < 8u; i++) { first[i] = -limit; }
         var next_page = 0xffffffffu;
-        rayQueryInitialize(&query, tlas, RayDesc(RAY_FLAG_FORCE_NO_OPAQUE, 2u, 0.0, nearest_exit, position, probe));
+        rayQueryInitialize(&query, tlas, RayDesc(RAY_FLAG_FORCE_NO_OPAQUE, 0x7Eu, 0.0, nearest_exit, position, probe));
         while rayQueryProceed(&query) {
             let hit = rayQueryGetCandidateIntersection(&query);
             if hit.kind != RAY_QUERY_INTERSECTION_TRIANGLE { continue; }

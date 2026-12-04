@@ -26,6 +26,7 @@ impl TransportCounts {
 pub(super) struct PreparedSources {
     // Delta removal counters are valid only if every prior input was published.
     pub(super) complete: bool,
+    pub(super) shadow_only: HashSet<u32>,
     pub(super) meshes: HashMap<AssetId<Mesh>, GpuInstanceGeometryIds>,
     pub(super) vertex_buffers: HashMap<BufferId, u32>,
     pub(super) index_buffers: HashMap<BufferId, u32>,
@@ -60,11 +61,13 @@ fn preflight(
     }
     let storage = &cache.storage;
     let mut transport = cache.prepared.transport.clone();
+    let mut shadow_count = cache.prepared.shadow_only.len();
     let mut visited: HashSet<u32> = HashSet::default();
     for &index in dirty.iter().chain(removed) {
         if !visited.insert(index) {
             return None;
         }
+        shadow_count -= usize::from(cache.prepared.shadow_only.contains(&index));
         if active(index) {
             let material = storage
                 .materials
@@ -90,6 +93,7 @@ fn preflight(
                 return None;
             }
             transport.add(gpu.flags);
+            shadow_count += usize::from(input.shadow_only);
             Some(Row {
                 slot,
                 material,
@@ -101,7 +105,9 @@ fn preflight(
         .collect::<Option<Vec<_>>>()?;
     // A last instance can remove a transport capability from the sky parameters.
     // Rebuild those bindings through the full path rather than retaining stale flags.
-    if transport.flags() != cache.prepared.transport.flags() {
+    if transport.flags() != cache.prepared.transport.flags()
+        || (shadow_count == 0) != cache.prepared.shadow_only.is_empty()
+    {
         return None;
     }
     Some(Delta { rows, transport })
@@ -252,6 +258,7 @@ pub(super) fn try_publish(
                     index,
                     super::super::medium_index::mask(
                         index,
+                        input.shadow_only,
                         instance_mask(flags),
                         &cache.storage.sky.get().solid_bodies
                             [..cache.storage.sky.get().solid_min.w as usize],
@@ -292,6 +299,17 @@ pub(super) fn try_publish(
         storage.geometry_ids.get_mut()[index] = row.geometry;
         storage.material_ids.get_mut()[index] = row.material;
         slots.activate(row.slot);
+    }
+    for index in removed.iter().chain(dirty) {
+        prepared.shadow_only.remove(index);
+    }
+    for &index in dirty {
+        if cache.instance_inputs[index as usize]
+            .as_ref()
+            .is_some_and(|input| input.shadow_only)
+        {
+            prepared.shadow_only.insert(index);
+        }
     }
     prepared.transport = delta.transport;
     if let Some(refreshed) = refreshed {
@@ -448,6 +466,7 @@ mod tests {
                 &mut cache,
                 RayInstanceInput {
                     entity: Entity::from_bits(id).into(),
+                    shadow_only: false,
                     mesh: Handle::<Mesh>::default().id(),
                     material: Handle::<StandardMaterial>::default().id(),
                     transform: Affine3A::from_translation(Vec3::X * id as f32),

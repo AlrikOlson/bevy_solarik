@@ -1843,6 +1843,19 @@ pub trait CommandEncoder: WasmNotSendSync + fmt::Debug {
         intersection_group_data: PipelineGroupData<'a, <Self::A as Api>::Buffer>,
     );
 
+    /// Declare primitive structures read indirectly by the following top-level build.
+    /// Backends with explicit acceleration structure barriers need no additional declaration.
+    ///
+    /// # Safety
+    /// Each input must belong to this device and remain alive through execution.
+    unsafe fn use_acceleration_structure_build_inputs<'a>(
+        &mut self,
+        _inputs: impl Iterator<Item = &'a <Self::A as Api>::AccelerationStructure>,
+    ) where
+        Self::A: 'a,
+    {
+    }
+
     /// To get the required sizes for the buffer allocations use `get_acceleration_structure_build_sizes` per descriptor
     /// All buffers must be synchronized externally
     /// All buffer regions, which are written to may only be passed once per function call,

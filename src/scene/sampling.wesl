@@ -16,7 +16,7 @@ import bevy_render::maths::orthonormalize;
 import bevy_solarik::scene::thin_glass::thin_glass_weights;
 import bevy_solarik::scene::raytracing_scene_bindings::sky_light;
 import bevy_solarik::scene::raytracing_scene_bindings::directional_light_transmittance;
-import bevy_solarik::scene::raytracing_scene_bindings::trace_glass_ray;
+import bevy_solarik::scene::raytracing_scene_bindings::trace_shadow_ray;
 import bevy_solarik::scene::raytracing_scene_bindings::resolve_ray_hit_full;
 import bevy_solarik::scene::raytracing_scene_bindings::MATERIAL_FLAG_ALPHA_BLEND;
 import bevy_solarik::scene::raytracing_scene_bindings::MATERIAL_FLAG_ALPHA_MASK;
@@ -509,7 +509,8 @@ fn trace_shadow_transmission_with_support(origin: vec3<f32>, direction: vec3<f32
     if !scene_requires_ordered_transport() {
         // GI endpoints already have ordinary coverage. A closed boundary can
         // still block the sampled straight connection.
-        if ray_t_max < RAY_T_MIN || (!include_coverage && (!scene_has_solid_media() || !may_hit_primary_glass(origin, direction, ray_t_max))) {
+        let has_shadow_only = (sky_light.material_transport_flags & 128u) != 0u;
+        if ray_t_max < RAY_T_MIN || (!include_coverage && !has_shadow_only && (!scene_has_solid_media() || !may_hit_primary_glass(origin, direction, ray_t_max))) {
             return ShadowTransmission(vec4(1.0), max(ray_t_max, 0.0));
         }
         let hit = trace_shadow_blocker(origin, direction, RAY_T_MIN, ray_t_max);
@@ -520,7 +521,7 @@ fn trace_shadow_transmission_with_support(origin: vec3<f32>, direction: vec3<f32
     var ray_t_min = RAY_T_MIN;
     for (var panes = 0u; panes <= 32u; panes += 1u) {
         if ray_t_max < ray_t_min { return ShadowTransmission(transmission, max(ray_t_max, 0.0)); }
-        let ray = trace_glass_ray(origin, direction, ray_t_min, ray_t_max);
+        let ray = trace_shadow_ray(origin, direction, ray_t_min, ray_t_max, RAY_FLAG_NONE, true);
         if scene_hit_is_miss(ray) { return ShadowTransmission(transmission, ray_t_max); }
         if panes == 32u { return ShadowTransmission(vec4(0.0), ray.t); }
         let raw_material = scene_hit_material(ray);
@@ -558,7 +559,7 @@ fn trace_light_visibility(ray_origin: vec3<f32>, light_sample_world_position: ve
 
     if ray_t_max < RAY_T_MIN { return 0.0; }
 
-    let ray_hit = trace_ray(ray_origin, ray_direction, RAY_T_MIN, ray_t_max, RAY_FLAG_TERMINATE_ON_FIRST_HIT);
+    let ray_hit = trace_shadow_ray(ray_origin, ray_direction, RAY_T_MIN, ray_t_max, RAY_FLAG_TERMINATE_ON_FIRST_HIT, false);
     return f32(scene_hit_is_miss(ray_hit));
 }
 
@@ -570,7 +571,7 @@ fn trace_point_visibility(ray_origin: vec3<f32>, point: vec3<f32>) -> f32 {
     let ray_t_max = dist - RAY_T_MIN;
     if ray_t_max < RAY_T_MIN { return 0.0; }
 
-    let ray_hit = trace_ray(ray_origin, ray_direction, RAY_T_MIN, ray_t_max, RAY_FLAG_TERMINATE_ON_FIRST_HIT);
+    let ray_hit = trace_shadow_ray(ray_origin, ray_direction, RAY_T_MIN, ray_t_max, RAY_FLAG_TERMINATE_ON_FIRST_HIT, false);
     return f32(scene_hit_is_miss(ray_hit));
 }
 

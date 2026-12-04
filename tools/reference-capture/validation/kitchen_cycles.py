@@ -231,6 +231,52 @@ def render_motion(args, data, scene, devices):
     }, indent=2) + "\n")
 
 
+def render_live_edits(args, data, scene, devices):
+    """Replay the game edits and render every active camera to completion."""
+    objects = bpy.data.objects
+    key = objects["Key light"]
+    initial_key = next(obj for obj in data["objects"] if obj["name"] == "Key light")
+    far_offset = Vector((-60, 40, 35)) - Vector(initial_key["world_from_local"][3][:3])
+    paints = []
+    for name in ("Face", "Nose"):
+        nodes = objects[name].active_material.node_tree.nodes
+        mix = next((node for node in nodes if node.type == "MIX_RGB"), None)
+        pin = mix.inputs[1] if mix else next(n for n in nodes if n.type == "BSDF_PRINCIPLED").inputs["Base Color"]
+        paints.append((pin, tuple(pin.default_value)))
+    scene.render.use_persistent_data = True
+    args.output.mkdir(parents=True)
+    allocated = metal_allocation(args.device)
+    cameras = [scene.camera]
+    start = time.perf_counter()
+    bpy.ops.render.render(write_still=False)
+    warm_ms = 1000 * (time.perf_counter() - start)
+    measured = []
+    for frame in range(242):
+        start = time.perf_counter()
+        if frame == 121:
+            camera = cameras[0].copy()
+            scene.collection.objects.link(camera)
+            cameras.append(camera)
+        if frame in (24, 121, 110, 228):
+            for pin, original in paints:
+                pin.default_value = (0.015, 0.05, 0.95, 1) if frame in (24, 121) else original
+        if frame in (48, 64, 146, 170):
+            objects["Face"].hide_render = frame in (48, 146)
+        if frame in (80, 96, 192, 211):
+            key.location = far_offset if frame in (80, 192) else (0, 0, 0)
+        scene.cycles.seed = args.seed + frame
+        for camera in cameras:
+            scene.camera = camera
+            bpy.ops.render.render(write_still=False)
+        ms = 1000 * (time.perf_counter() - start)
+        measured.append({"frame": frame, "views": len(cameras), "ms": ms, "bytes": allocated()})
+    (args.output / "frames.json").write_text(json.dumps({
+        "renderer": "Blender Cycles", "version": bpy.app.version_string, "devices": devices,
+        "dimensions": data["dimensions"], "samples": args.samples, "seed": args.seed,
+        "warmup_ms": warm_ms, "frames": measured,
+    }, indent=2) + "\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pose", type=Path)
@@ -238,6 +284,9 @@ def main():
     parser.add_argument("--samples", type=int, default=512)
     parser.add_argument("--seed", type=int, default=17)
     parser.add_argument("--trajectory", type=Path, help="Replay the exported game transforms and time each completed image")
+    parser.add_argument("--live-edits", action="store_true", help="Time the two-camera fitting-room edit replay")
+    parser.add_argument("--actor-edit", choices=["rest", "blue", "hidden", "far-light"],
+                        help="Compare the fitting-room live edit with its shadow-only sleeve")
     parser.add_argument("--no-media", action="store_true", help="Omit both dielectric bodies for the counter control")
     parser.add_argument("--device", choices=["METAL", "CPU"], default="METAL")
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
@@ -247,7 +296,20 @@ def main():
         raise FileExistsError(args.output)
     bpy.ops.wm.read_factory_settings(use_empty=True)
     data = json.loads(args.pose.read_text())
+    if args.actor_edit:
+        for obj in data["objects"]:
+            if obj["name"] in ("Face", "Nose") and args.actor_edit != "rest":
+                obj["base"] = [0.015, 0.05, 0.95]
+            if obj["name"] == "Key light" and args.actor_edit == "far-light":
+                obj["world_from_local"][3] = [-60.0, 40.0, 35.0, 1.0]
+        if args.actor_edit == "hidden":
+            data["objects"] = [obj for obj in data["objects"] if obj["name"] != "Face"]
     build(data, args.no_media)
+    if args.actor_edit:
+        sleeve = bpy.data.objects["Right sleeve"]
+        sleeve.visible_camera = sleeve.visible_glossy = sleeve.visible_diffuse = False
+        sleeve.visible_transmission = sleeve.visible_volume_scatter = False
+        sleeve.visible_shadow = True
     scene = bpy.context.scene
     cam = bpy.data.cameras.new("Matched camera")
     camera = bpy.data.objects.new("Matched camera", cam)
@@ -286,6 +348,9 @@ def main():
     scene.render.image_settings.color_depth = "32"
     scene.render.image_settings.color_mode = "RGB"
     scene.view_settings.view_transform = "Standard"
+    if args.live_edits:
+        render_live_edits(args, data, scene, devices)
+        return
     if args.trajectory:
         if args.no_media:
             raise ValueError("motion profiling needs both optical bodies")

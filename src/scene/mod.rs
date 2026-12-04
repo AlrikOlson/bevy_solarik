@@ -21,6 +21,8 @@ pub mod graphics_debug;
 mod light_sampling;
 mod medium_index;
 mod mesh;
+mod mesh_edits;
+pub use mesh_edits::{MeshRevision, SolarikMeshRevisions};
 mod pose;
 pub use mesh::{MeshPreparationError, prepare_raytracing_mesh};
 #[cfg(feature = "graphics_debug")]
@@ -33,7 +35,7 @@ use bevy_shader::load_shader_library;
 pub(crate) use binder::{RaySceneVariant, SCENE_ARRAY_ELEMENTS, SCENE_SAMPLER_ELEMENTS};
 pub use binder::{RaytracingSceneBindings, SolarikAlphaTesting, SolarikSkyLight};
 pub use ray_settings::SolarikRaySettings;
-pub use types::RaytracingMesh3d;
+pub use types::{RaytracingMesh3d, RaytracingShadowOnly};
 
 use bevy_app::{App, Plugin};
 use bevy_ecs::schedule::IntoScheduleConfigs;
@@ -57,6 +59,9 @@ pub struct RaytracingScenePlugin;
 impl Plugin for RaytracingScenePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<crate::SolarikDeviceStatus>();
+        app.add_plugins(bevy_render::extract_component::ExtractComponentPlugin::<
+            RaytracingShadowOnly,
+        >::default());
         app.add_plugins(bevy_render::extract_component::ExtractComponentPlugin::<
             crate::SolarikSamplingSeed,
         >::default());
@@ -90,6 +95,7 @@ impl Plugin for RaytracingScenePlugin {
         // (no image = no sky, upstream behaviour).
         app.add_systems(bevy_app::First, assembly::previous_transforms);
         app.init_resource::<bevy_render::scene_readiness::SceneGeometryReadiness>();
+        app.init_resource::<SolarikMeshRevisions>();
         app.init_resource::<SolarikSkyLight>();
         app.init_resource::<SolarikAlphaTesting>();
         app.init_resource::<SolarikRaySettings>();
@@ -101,6 +107,7 @@ impl Plugin for RaytracingScenePlugin {
             .world()
             .resource::<bevy_render::scene_readiness::SceneGeometryReadiness>()
             .clone();
+        let mesh_revisions = app.world().resource::<SolarikMeshRevisions>().clone();
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
@@ -137,6 +144,8 @@ impl Plugin for RaytracingScenePlugin {
         render_app.init_resource::<SolarikRaySettings>();
 
         render_app
+            .insert_resource(mesh_revisions)
+            .init_resource::<mesh_edits::PendingMeshEdits>()
             .init_resource::<pose::PoseFrames>()
             .init_gpu_resource::<coating::CoatingTable>()
             .init_gpu_resource::<BlasManager>()
@@ -154,6 +163,13 @@ impl Plugin for RaytracingScenePlugin {
             .add_systems(
                 Render,
                 (
+                    mesh_edits::validate
+                        .in_set(RenderSystems::PrepareAssets)
+                        .after(bevy_render::mesh::allocator::admit_mesh_uploads)
+                        .before(allocate_and_free_meshes),
+                    mesh_edits::publish
+                        .in_set(RenderSystems::PrepareResources)
+                        .after(prepare_raytracing_scene_bindings),
                     prepare_raytracing_blas
                         .in_set(RenderSystems::PrepareAssets)
                         .before(prepare_assets::<RenderMesh>)

@@ -1,5 +1,5 @@
 //! Detect renderer input mutations before walking persistent ray scene slots.
-use super::{RaytracingAssembly3d, RaytracingMesh3d};
+use super::{RaytracingAssembly3d, RaytracingMesh3d, RaytracingShadowOnly};
 use bevy_ecs::{
     entity::Entity,
     lifecycle::RemovedComponents,
@@ -14,6 +14,7 @@ type Material = MeshMaterial3d<StandardMaterial>;
 type ChangedInputs = Or<(
     Changed<RaytracingMesh3d>,
     Changed<Material>,
+    Changed<RaytracingShadowOnly>,
     Changed<GlobalTransform>,
     Changed<PreviousGlobalTransform>,
 )>;
@@ -39,6 +40,7 @@ pub(super) struct RayInstanceChanges<'w, 's> {
             With<RaytracingAssembly3d>,
             Or<(
                 Changed<RaytracingAssembly3d>,
+                Changed<RaytracingShadowOnly>,
                 Changed<GlobalTransform>,
                 Changed<PreviousGlobalTransform>,
             )>,
@@ -46,6 +48,7 @@ pub(super) struct RayInstanceChanges<'w, 's> {
     >,
     assembly_removed: RemovedComponents<'w, 's, RaytracingAssembly3d>,
     mesh: RemovedComponents<'w, 's, RaytracingMesh3d>,
+    shadow_only: RemovedComponents<'w, 's, RaytracingShadowOnly>,
     material: RemovedComponents<'w, 's, Material>,
     transform: RemovedComponents<'w, 's, GlobalTransform>,
     previous: RemovedComponents<'w, 's, PreviousGlobalTransform>,
@@ -59,6 +62,7 @@ impl RayInstanceChanges<'_, '_> {
             .collect();
         roots.extend(self.assembly_removed.read());
         roots.extend(self.mesh.read());
+        roots.extend(self.shadow_only.read());
         roots.extend(self.material.read());
         roots.extend(self.transform.read());
         roots.extend(self.previous.read());

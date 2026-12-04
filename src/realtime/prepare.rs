@@ -221,7 +221,8 @@ pub fn prepare_solari_lighting_resources(
         let indirect = |label| {
             render_device.create_buffer(&BufferDescriptor {
                 label: Some(label),
-                size: size_of::<[u32; 3]>() as u64,
+                // Metal storage vec3 occupies four words; indirect dispatch reads the first three.
+                size: size_of::<[u32; 4]>() as u64,
                 usage: BufferUsages::INDIRECT
                     | BufferUsages::STORAGE
                     | if cfg!(feature = "graphics_debug") {

@@ -24,8 +24,8 @@ fn trace_ray(origin: vec3<f32>, direction: vec3<f32>, lo:f32, hi:f32, flags:u32)
     while rayQueryProceed(&query) {}
     return rayQueryGetCommittedIntersection(&query);
 }
-fn trace_glass_ray(origin:vec3<f32>, direction:vec3<f32>, lo:f32, hi:f32)->RayIntersection {
-    return trace_ray(origin,direction,lo,hi,0u);
+fn trace_shadow_ray(origin:vec3f, direction:vec3f, lo:f32, hi:f32, flags:u32, include_glass:bool)->RayIntersection {
+    return trace_ray(origin,direction,lo,hi,flags);
 }
 // Opaque TLAS uses the production fast branch. Separate pane fixtures
 // exercise the ordered material branch with the same production function.

@@ -173,6 +173,11 @@ fn main(@builtin(global_invocation_id) id:vec3u) {
 }
 impl Renderer {
     pub(super) fn save_actor_visibility(&self, run: &CameraRun, path: &Path) -> Result<()> {
+        fs::write(path, self.actor_visibility(run)?)?;
+        Ok(())
+    }
+
+    pub(super) fn actor_visibility(&self, run: &CameraRun) -> Result<Vec<u8>> {
         use bevy::render::render_resource::PipelineCache;
         use bevy_solarik::scene::RaytracingSceneBindings;
         use wgpu::util::DeviceExt;
@@ -263,8 +268,7 @@ impl Renderer {
             pass.dispatch_workgroups(40, 23, 1);
         }
         self.queue.submit([encoder.finish()]);
-        fs::write(path, self.buffer_bytes(&masks, 0, size)?)?;
-        Ok(())
+        self.buffer_bytes(&masks, 0, size)
     }
 }
 impl Renderer {

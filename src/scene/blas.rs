@@ -27,6 +27,8 @@ const MAX_COMPACTION_VERTICES_PER_FRAME: u32 = 400_000;
 #[derive(Resource, Default)]
 pub struct BlasManager {
     pub(crate) generation: u64,
+    /// GPU handles replaced by compaction in this render frame; geometry is identical.
+    pub(super) compacted: HashSet<AssetId<Mesh>>,
     revisions: HashMap<AssetId<Mesh>, u64>,
     vertex_words: HashMap<AssetId<Mesh>, u32>,
     pub(super) partial_vertex_alpha: HashSet<AssetId<Mesh>>,
@@ -474,6 +476,7 @@ pub fn compact_raytracing_blas(world: &mut bevy_ecs::world::World) {
 }
 
 fn compact_ready_blas(blas_manager: &mut BlasManager, render_queue: &RenderQueue) {
+    blas_manager.compacted.clear();
     let queue_size = blas_manager.compaction_queue.len();
     let mut meshes_processed = 0;
     let mut vertices_compacted = 0;
@@ -501,6 +504,7 @@ fn compact_ready_blas(blas_manager: &mut BlasManager, render_queue: &RenderQueue
         if blas.ready_for_compaction() {
             let compacted_blas = render_queue.compact_blas(blas);
             blas_manager.blas.insert(mesh, compacted_blas);
+            blas_manager.compacted.insert(mesh);
             blas_manager.generation = blas_manager.generation.wrapping_add(1);
 
             vertices_compacted += vertex_count;

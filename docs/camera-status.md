@@ -29,6 +29,16 @@ fn inspect_camera(
 
 Look at `output` first. It tells you whether the target can receive a frame. The lighting fields tell you whether their passes actually submitted GPU work. A submitted pass can still be running on the GPU.
 
+## Check a live edit across cameras
+
+Read `latest().scene_revision` on each camera after a completed frame. Cameras drawing the same published world report the same revision. A revision change tells you that the renderer accepted a change that affects lighting history. Camera-local accumulation and output status are reported separately.
+
+Bevy's inherited visibility controls whether a ray mesh or assembly participates in the scene. For an invisible caster, spawn `RaytracingMesh3d` and `RaytracingShadowOnly` with a material. Omit `Mesh3d` to keep the raster pass from drawing it. The caster still blocks lights through successive edits.
+
+When replacing a rigid ray mesh in `Assets<Mesh>`, read `SolarikMeshRevisions::get(handle.id())` from `bevy_solarik::scene`. Its `accepted` counter advances once a replacement has drawable buffers and a ray acceleration structure. A rejected save leaves the previous mesh on screen. Its `error` identifies the repair, such as adding the first UV set. A newer save can supersede one waiting for the mesh upload budget. [Replacing a mesh in play](mesh-edits.md).
+
+In the fitting-room replay on an Apple M5 Max, paint, visibility and lighting reached both image targets on the first GPU-complete frame. At 1080p the single-camera p99 was 7.29–7.33 ms. Two cameras reached 13.83–13.89 ms p99 and used 1,316 MiB. Creating the second camera during the paint edit took 26.57–28.08 ms against a 16.67 ms frame budget. [Headless live-edit replay](../tools/reference-capture/src/live_scene_tests.rs) · [Matched Cycles image comparison](../tools/reference-capture/validation/compare_live_edits.py).
+
 ## Follow a shader edit
 
 **1. Find the source of the error.** In this desk scene we switched the camera to progressive rendering and edited its shader. The desk was still visible. The camera reported `PipelineFailed` with the name `pathtracer_pipeline` and a compiler message pointing at the unfinished expression in `pathtracer.wesl`.

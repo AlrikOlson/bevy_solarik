@@ -1833,6 +1833,19 @@ impl crate::CommandEncoder for super::CommandEncoder {
         };
     }
 
+    unsafe fn use_acceleration_structure_build_inputs<'a>(
+        &mut self,
+        inputs: impl Iterator<Item = &'a super::AccelerationStructure>,
+    ) {
+        let encoder = self.enter_acceleration_structure_builder();
+        for input in inputs {
+            encoder.useResource_usage(
+                ProtocolObject::from_ref(&*input.raw),
+                objc2_metal::MTLResourceUsage::Read,
+            );
+        }
+    }
+
     unsafe fn build_acceleration_structures<'a, T>(
         &mut self,
         _descriptor_count: u32,

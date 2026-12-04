@@ -467,6 +467,14 @@ pub(crate) fn build_acceleration_structures(
         unsafe {
             raw_encoder.transition_buffers(&instance_buffer_barriers);
 
+            // Metal reads primitive structures indirectly through resource IDs.
+            // Residency alone does not declare the read after a build or compact.
+            let mut inputs = build_command
+                .tlas_s_built
+                .iter()
+                .flat_map(|build| &build.dependencies)
+                .filter_map(|blas| blas.raw(state.snatch_guard));
+            raw_encoder.use_acceleration_structure_build_inputs(&mut inputs);
             raw_encoder.build_acceleration_structures(&tlas_descriptors);
 
             raw_encoder.place_acceleration_structure_barrier(hal::AccelerationStructureBarrier {

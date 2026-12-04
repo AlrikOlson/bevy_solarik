@@ -78,7 +78,7 @@ fn nested_sparse_and_touching_instances_use_the_medium_on_each_side() {
                 &blas,
                 rows[..12].try_into().unwrap(),
                 slot as u32,
-                2 | (4 << i),
+                2 << i,
             ));
         }
         let ids = gpu.create_buffer_init(&wgpu::util::BufferInitDescriptor {

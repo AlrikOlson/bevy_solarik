@@ -47,6 +47,9 @@ pub enum AssetExtractionError {
 /// After that in the [`RenderSystems::PrepareAssets`] step the extracted asset
 /// is transformed into its GPU-representation of type [`RenderAsset`].
 pub trait RenderAsset: Send + Sync + 'static + Sized {
+    /// Set when the allocator charges the upload budget before GPU metadata is prepared.
+    const BUDGETED_BEFORE_PREPARE: bool = false;
+
     /// The representation of the asset in the "main world".
     type SourceAsset: Asset + Clone;
 
@@ -409,7 +412,9 @@ pub fn prepare_assets<A: RenderAsset>(
             continue;
         }
 
-        let write_bytes = if let Some(size) = A::byte_len(&extracted_asset) {
+        let write_bytes = if !A::BUDGETED_BEFORE_PREPARE
+            && let Some(size) = A::byte_len(&extracted_asset)
+        {
             // we could check if available bytes > byte_len here, but we want to make some
             // forward progress even if the asset is larger than the max bytes per frame.
             // this way we always write at least one (sized) asset per frame.
@@ -453,7 +458,9 @@ pub fn prepare_assets<A: RenderAsset>(
         // even if the new asset is not yet ready or we are out of bytes to write.
         let previous_asset = render_assets.remove(id);
 
-        let write_bytes = if let Some(size) = A::byte_len(&extracted_asset) {
+        let write_bytes = if !A::BUDGETED_BEFORE_PREPARE
+            && let Some(size) = A::byte_len(&extracted_asset)
+        {
             if bpf.exhausted() {
                 prepare_next_frame.assets.push((id, extracted_asset));
                 continue;

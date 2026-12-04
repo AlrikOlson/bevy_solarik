@@ -54,32 +54,6 @@ fn cube(colors: [[u8; 3]; 6], side: u32) -> Image {
     image
 }
 
-fn second_camera(renderer: &mut Renderer, first: &CameraRun, size: UVec2, seed: u32) -> CameraRun {
-    let mut image = Image::new_target_texture(size.x, size.y, TextureFormat::Rgba8UnormSrgb, None);
-    image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
-    let world = renderer.app.world_mut();
-    let display = world.resource_mut::<Assets<Image>>().add(image);
-    let camera = spawn_camera(
-        world,
-        Subject::Calibration,
-        Mode::Realtime,
-        display.clone(),
-        seed,
-        Coverage::Fixed,
-    );
-    world.entity_mut(camera).insert(renderer.denoising);
-    world.entity_mut(camera).get_mut::<Camera>().unwrap().order = if seed == 17 { 1 } else { -1 };
-    CameraRun {
-        subject: first.subject,
-        camera,
-        mode: first.mode,
-        mesh_count: first.mesh_count,
-        warmup_frame_ms: Vec::new(),
-        display,
-        coverage: Coverage::Fixed,
-    }
-}
-
 fn write_gpu(renderer: &Renderer, handle: &Handle<Image>, colors: [[u8; 3]; 6]) -> Result<()> {
     let render = renderer.app.sub_app(RenderApp).world();
     let image = render
