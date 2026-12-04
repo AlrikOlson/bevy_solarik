@@ -4,7 +4,7 @@ pub mod graphics_debug;
 mod node;
 mod pass_bindings;
 mod prepare;
-pub(crate) use prepare::WORLD_CACHE_BYTES;
+pub(crate) use prepare::{WORLD_CACHE_BYTES, WORLD_CACHE_SIZE};
 pub(crate) const CACHE_WORKGROUP_SIZE: u32 = prepare::LIGHT_TILE_SAMPLES_PER_BLOCK as u32;
 #[cfg(feature = "graphics_debug")]
 pub mod query_capture;

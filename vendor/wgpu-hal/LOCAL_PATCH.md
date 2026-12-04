@@ -1,4 +1,4 @@
-# How Vulkan writes a ray instance
+# Vulkan instance uploads and raster lighting
 
 In a large instanced scene, one allocation per tree becomes expensive even when all the trees share a mesh. `tlas_instance_to_bytes_into` lets Vulkan append a stack-built `RawTlasInstance` directly into the caller’s existing vector.
 
@@ -23,6 +23,18 @@ Run the ordinary instance and lifetime controls from the Solarik root. The fores
 ```sh
 cargo test --locked --test scene_tlas_scale --test scene_tlas_validation -- --include-ignored --test-threads=1
 ```
+
+## Draw a lit scene through MoltenVK
+
+MoltenVK 1.4.1 on the M5 Max reports that it can zero workgroup memory. When Bevy compiled its clustered-lighting shaders, the driver generated a reference to an undeclared `gl_WorkGroupSize`. The game lost its Vulkan device before the first desk frame. On this driver the fork asks Naga to initialize the memory explicitly.
+
+**1. Open the desk with raster lighting.** The lamp illuminates the cream paper beneath the pencil. The Vulkan adapter on this Mac exposes raster graphics and reports that ray queries are unavailable.
+
+![Cream paper and a pencil beneath the desk lamp, drawn through MoltenVK](../../docs/images/guides/moltenvk-paper.png)
+
+**2. Change the paper’s material.** The same camera draws the turquoise sheet. A nine-by-nine sample of the paper changed from RGB (150, 145, 127) to (36, 129, 138).
+
+![Turquoise paper in the same raster frame after the material edit](../../docs/images/guides/moltenvk-turquoise.png)
 
 ## Source and license
 

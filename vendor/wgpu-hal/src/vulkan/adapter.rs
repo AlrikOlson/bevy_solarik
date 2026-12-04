@@ -2438,9 +2438,14 @@ impl super::Instance {
                 .as_ref()
                 .map(|r| r.robust_image_access2 == 1)
                 .unwrap_or_default(),
+            // MoltenVK 1.4.1 advertises native workgroup zeroing, then generates MSL
+            // with an undeclared gl_WorkGroupSize for shared arrays in Bevy’s light clusters.
+            // Use Naga’s explicit initialization on this driver (decimal version 10401).
             zero_initialize_workgroup_memory: phd_features
                 .zero_initialize_workgroup_memory
-                .is_some_and(|ext| ext.shader_zero_initialize_workgroup_memory == vk::TRUE),
+                .is_some_and(|ext| ext.shader_zero_initialize_workgroup_memory == vk::TRUE)
+                && !(phd_capabilities.is_driver(vk::DriverId::MOLTENVK)
+                    && phd_capabilities.properties.driver_version == 10_401),
             image_format_list: phd_capabilities.device_api_version >= vk::API_VERSION_1_2
                 || phd_capabilities.supports_extension(khr::image_format_list::NAME),
             maximum_samplers: phd_capabilities

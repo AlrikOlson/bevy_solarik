@@ -228,7 +228,12 @@ impl SolarikDeviceStatus {
             .or_else(|| limit!(max_blas_geometry_count, 1u32))
             .or_else(|| limit!(max_tlas_instance_count, 1u32));
         let read_write = TextureFormatFeatureFlags::STORAGE_READ_WRITE;
-        let realtime = scene
+        // Both camera paths shade 8 × 8 pixels per workgroup.
+        let camera = scene
+            .or_else(|| limit!(max_compute_workgroup_size_x, 8u32))
+            .or_else(|| limit!(max_compute_workgroup_size_y, 8u32))
+            .or_else(|| limit!(max_compute_invocations_per_workgroup, 64u32));
+        let realtime = camera
             .or_else(|| missing(WgpuFeatures::IMMEDIATES, supported, enabled))
             .or_else(|| limit!(max_immediate_size, 16u32))
             .or_else(|| {
@@ -243,6 +248,15 @@ impl SolarikDeviceStatus {
                     crate::realtime::CACHE_WORKGROUP_SIZE
                 )
             })
+            // The cache prefix scan alternates between two arrays of 1,024 u32 values.
+            .or_else(|| limit!(max_compute_workgroup_storage_size, 8192u32))
+            .or_else(|| {
+                limit!(
+                    max_compute_workgroups_per_dimension,
+                    (crate::realtime::WORLD_CACHE_SIZE / 256) as u32
+                )
+            })
+            .or_else(|| limit!(max_storage_textures_per_shader_stage, 4u32))
             .or_else(|| limit!(max_storage_buffers_per_shader_stage, 21u32))
             .or_else(|| {
                 limit!(
@@ -253,7 +267,8 @@ impl SolarikDeviceStatus {
             .or_else(|| limit!(max_buffer_size, crate::realtime::WORLD_CACHE_BYTES))
             .or_else(|| format_support(Rgba16Float, read_write))
             .or_else(|| format_support(Rgba32Uint, read_write));
-        let reference = scene
+        let reference = camera
+            .or_else(|| limit!(max_storage_textures_per_shader_stage, 2u32))
             .or_else(|| format_support(Rgba32Float, read_write))
             .or_else(|| format_support(Rgba16Float, TextureFormatFeatureFlags::STORAGE_WRITE_ONLY));
         Self {

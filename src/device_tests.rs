@@ -74,6 +74,37 @@ fn the_reference_film_can_run_below_the_realtime_workgroup_limit() {
 }
 
 #[test]
+fn camera_workgroups_and_cache_scratch_space_respect_the_opened_device() {
+    let features = crate::SolarikPlugins::required_wgpu_features();
+    let physical = desktop_limits();
+    macro_rules! check_limit {
+        ($field:ident, $required:expr, reference_available: $reference:expr) => {{
+            let mut enabled = physical.clone();
+            enabled.$field = $required - 1;
+            let status =
+                SolarikDeviceStatus::assess(features, features, &physical, &enabled, |_, _| None);
+            assert!(status.scene.is_available());
+            assert_eq!(
+                status.realtime,
+                SolarikAvailability::Limit {
+                    name: stringify!($field),
+                    required: $required,
+                    enabled: u64::from(enabled.$field),
+                    adapter: u64::from(physical.$field),
+                }
+            );
+            assert_eq!(status.reference.is_available(), $reference);
+        }};
+    }
+    check_limit!(max_compute_workgroup_size_x, 8, reference_available: false);
+    check_limit!(max_compute_workgroup_size_y, 8, reference_available: false);
+    check_limit!(max_compute_invocations_per_workgroup, 64, reference_available: false);
+    check_limit!(max_compute_workgroup_storage_size, 8192, reference_available: true);
+    check_limit!(max_compute_workgroups_per_dimension, 4096, reference_available: true);
+    check_limit!(max_storage_textures_per_shader_stage, 4, reference_available: true);
+}
+
+#[test]
 fn a_film_format_or_a_binding_limit_names_the_affected_path() {
     let all = crate::SolarikPlugins::required_wgpu_features();
     let physical = desktop_limits();

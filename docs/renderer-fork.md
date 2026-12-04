@@ -46,6 +46,8 @@ Register it with `app.add_systems(Startup, report_renderer)`. A missing feature 
 | --- | --- |
 | ![Only the sheet has changed to turquoise in the Solarik image](images/guides/device-solarik-turquoise.png) | ![The raster camera shows the turquoise sheet in the same position](images/guides/device-raster-turquoise.png) |
 
+The M5 Max also runs the desk through MoltenVK 1.4.1. That driver reports ray queries as unavailable. Bevy drew the material edit with raster lighting. [MoltenVK desk frames](../vendor/wgpu-hal/LOCAL_PATCH.md#draw-a-lit-scene-through-moltenvk).
+
 Once the device admits a path, check what reached the game camera. [Read the camera’s frame report](camera-status.md).
 
 ## Enable optional DLSS Ray Reconstruction
