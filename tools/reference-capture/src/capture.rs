@@ -211,6 +211,15 @@ impl Renderer {
     }
 
     fn with_geometry(modes: &[Mode], diagnostics: bool, meshlets: bool) -> Result<Self> {
+        Self::with_pipeline_compilation(modes, diagnostics, meshlets, true)
+    }
+
+    fn with_pipeline_compilation(
+        modes: &[Mode],
+        diagnostics: bool,
+        meshlets: bool,
+        synchronous: bool,
+    ) -> Result<Self> {
         // Neither renderer uses cooperative matrices. Some Vulkan drivers expose
         // the extension name without support for the optional matrix feature.
         let settings = WgpuSettings {
@@ -258,7 +267,7 @@ impl Renderer {
                 })
                 .set(RenderPlugin {
                     render_creation: resources.into(),
-                    synchronous_pipeline_compilation: true,
+                    synchronous_pipeline_compilation: synchronous,
                     ..default()
                 }),
         )
@@ -310,9 +319,16 @@ impl Renderer {
     }
 
     fn frame(&mut self) -> Result<f64> {
+        Ok(self.frame_with_wait()?.0)
+    }
+
+    /// Elapsed frame time and the part spent waiting after command submission, in milliseconds.
+    fn frame_with_wait(&mut self) -> Result<(f64, f64)> {
         let start = Instant::now();
         self.app.update();
+        let submitted = Instant::now();
         self.device.poll(wgpu::PollType::wait_indefinitely())?;
+        let complete = Instant::now();
         if let Ok(error) = self.errors.try_recv() {
             return Err(format!(
                 "{} ({}) failed GPU validation: {error}",
@@ -320,7 +336,10 @@ impl Renderer {
             )
             .into());
         }
-        Ok(start.elapsed().as_secs_f64() * 1000.0)
+        Ok((
+            (complete - start).as_secs_f64() * 1000.0,
+            (complete - submitted).as_secs_f64() * 1000.0,
+        ))
     }
 
     fn buffer_bytes(&self, buffer: &wgpu::Buffer, offset: u64, size: u64) -> Result<Vec<u8>> {

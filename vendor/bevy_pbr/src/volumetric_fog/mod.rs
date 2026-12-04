@@ -87,9 +87,7 @@ impl Plugin for VolumetricFogPlugin {
             .add_systems(
                 Render,
                 (
-                    render::prepare_volumetric_fog_pipelines
-                        .in_set(RenderSystems::Prepare)
-                        .after(render::prepare_volumetric_fog_uniforms),
+                    render::prepare_volumetric_fog_pipelines.in_set(RenderSystems::Prepare),
                     light_grid::prepare_light_grids
                         .in_set(RenderSystems::PrepareBindGroups)
                         .after(render::prepare_volumetric_fog_uniforms),

@@ -16,28 +16,28 @@ struct Vertex {
     @location(0) position: vec3<f32>,
 }
 
-@vertex
+@if(FOG_EYE) @vertex
 fn vertex(vertex: Vertex) -> @builtin(position) vec4<f32> {
     return volumetric_fog.clip_from_local * vec4<f32>(vertex.position, 1.0);
 }
 
-@vertex
+@if(!FOG_EYE) @vertex
 fn grid_vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
     let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
     return vec4f(p * 2.0 - 1.0, 0.0, 1.0);
 }
 
-@fragment
+@if(FOG_INJECTION) @fragment
 fn inject(@builtin(position) position: vec4f) -> Injection {
     return inject_light(vec2u(position.xy));
 }
 
-@fragment
+@if(FOG_SCATTER) @fragment
 fn scatter(@builtin(position) position: vec4f) -> @location(0) vec4f {
     return scatter_light(vec2u(position.xy));
 }
 
-@fragment
+@if(FOG_EYE) @fragment
 fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let uvw_from_world = volumetric_fog.uvw_from_world;
     let density_factor = volumetric_fog.density_factor;

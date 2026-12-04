@@ -1,6 +1,10 @@
 //! Offscreen furnace door, moving figure and swinging lamp. Export the actual scene
 //! and density bytes so a second renderer can trace the same frame independently.
+#[path = "furnace_admission.rs"]
+mod admission;
+
 use super::*;
+use admission::new_pipelines;
 use bevy::{
     camera::{Hdr, ScalingMode, ShadowLodOrigin},
     light::{
@@ -210,30 +214,7 @@ fn pixels(game: &Renderer, camera: Entity) -> Result<Vec<[f32; 4]>> {
     read_texture(&game.device, &game.queue, target.main_texture())
 }
 
-#[test]
-#[ignore = "offscreen physical GPU furnace playback and optional Cycles scene export"]
-fn furnace_smoke_playback() -> Result<()> {
-    let env = |key, fallback: &str| std::env::var(key).unwrap_or_else(|_| fallback.to_owned());
-    let width: u32 = env("SOLARIK_FURNACE_WIDTH", "160").parse()?;
-    let frames: usize = env("SOLARIK_FURNACE_FRAMES", "5").parse()?;
-    let lights: usize = env("SOLARIK_FURNACE_LIGHTS", "1").parse()?;
-    let inside = env("SOLARIK_FURNACE_EYE", "outside") == "inside";
-    let name = env("SOLARIK_FURNACE_MODE", "single");
-    let mode = match name.as_str() {
-        "fresh" => FogScattering::Raymarched,
-        "single" => FogScattering::Single,
-        "second" => FogScattering::SecondOrder,
-        _ => return Err("unrecognized furnace mode".into()),
-    };
-    assert!(matches!(lights, 1 | 3) && (3..=501).contains(&frames) && (64..=3840).contains(&width));
-    let output = std::env::var_os("SOLARIK_FURNACE_OUTPUT").map(PathBuf::from);
-    let images = std::env::var_os("SOLARIK_FURNACE_IMAGES").is_some();
-    let profiling = std::env::var_os("SOLARIK_FURNACE_PROFILE").is_some();
-    let raytraced = std::env::var_os("SOLARIK_FURNACE_RAY_LIGHTING").is_some();
-    let mut game = Renderer::initialize(if raytraced { &[Mode::Realtime] } else { &[] }, false)?;
-    let world = game.app.world_mut();
-    let scene = workshop(world, lights, raytraced)?;
-    let size = UVec2::new(width, width * 9 / 16);
+fn furnace_camera(world: &mut World, size: UVec2, eye: Vec3, raytraced: bool) -> Entity {
     let target = world
         .resource_mut::<Assets<Image>>()
         .add(Image::new_target_texture(
@@ -242,7 +223,6 @@ fn furnace_smoke_playback() -> Result<()> {
             TextureFormat::Rgba8UnormSrgb,
             None,
         ));
-    let eye = Vec3::new(0., 0., if inside { 0.06 } else { 3.0 });
     let camera = world
         .spawn((
             Camera3d::default(),
@@ -272,9 +252,83 @@ fn furnace_smoke_playback() -> Result<()> {
     if raytraced {
         world.entity_mut(camera).insert(SolarikLighting::default());
     }
+    camera
+}
+
+#[test]
+#[ignore = "offscreen physical GPU furnace playback and optional Cycles scene export"]
+fn furnace_smoke_playback() -> Result<()> {
+    let env = |key, fallback: &str| std::env::var(key).unwrap_or_else(|_| fallback.to_owned());
+    let width: u32 = env("SOLARIK_FURNACE_WIDTH", "160").parse()?;
+    let frames: usize = env("SOLARIK_FURNACE_FRAMES", "5").parse()?;
+    let lights: usize = env("SOLARIK_FURNACE_LIGHTS", "1").parse()?;
+    let inside = env("SOLARIK_FURNACE_EYE", "outside") == "inside";
+    let name = env("SOLARIK_FURNACE_MODE", "single");
+    let mode = match name.as_str() {
+        "fresh" => FogScattering::Raymarched,
+        "single" => FogScattering::Single,
+        "second" => FogScattering::SecondOrder,
+        _ => return Err("unrecognized furnace mode".into()),
+    };
+    assert!(matches!(lights, 1 | 3) && (3..=501).contains(&frames) && (64..=3840).contains(&width));
+    let output = std::env::var_os("SOLARIK_FURNACE_OUTPUT").map(PathBuf::from);
+    let images = std::env::var_os("SOLARIK_FURNACE_IMAGES").is_some();
+    let profiling = std::env::var_os("SOLARIK_FURNACE_PROFILE").is_some();
+    let raytraced = std::env::var_os("SOLARIK_FURNACE_RAY_LIGHTING").is_some();
+    let admission = std::env::var("SOLARIK_FURNACE_ADMISSION").ok();
+    if let Some(kind) = admission.as_deref()
+        && !matches!(kind, "camera" | "density" | "frustum")
+    {
+        return Err(format!("unknown fog activation {kind}").into());
+    }
+    let preloaded = matches!(admission.as_deref(), Some("density" | "frustum"));
+    let mut game = Renderer::with_pipeline_compilation(
+        if raytraced { &[Mode::Realtime] } else { &[] },
+        false,
+        false,
+        admission.is_none(),
+    )?;
+    let world = game.app.world_mut();
+    let scene = workshop(world, lights, raytraced)?;
+    let size = UVec2::new(width, width * 9 / 16);
+    let eye = Vec3::new(0., 0., if inside { 0.06 } else { 3.0 });
+    let camera = furnace_camera(world, size, eye, raytraced);
+    let enable_fog = |world: &mut World| {
+        world.entity_mut(camera).insert((
+            VolumetricFog {
+                step_count: 64,
+                jitter: 0.0,
+                ambient_intensity: 0.0,
+                ..default()
+            },
+            mode,
+        ));
+    };
+    let clear_fog = |world: &mut World| {
+        if admission.as_deref() == Some("frustum") {
+            world.get_mut::<Transform>(scene.fog).unwrap().translation.x = 50.0;
+        } else {
+            world
+                .get_mut::<FogVolume>(scene.fog)
+                .unwrap()
+                .density_factor = 0.0;
+        }
+    };
     scene.pose(world, 0.5);
+    if preloaded {
+        enable_fog(world);
+        clear_fog(world);
+    }
+    let mut startup = Vec::new();
+    let mut startup_pipelines = Vec::new();
+    let mut pipeline_count = 0;
     for _ in 0..16 {
-        game.frame()?;
+        startup.push(game.frame()?);
+        if admission.is_some() {
+            let added = new_pipelines(&game, pipeline_count);
+            pipeline_count += added.len();
+            startup_pipelines.push(added);
+        }
     }
     if let Some(file) = std::env::var_os("SOLARIK_FURNACE_FOG_SHADER") {
         let mut shaders = game
@@ -297,48 +351,109 @@ fn furnace_smoke_playback() -> Result<()> {
     let mut phases = serde_json::Map::new();
     let mut peak_bytes = None;
     let mut warmups = serde_json::Map::new();
+    let mut waits = serde_json::Map::new();
+    let mut warmup_waits = serde_json::Map::new();
     let mut allocation = serde_json::Map::new();
+    let mut admission_result = serde_json::Value::Null;
     for phase in ["clear", "static", "edited"] {
         let pose = |world: &mut World, t| {
             scene.pose(world, t);
             // Ray-lit surfaces also read the world medium when camera fog is disabled.
             if phase == "clear" {
-                world
-                    .get_mut::<FogVolume>(scene.fog)
-                    .unwrap()
-                    .density_factor = 0.0;
+                clear_fog(world);
             }
         };
+        let mut clear_pixels = None;
         if phase == "static" {
-            game.app.world_mut().entity_mut(camera).insert((
-                VolumetricFog {
-                    step_count: 64,
-                    jitter: 0.0,
-                    ambient_intensity: 0.0,
-                    ..default()
-                },
-                mode,
-            ));
+            if admission.is_some() {
+                scene.pose(game.app.world_mut(), 0.5);
+                clear_fog(game.app.world_mut());
+                game.frame()?;
+                clear_pixels = Some(pixels(&game, camera)?);
+            }
+            if !preloaded {
+                enable_fog(game.app.world_mut());
+            }
+            game.app
+                .world_mut()
+                .get_mut::<Transform>(scene.fog)
+                .unwrap()
+                .translation
+                .x = 0.0;
         }
         pose(game.app.world_mut(), 0.5);
         let mut warmup = Vec::new();
-        for _ in 0..12 {
-            warmup.push(game.frame()?);
+        let mut warmup_wait = Vec::new();
+        let mut first_pixels = None;
+        let mut requests = Vec::new();
+        let mut pipeline_count = game
+            .app
+            .sub_app(RenderApp)
+            .world()
+            .resource::<PipelineCache>()
+            .pipelines()
+            .count();
+        for i in 0..12 {
+            let (ms, wait) = game.frame_with_wait()?;
+            warmup.push(ms);
+            warmup_wait.push(wait);
+            if clear_pixels.is_some() {
+                let added = new_pipelines(&game, pipeline_count);
+                pipeline_count += added.len();
+                requests.push(added);
+                if i == 0 {
+                    first_pixels = Some(pixels(&game, camera)?);
+                }
+            }
+        }
+        if let (Some(clear), Some(first)) = (clear_pixels, first_pixels) {
+            let held = pixels(&game, camera)?;
+            let delta = |a: &[[f32; 4]], b: &[[f32; 4]]| {
+                a.iter()
+                    .zip(b)
+                    .flat_map(|(a, b)| (0..3).map(|c| f64::from((a[c] - b[c]).abs())))
+                    .sum::<f64>()
+                    / (a.len() * 3) as f64
+            };
+            let change = delta(&first, &clear);
+            let drift = delta(&first, &held);
+            assert!(change.is_finite() && drift.is_finite());
+            // On macOS pipelines are synchronous. With fixed lighting and zero jitter the
+            // first visible raster image must be the same as the fully settled image.
+            if cfg!(target_os = "macos") && !raytraced {
+                assert!(
+                    change > 1e-4 && drift < 1e-6,
+                    "activation delta {change}, drift {drift}"
+                );
+            }
+            if let Some(dir) = &output
+                && images
+            {
+                crate::output::write_linear(&dir.join("activation-first.exr"), size, &first)?;
+                crate::output::write_linear(&dir.join("activation-clear.exr"), size, &clear)?;
+                crate::output::write_linear(&dir.join("activation-held.exr"), size, &held)?;
+            }
+            admission_result = json!({"kind":admission,"startup_pipelines":startup_pipelines,"new_pipelines":requests,"first_minus_clear_l1":change,
+                                      "first_minus_held_l1":drift});
         }
         warmups.insert(phase.to_owned(), json!(warmup));
+        warmup_waits.insert(phase.to_owned(), json!(warmup_wait));
         let mut phase_peak = None;
         let mut times = Vec::new();
+        let mut phase_waits = Vec::new();
         for i in 0..frames {
             let start = Instant::now();
             if phase != "static" {
                 pose(game.app.world_mut(), i as f32 / (frames - 1) as f32);
             }
-            game.frame()?;
+            let (_, wait) = game.frame_with_wait()?;
             times.push(start.elapsed().as_secs_f64() * 1000.0);
+            phase_waits.push(wait);
             phase_peak = phase_peak
                 .max(solarik_reference::device_allocation(game.device.wgpu_device()).map(|x| x.0));
         }
         phases.insert(phase.to_owned(), json!(times));
+        waits.insert(phase.to_owned(), json!(phase_waits));
         allocation.insert(phase.to_owned(), json!(phase_peak));
         peak_bytes = peak_bytes.max(phase_peak);
         if (phase == "clear" || phase == "edited")
@@ -500,7 +615,8 @@ fn furnace_smoke_playback() -> Result<()> {
             serde_json::to_vec_pretty(&json!({
                 "mode":name, "ray_lighting":raytraced, "size":size.to_array(), "inside":inside, "lights":lights, "frames":frames,
                 "whole_frame_ms":phases, "warmup_ms":warmups, "phase_peak_device_bytes":allocation, "peak_device_bytes":peak_bytes,
-                "edit_response":edit_response, "adapter":game.adapter,
+                "edit_response":edit_response, "adapter":game.adapter, "startup_ms":startup,
+                "admission":admission_result, "post_submit_wait_ms":waits, "warmup_post_submit_wait_ms":warmup_waits,
                 "pass_names":["eye_march","light_injection","second_scattering"], "profile_gpu_ms":profile, "surface_lighting_gpu_ms":surface_gpu_ms
             }))?,
         )?;

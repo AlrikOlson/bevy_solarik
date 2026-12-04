@@ -13,6 +13,8 @@ def main():
     parser.add_argument("--binary", required=True, type=Path, help="Release solarik-reference test binary")
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--ray-lighting", action="store_true")
+    parser.add_argument("--activation", choices=("camera", "density", "frustum"),
+                        help="Record startup and first use with the normal game pipeline policy")
     parser.add_argument("--trials", type=int, default=2)
     args = parser.parse_args()
     binary = args.binary.resolve()
@@ -21,7 +23,7 @@ def main():
     jobs = list(itertools.product((1920, 1280), (1, 3), ("outside", "inside"),
                                   ("fresh", "single", "second")))
     report = {"binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
-              "ray_lighting": args.ray_lighting, "runs": {}}
+              "ray_lighting": args.ray_lighting, "activation": args.activation, "runs": {}}
     for repeat in range(args.trials):
         for width, lights, eye, mode in (jobs if repeat % 2 == 0 else reversed(jobs)):
             name = f"{repeat+1}-{width}-{lights}-{eye}-{mode}"
@@ -31,6 +33,8 @@ def main():
                        SOLARIK_FURNACE_PROFILE="1", SOLARIK_FURNACE_WIDTH=str(width),
                        SOLARIK_FURNACE_EYE=eye, SOLARIK_FURNACE_LIGHTS=str(lights),
                        SOLARIK_FURNACE_MODE=mode)
+            if args.activation:
+                env["SOLARIK_FURNACE_ADMISSION"] = args.activation
             if args.ray_lighting:
                 env["SOLARIK_FURNACE_RAY_LIGHTING"] = "1"
             with (root / f"{name}.log").open("w") as log:
