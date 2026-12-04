@@ -9,7 +9,7 @@ pub const PAPER_PROBE: Vec3 = Vec3::new(0.64, 0.056, 0.27);
 pub const PAPER_EDGE: Vec3 = Vec3::new(-0.045, 0.055, 0.37);
 pub const FOV: f32 = 35.0;
 
-pub const USAGE: &str = "desk_playback --out NEW_DIRECTORY [--profile full|low] [--path approach|crossing] [--launch cold|warm] [--capture]";
+pub const USAGE: &str = "desk_playback --isolated-display --out NEW_DIRECTORY [--profile full|low] [--path approach|crossing] [--launch cold|warm] [--capture]";
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Profile {
@@ -94,12 +94,14 @@ impl Options {
         let mut path = Path::Approach;
         let mut launch = String::from("cold");
         let mut capture = false;
+        let mut isolated_display = false;
         let mut out = None;
         let mut args = env::args().skip(1);
         while let Some(key) = args.next() {
             match key.as_str() {
                 "--help" | "-h" => return Ok(None),
                 "--capture" => capture = true,
+                "--isolated-display" => isolated_display = true,
                 "--out" => out = args.next().map(PathBuf::from),
                 "--launch" => {
                     launch = args
@@ -125,6 +127,7 @@ impl Options {
             }
         }
         let out = out.ok_or(USAGE)?;
+        solarik_reference::require_isolated_display(isolated_display)?;
         Ok(Some(Self {
             out,
             profile,

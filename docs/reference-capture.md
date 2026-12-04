@@ -92,10 +92,10 @@ SOLARIK_PROJECTION_CAPTURE="$PWD/target/panel-motion" cargo test --locked \
 
 ## Play the desk
 
-Run the windowed game on a device with ray queries and GPU timestamps. This command opens a 1280 × 720 view, replays a camera move and presses Space at frame 32. Keep the window visible. The output directory must be new.
+This replay opens a 1280 × 720 native window and changes the paper on frame 32. Use a dedicated graphical session isolated from anyone’s working desktop for a presentation measurement. For a background rendering check, use the [headless drafting desk capture](#drafting-lamp). The native replay checks the display before creating its event loop. On macOS use a separate graphical login from the active console user. The replay needs ray queries, GPU timestamps and a fresh output directory.
 
 ```sh
-cargo run --locked --release -p solarik-reference --features playback --example desk_playback -- --profile low --path approach --launch cold --capture --out target/desk-play-1
+cargo run --locked --release -p solarik-reference --features playback --example desk_playback -- --isolated-display --profile low --path approach --launch cold --capture --out target/desk-play-1
 ```
 
 **1. Watch the pencil on the pad.** The camera stops moving before the input so you can see the colour of the paper under the lamp.

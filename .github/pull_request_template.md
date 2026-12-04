@@ -21,4 +21,4 @@ Give the command or steps. For a visual change, attach matched frames with the s
 
 ## What did you verify?
 
-List the checks and results. Include the GPU and driver for rendering work, the measured scope for a timing, and any configuration that still needs testing.
+For a renderer feature, name the part of the engine that owns it and the other scene that can reuse it. Give the GPU, driver, output size and whole-frame cost of the moving comparison. Include slow frames, visible regressions and any configurations still awaiting a result. [Project comparison guide](../CONTRIBUTING.md#choosing-renderer-work).

@@ -59,6 +59,7 @@ fn main() -> Result<()> {
                         title: "Solarik · Drafting desk".into(),
                         resolution: WindowResolution::new(width, height)
                             .with_scale_factor_override(1.0),
+                        focused: false,
                         resizable: false,
                         decorations: false,
                         position: bevy::window::WindowPosition::Centered(

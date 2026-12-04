@@ -2,6 +2,17 @@
 
 A report is easiest to act on when another person can get the same frame. A mesh, a light and a camera are often enough. For a large change, open an issue first so the design can be discussed.
 
+## Choosing renderer work
+
+Solarik’s ambition is to outperform the best shipping game renderers, including Unreal, in visual quality, physical realism, performance and the experience of making a game. Start a feature with a scene someone wants to build. A filled water glass is a good example. The developer sets the glass and water properties, slides the glass across a table and sees the spoon bend at the waterline.
+
+When a new game scene or a matched competitor result exposes a larger gap, use it to revisit which feature comes next.
+
+- **Build the visible capability.** Check what Bevy and Solarik already provide. Give the missing behavior an author control and identify who owns the geometry, material, lighting or camera state it needs. Another scene should be able to use the same change.
+- **Give the shot a budget.** Pick the hardware, resolution, memory limit and frame-time target before tuning. Measure the full frame through motion and a live edit. Keep cold starts, slow frames and any quality loss alongside the typical frame.
+- **Compare fairly.** Match assets, camera, motion, lights, exposure and hardware. Compare image quality at equal frame time and time to comparable quality. Use an independent physical reference for realism or the artist’s intended sequence for an invented world. State where each renderer wins and which comparisons remain open.
+- **Keep verification off the working desktop.** Render into image targets and replay input inside the game. Actual window presentation, input focus and restoration require an isolated graphical session. Record offscreen GPU results and presentation results with their own timing boundaries.
+
 <a id="reporting-a-problem"></a>
 
 ## Report a problem

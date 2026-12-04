@@ -81,10 +81,13 @@ impl Run {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !std::env::args().any(|arg| arg == "--ignored") {
         println!(
-            "Window restoration test skipped. Run explicitly with --ignored on physical hardware."
+            "Window restoration check skipped. A real drawable needs an isolated graphical session."
         );
         return Ok(());
     }
+    solarik_reference::require_isolated_display(
+        std::env::args().any(|arg| arg == "--isolated-display"),
+    )?;
     let temp = tempfile::tempdir()?;
     let output = std::env::var_os("SOLARIK_WINDOW_EVIDENCE")
         .map_or_else(|| temp.path().to_owned(), PathBuf::from);
@@ -110,8 +113,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .set(WindowPlugin {
                 primary_window: Some(Window {
                     title: "Solarik window restoration test".into(),
-                    // A paired display capture needs a visible drawable on a busy desktop.
-                    window_level: bevy::window::WindowLevel::AlwaysOnTop,
+                    focused: false,
                     resolution: WindowResolution::new(640, 360).with_scale_factor_override(1.0),
                     ..default()
                 }),
@@ -277,7 +279,6 @@ fn exercise(
                 .entity(sheets.single().unwrap().0)
                 .insert(MeshMaterial3d(paint));
             window.visible = true;
-            window.focused = true;
             run.phase = Phase::Restoring;
         }
         Phase::BeforePhoto | Phase::AfterPhoto | Phase::Finished => {}
