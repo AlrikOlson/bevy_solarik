@@ -1,9 +1,11 @@
 #![expect(missing_docs, reason = "Not all docs are written yet, see #3492.")]
 
-//! Ray-traced lighting for Bevy scenes. Meshes can cast shadows, reflect a lamp,
-//! or let skylight through a leaf. Add [`SolarikPlugins`] to use the realtime
-//! renderer. For a reference image, add [`pathtracer::PathtracingPlugin`] and
-//! let the same camera accumulate samples.
+//! Solarik is a realtime renderer for Bevy games. A game camera combines Bevy’s
+//! rasterized surfaces with ray-traced light, then applies the camera’s exposure
+//! and tone mapping. Move a lamp during play to see its shadow cross the floor.
+//!
+//! Add [`SolarikPlugins`] for realtime rendering. For a reference image, add
+//! [`pathtracer::PathtracingPlugin`] and let the same camera accumulate samples.
 //!
 //! **1. Run the desk scene.** The green lamp lights the paper beneath its shade.
 //!

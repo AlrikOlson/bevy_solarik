@@ -1,6 +1,8 @@
 # bevy_solarik
 
-Solarik is a realtime ray tracer for Bevy games. Move a light, turn a mirror or tint a window and the lighting follows. A progressive path tracer lets you study the same scene one sample at a time.
+Solarik is a full realtime renderer for Bevy games. Build your scene with Bevy meshes, materials, lights and cameras.
+
+Bevy’s raster passes find the surfaces the camera sees. Solarik traces the light reaching them. Exposure and tone mapping shape the displayed frame. Use the progressive path tracer to inspect a shadow or reflection one sample at a time.
 
 Start with a red block on a white floor. Press **Space** to move the light and watch the shadow change sides. [Build the lamp game](#light-a-scene-in-your-game) · [Render the drafting desk](#render-a-drafting-desk).
 
