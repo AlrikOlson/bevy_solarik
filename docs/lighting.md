@@ -47,6 +47,8 @@ fn set_sky(commands: &mut Commands, cubemap: Handle<Image>) {
 }
 ```
 
+Edits to the cubemap reach each realtime camera on its next render. The cameras share the sky’s sampling table and keep their own lighting histories. [Two-camera sky edit](sky-sampling.md#edit-the-light-while-two-cameras-are-running).
+
 For an outdoor scene with a moving sun, the optional atmosphere can generate this cubemap. Its visible sun disk and the direct light are supplied separately. [Atmosphere setup](atmosphere.md#application-setup) · [Sky importance sampling](sky-sampling.md).
 
 ## Choose what a ray sees

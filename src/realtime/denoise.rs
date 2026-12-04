@@ -233,6 +233,7 @@ impl Pipelines {
                     uniform_buffer::<PreviousViewData>(true),
                     texture_2d(TextureSampleType::Uint),
                     texture_2d(TextureSampleType::Uint),
+                    uniform_buffer::<UVec2>(false),
                 ),
             ),
         );
@@ -291,6 +292,7 @@ impl Pipelines {
                 inputs.previous,
                 inputs.hits,
                 inputs.sampling_map,
+                BindingResource::Buffer(inputs.sky_revisions),
             )),
         );
         let consecutive = last != 0 && (last >> 1) as u32 == inputs.frame.wrapping_sub(1);
@@ -316,6 +318,7 @@ pub(super) struct Inputs<'a> {
     pub motion: &'a TextureView,
     pub hits: &'a TextureView,
     pub sampling_map: &'a TextureView,
+    pub sky_revisions: bevy_render::render_resource::BufferBinding<'a>,
     pub flags: u32,
     pub view: BindingResource<'a>,
     pub previous: BindingResource<'a>,

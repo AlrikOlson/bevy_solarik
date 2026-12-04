@@ -14,7 +14,8 @@ fn every_lighting_entry_point_fits_its_view_layout() {
         Default::default()
     });
     let stages = &[
-        ("sky_sampling", DIRECT_BINDINGS),
+        ("sky_sampling", &[24][..]),
+        ("sky_update", &[][..]),
         ("presample_light_tiles", DIRECT_BINDINGS),
         ("world_cache_compact", CACHE_BINDINGS),
         ("world_cache_priority", CACHE_BINDINGS),

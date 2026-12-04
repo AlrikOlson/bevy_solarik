@@ -8,6 +8,7 @@ pub mod graphics_debug;
 mod node;
 mod pass_bindings;
 mod prepare;
+mod sky;
 pub(crate) use prepare::{WORLD_CACHE_BYTES, WORLD_CACHE_SIZE};
 pub(crate) const CACHE_WORKGROUP_SIZE: u32 = prepare::LIGHT_TILE_SAMPLES_PER_BLOCK as u32;
 #[cfg(feature = "graphics_debug")]
@@ -97,6 +98,7 @@ impl Plugin for SolarikLightingPlugin {
         embedded_asset!(app, "restir_di.wesl");
         embedded_asset!(app, "restir_gi.wesl");
         load_shader_library!(app, "sky_sampling.wesl");
+        embedded_asset!(app, "sky_update.wesl");
         load_shader_library!(app, "specular_gi.wesl");
         load_shader_library!(app, "optical_denoise.wesl");
         load_shader_library!(app, "opaque_sampling.wesl");
@@ -154,6 +156,10 @@ impl Plugin for SolarikLightingPlugin {
                     .before(RenderSystems::PrepareResourcesBatchPhases),
             )
             .add_systems(RenderStartup, init_solari_lighting_pipelines)
+            .add_systems(
+                bevy_render::renderer::RenderGraph,
+                sky::update.in_set(bevy_render::renderer::RenderGraphSystems::Begin),
+            )
             .add_systems(ExtractSchedule, extract_solari_lighting)
             .add_systems(
                 Render,

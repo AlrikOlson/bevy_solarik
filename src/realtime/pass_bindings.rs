@@ -11,7 +11,7 @@ use bevy_render::{
     renderer::RenderDevice,
 };
 
-pub(super) const DIRECT_BINDINGS: &[u32] = &[0, 1, 2, 3, 4, 7, 8, 9, 10, 12, 13, 24, 25, 27];
+pub(super) const DIRECT_BINDINGS: &[u32] = &[0, 1, 2, 3, 4, 7, 8, 9, 10, 12, 13, 25, 27];
 pub(super) const INDIRECT_BINDINGS: &[u32] = &[0, 5, 6, 7, 8, 9, 10, 12, 13, 14, 24, 25, 27, 30];
 pub(super) const CACHE_BINDINGS: &[u32] = &[2, 12, 14, 21, 23];
 pub(super) const PRIMARY_BINDINGS: &[u32] = &[0, 2, 7, 8, 9, 10, 12, 13, 14, 25, 30];

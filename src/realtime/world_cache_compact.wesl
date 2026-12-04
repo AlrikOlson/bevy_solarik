@@ -1,3 +1,4 @@
+import bevy_solarik::realtime::realtime_bindings::sky_changed;
 import bevy_solarik::realtime::realtime_bindings::world_cache;
 import bevy_solarik::realtime::world_cache_query::WORLD_CACHE_EMPTY_CELL;
 import bevy_solarik::scene::raytracing_scene_bindings::scene_support_is_valid;
@@ -17,7 +18,7 @@ var<workgroup> w2: array<u32, 1024u>;
 @compute @workgroup_size(1024, 1, 1)
 fn decay_world_cache(@builtin(global_invocation_id) global_id: vec3<u32>) {
     let cell = global_id.x;
-    var reset = (constants.reset & 1u) != 0u;
+    var reset = sky_changed() || (constants.reset & 1u) != 0u;
     if reset && cell == 0u {
         world_cache_active_cells_count = 0u;
         world_cache_active_cells_dispatch = vec3u(0u, 1u, 1u);

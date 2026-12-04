@@ -112,6 +112,8 @@ fn sky_shader_intensity(intensity: f32, image_bound: bool) -> f32 {
 #[derive(Resource)]
 pub struct RaytracingSceneBindings {
     pub bind_group: Option<BindGroup>,
+    /// Resident environment bound by this scene, with its effective shader intensity.
+    pub(crate) environment: Option<(GpuImage, f32)>,
     /// Requested instances and the device limit when this scene outgrows its TLAS.
     pub(crate) instance_capacity_exceeded: Option<(usize, u32)>,
     pub bind_group_layout: BindGroupLayoutDescriptor,
@@ -474,6 +476,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         }
         raytracing_scene_bindings.instance_capacity_exceeded = Some((count, limit));
         raytracing_scene_bindings.bind_group = None;
+        raytracing_scene_bindings.environment = None;
         raytracing_scene_bindings.glass_entities.clear();
         raytracing_scene_bindings.has_foliage = false;
         #[cfg(feature = "graphics_debug")]
@@ -713,6 +716,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
     scene_cache.inputs = Some(inputs);
     raytracing_scene_bindings.settle_light_history = false;
     raytracing_scene_bindings.bind_group = None;
+    raytracing_scene_bindings.environment = None;
     raytracing_scene_bindings.glass_entities.clear();
     #[cfg(feature = "graphics_debug")]
     {
@@ -1365,6 +1369,10 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         .image
         .as_ref()
         .and_then(|image| texture_assets.get(image.id()));
+    let sky_intensity = sky_shader_intensity(sky_light.intensity, sky_image.is_some());
+    raytracing_scene_bindings.environment = sky_image
+        .filter(|_| sky_intensity > 0.0)
+        .map(|image| (image.clone(), sky_intensity));
     let (sky_view, sky_sampler) = sky_image
         .map(|image| (&image.texture_view, &image.sampler))
         .unwrap_or((
@@ -1392,7 +1400,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
     // A storage buffer: wgpu refuses a uniform buffer in a bind group that
     // also holds binding arrays (the textures and mesh slabs above).
     sky_buffer.set(GpuSkyLight {
-        intensity: sky_shader_intensity(sky_light.intensity, sky_image.is_some()),
+        intensity: sky_intensity,
         ray_max_distance: ray_settings.max_distance(),
         relative_ray_min: ray_settings.relative_min_distance(),
         material_transport_flags,
@@ -1510,6 +1518,7 @@ impl RaytracingSceneBindings {
             ),
             previous_frame_light_entities: Vec::new(),
             settle_light_history: false,
+            environment: None,
             #[cfg(feature = "graphics_debug")]
             debug: super::graphics_debug::SceneSnapshot::default(),
             glass_entities: HashSet::default(),

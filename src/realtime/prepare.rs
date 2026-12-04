@@ -57,12 +57,14 @@ pub const LIGHT_TILE_SAMPLES_PER_BLOCK: u64 = 1024;
 /// Amount of entries in the world cache (must be a power of 2, and >= 2^10)
 pub const WORLD_CACHE_SIZE: u64 = 2u64.pow(20);
 // Parallel arrays in the WESL WorldCacheStorage, ordered by declaration.
-pub(crate) const WORLD_CACHE_BYTES: u64 = WORLD_CACHE_SIZE * (4 + 4 + 16 + 32 + 4 + 16 + 4 + 4);
+pub(super) const SKY_REVISIONS_OFFSET: u64 = WORLD_CACHE_SIZE * (4 + 4 + 16 + 32 + 4 + 16 + 4 + 4);
+
+// Two view revision words, padded to the shader struct's 16-byte alignment.
+pub(crate) const WORLD_CACHE_BYTES: u64 = SKY_REVISIONS_OFFSET + 16;
 
 /// Internal rendering resources used for Solarik lighting.
 #[derive(Component)]
 pub struct SolarikLightingResources {
-    pub sky_distribution: Buffer,
     pub light_tile_samples: Buffer,
     pub light_tile_resolved_samples: Buffer,
     pub di_reservoirs_a: TextureView,
@@ -72,6 +74,7 @@ pub struct SolarikLightingResources {
     pub gi_reservoirs_a: Buffer,
     pub gi_reservoirs_b: Buffer,
     pub world_cache: Buffer,
+    pub(super) sky_history: super::sky::ViewSkyHistory,
     pub world_cache_b: Buffer,
     pub world_cache_active_cells_count: Buffer,
     pub world_cache_active_cells_dispatch: Buffer,
@@ -149,13 +152,6 @@ pub fn prepare_solari_lighting_resources(
             continue;
         }
 
-        let sky_distribution = render_device.create_buffer(&BufferDescriptor {
-            label: Some("solarik_lighting_sky_distribution"),
-            size: (6 * 128 * 128 + 6 * 128) * size_of::<f32>() as u64,
-            usage: BufferUsages::STORAGE,
-            mapped_at_creation: false,
-        });
-
         let light_tile_samples = render_device.create_buffer(&BufferDescriptor {
             label: Some("solarik_lighting_light_tile_samples"),
             size: LIGHT_TILE_BLOCKS * LIGHT_TILE_SAMPLES_PER_BLOCK * LIGHT_SAMPLE_STRUCT_SIZE,
@@ -206,7 +202,7 @@ pub fn prepare_solari_lighting_resources(
         let world_cache = render_device.create_buffer(&BufferDescriptor {
             label: Some("solarik_world_cache"),
             size: WORLD_CACHE_BYTES,
-            usage: BufferUsages::STORAGE,
+            usage: BufferUsages::STORAGE | BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let world_cache_b = render_device.create_buffer(&BufferDescriptor {
@@ -238,7 +234,6 @@ pub fn prepare_solari_lighting_resources(
         };
 
         commands.entity(entity).insert(SolarikLightingResources {
-            sky_distribution,
             light_tile_samples,
             light_tile_resolved_samples,
             di_reservoirs_a,
@@ -248,6 +243,7 @@ pub fn prepare_solari_lighting_resources(
             gi_reservoirs_a,
             gi_reservoirs_b,
             world_cache,
+            sky_history: Default::default(),
             world_cache_b,
             world_cache_active_cells_count,
             world_cache_active_cells_dispatch: indirect("solarik_world_cache_selected_dispatch"),

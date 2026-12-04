@@ -8,7 +8,7 @@ import bevy_solarik::scene::raytracing_scene_bindings::sample_sky;
 
 // Fixed sampling grid, independent of the input cubemap's resolution.
 // Per-row inclusive CDFs followed by an inclusive marginal CDF over rows.
-// Must match prepare.rs's allocation and node.rs's row dispatch count.
+// The scene owns this table and publishes both scans together in sky.rs.
 struct SkyDistribution {
     columns: array<f32, 98304>,
     rows: array<f32, 768>,

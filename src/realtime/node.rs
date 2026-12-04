@@ -56,8 +56,6 @@ pub struct SolarikLightingPipelines {
     bind_group_layout_world_cache_active_cells_dispatch: BindGroupLayoutDescriptor,
     #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
     bind_group_layout_resolve_dlss_rr_textures: BindGroupLayoutDescriptor,
-    build_sky_rows_pipeline: CachedComputePipelineId,
-    build_sky_marginal_pipeline: CachedComputePipelineId,
     decay_world_cache_pipeline: CachedComputePipelineId,
     compact_world_cache_single_block_pipeline: CachedComputePipelineId,
     compact_world_cache_blocks_pipeline: CachedComputePipelineId,
@@ -163,6 +161,7 @@ pub fn prepare_primary_glass(
     pipelines: Option<Res<SolarikLightingPipelines>>,
     cache: Res<PipelineCache>,
     scene: Res<RaytracingSceneBindings>,
+    sky: Res<super::sky::SkyDistribution>,
     view_uniforms: Res<ViewUniforms>,
     previous_uniforms: Res<PreviousViewUniforms>,
     mut phases: ResMut<ViewSortedRenderPhases<Transparent3d>>,
@@ -174,6 +173,7 @@ pub fn prepare_primary_glass(
         return;
     };
     if scene.bind_group.is_none()
+        || (scene.environment.is_some() && sky.pending(&cache).is_some())
         || scene.glass_entities.is_empty()
         || view_uniforms.uniforms.binding().is_none()
         || previous_uniforms.uniforms.binding().is_none()
@@ -181,8 +181,6 @@ pub fn prepare_primary_glass(
         return;
     }
     let ids = [
-        p.build_sky_rows_pipeline,
-        p.build_sky_marginal_pipeline,
         p.decay_world_cache_pipeline,
         p.compact_world_cache_single_block_pipeline,
         p.compact_world_cache_blocks_pipeline,
@@ -292,6 +290,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         Res<super::query_capture::PrimaryQueryCapture>,
     >,
     #[cfg(feature = "graphics_debug")] timestamps: Query<&crate::SolarikPassTimestamps>,
+    sky: Res<super::sky::SkyDistribution>,
     denoise_histories: Query<&super::denoise::History>,
     spatial_reflections: Query<
         (),
@@ -354,6 +353,19 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         return;
     }
 
+    if !sky.ready {
+        if !PRIMARY
+            && scene_bindings.environment.is_some()
+            && let Some(id) = sky.pending(&pipeline_cache)
+        {
+            crate::camera_status::pipeline(
+                &pipeline_cache,
+                id,
+                report.as_deref_mut().and_then(|s| s.realtime_mut()),
+            );
+        }
+        return;
+    }
     let Some(pipelines) = solarik_pipelines else {
         return;
     };
@@ -395,8 +407,6 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         )
     };
     let (
-        Some(build_sky_rows_pipeline),
-        Some(build_sky_marginal_pipeline),
         Some(decay_world_cache_pipeline),
         Some(compact_world_cache_single_block_pipeline),
         Some(compact_world_cache_blocks_pipeline),
@@ -421,8 +431,6 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         Some(view_uniforms_binding),
         Some(previous_view_uniforms_binding),
     ) = (
-        selected_pipeline(pipelines.build_sky_rows_pipeline),
-        selected_pipeline(pipelines.build_sky_marginal_pipeline),
         selected_pipeline(pipelines.decay_world_cache_pipeline),
         selected_pipeline(pipelines.compact_world_cache_single_block_pipeline),
         selected_pipeline(pipelines.compact_world_cache_blocks_pipeline),
@@ -562,7 +570,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         (14, s.world_cache.as_entire_binding()),
         (21, s.world_cache_b.as_entire_binding()),
         (23, s.world_cache_active_cells_count.as_entire_binding()),
-        (24, s.sky_distribution.as_entire_binding()),
+        (24, sky.table.as_entire_binding()),
         (25, hits),
         (26, hits),
         (27, rate_map),
@@ -639,6 +647,9 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         });
     }
 
+    if !PRIMARY {
+        s.sky_history.observe(&sky, &s.world_cache, command_encoder);
+    }
     let mut pass = command_encoder.begin_compute_pass(&ComputePassDescriptor {
         label: Some("solarik_lighting"),
         timestamp_writes,
@@ -752,13 +763,6 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         }
         return;
     }
-
-    let d = diagnostics.time_span(&mut pass, "solarik_lighting/sky_distribution");
-    pass.set_pipeline(build_sky_rows_pipeline);
-    pass.dispatch_workgroups(6 * 128, 1, 1);
-    pass.set_pipeline(build_sky_marginal_pipeline);
-    pass.dispatch_workgroups(1, 1, 1);
-    d.end(&mut pass);
 
     let d = diagnostics.time_span(&mut pass, "solarik_lighting/presample_light_tiles");
     pass.set_pipeline(presample_light_tiles_pipeline);
@@ -1036,6 +1040,11 @@ pub fn solarik_lighting<const PRIMARY: bool>(
                 motion: motion_vectors,
                 hits,
                 sampling_map: rate_map,
+                sky_revisions: bevy_render::render_resource::BufferBinding {
+                    buffer: &s.world_cache,
+                    offset: super::prepare::SKY_REVISIONS_OFFSET,
+                    size: bevy_render::render_resource::BufferSize::new(8),
+                },
                 flags: shading_flags | (if sampling.is_some() { rate } else { 1 } << 16),
                 view: view_uniforms_binding,
                 previous: previous_view_uniforms_binding,
@@ -1304,6 +1313,12 @@ pub fn init_solari_lighting_pipelines(
         ))
     };
 
+    commands.insert_resource(super::sky::SkyDistribution::new(
+        &device,
+        &pipeline_cache,
+        &asset_server,
+        &scene_bindings.bind_group_layout,
+    ));
     commands.insert_resource(SolarikLightingPipelines {
         direct_layout: direct_layout.clone(),
         cache_layout: cache_layout.clone(),
@@ -1346,22 +1361,6 @@ pub fn init_solari_lighting_pipelines(
         #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
         bind_group_layout_resolve_dlss_rr_textures: bind_group_layout_resolve_dlss_rr_textures
             .clone(),
-        build_sky_rows_pipeline: create_pipeline(
-            &direct_layout,
-            "solarik_lighting_build_sky_rows_pipeline",
-            "build_sky_rows",
-            load_embedded_asset!(asset_server.as_ref(), "sky_sampling.wesl"),
-            None,
-            vec![],
-        ),
-        build_sky_marginal_pipeline: create_pipeline(
-            &direct_layout,
-            "solarik_lighting_build_sky_marginal_pipeline",
-            "build_sky_marginal",
-            load_embedded_asset!(asset_server.as_ref(), "sky_sampling.wesl"),
-            None,
-            vec![],
-        ),
         decay_world_cache_pipeline: create_pipeline(
             &cache_layout,
             "solarik_lighting_decay_world_cache_pipeline",

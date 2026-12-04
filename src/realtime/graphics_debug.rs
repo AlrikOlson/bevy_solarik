@@ -38,6 +38,38 @@ pub fn denoised_signal(
     world.get::<super::denoise::History>(view)?.signal()
 }
 
+/// Resident scene sampling table and change counter. The counter is the second u32.
+pub fn sky_distribution(world: &World) -> Option<(&Buffer, &Buffer)> {
+    let sky = world.get_resource::<super::sky::SkyDistribution>()?;
+    Some((&sky.table, sky.revision()))
+}
+
+/// Opt-in GPU timestamp pair for the environment sampling pass.
+#[derive(bevy_ecs::resource::Resource)]
+pub struct SkyPassTimer {
+    queries: crate::SolarikPassTimestamps,
+    frame: core::sync::atomic::AtomicU64,
+}
+
+impl SkyPassTimer {
+    pub fn new(queries: wgpu::QuerySet) -> Self {
+        Self {
+            queries: crate::SolarikPassTimestamps(queries),
+            frame: u64::MAX.into(),
+        }
+    }
+
+    pub fn recorded(&self, frame: u32) -> bool {
+        self.frame.load(core::sync::atomic::Ordering::Relaxed) == u64::from(frame)
+    }
+
+    pub(super) fn begin(&self, frame: u32) -> wgpu::ComputePassTimestampWrites<'_> {
+        self.frame
+            .store(u64::from(frame), core::sync::atomic::Ordering::Relaxed);
+        self.queries.writes()
+    }
+}
+
 /// Width of the dispatched shading cell in native pixels, and whether optical lighting used separate passes.
 pub fn optical_shading(world: &World, view: bevy_ecs::entity::Entity) -> Option<(u32, bool)> {
     let resources = world.get::<super::prepare::SolarikLightingResources>(view)?;

@@ -12,29 +12,9 @@ use bevy::{
 };
 use serde_json::{Value, json};
 use solarik_reference::scene::actor;
-use std::{fs, path::Path, sync::mpsc};
+use std::{fs, path::Path};
 
 impl Renderer {
-    fn buffer_bytes(&self, buffer: &wgpu::Buffer, offset: u64, size: u64) -> Result<Vec<u8>> {
-        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("actor readback"),
-            size,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        encoder.copy_buffer_to_buffer(buffer, offset, &staging, 0, size);
-        self.queue.submit([encoder.finish()]);
-        let (tx, rx) = mpsc::channel();
-        staging
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |result| {
-                let _ = tx.send(result);
-            });
-        self.device.poll(wgpu::PollType::wait_indefinitely())?;
-        rx.recv()??;
-        Ok(staging.slice(..).get_mapped_range()?.to_vec())
-    }
     pub(super) fn check_actor_vertices(&self, frame: u32) -> Result<Value> {
         let world = self.app.world();
         let rig = world.resource::<actor::ActorRig>();

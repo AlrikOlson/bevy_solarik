@@ -52,6 +52,10 @@ impl Mode {
 mod denoising_tests;
 
 #[cfg(test)]
+#[path = "sky_edit_tests.rs"]
+mod sky_edit_tests;
+
+#[cfg(test)]
 #[path = "motion_tests.rs"]
 mod motion_tests;
 
@@ -140,6 +144,10 @@ fn spawn_camera(
 
 impl Renderer {
     pub fn new(modes: &[Mode]) -> Result<Self> {
+        Self::initialize(modes, false)
+    }
+
+    fn initialize(modes: &[Mode], diagnostics: bool) -> Result<Self> {
         // Neither renderer uses cooperative matrices. Some Vulkan drivers expose
         // the extension name without support for the optional matrix feature.
         let settings = WgpuSettings {
@@ -198,6 +206,9 @@ impl Renderer {
         if modes.contains(&Mode::Reference) {
             app.add_plugins(PathtracingPlugin);
         }
+        if diagnostics {
+            app.add_plugins(bevy::render::diagnostic::RenderDiagnosticsPlugin);
+        }
         let timer = crate::gpu_time::LightingGpuTimer::new(&device, &queue);
         app.finish();
         app.cleanup();
@@ -232,6 +243,26 @@ impl Renderer {
         Ok(start.elapsed().as_secs_f64() * 1000.0)
     }
 
+    fn buffer_bytes(&self, buffer: &wgpu::Buffer, offset: u64, size: u64) -> Result<Vec<u8>> {
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("renderer buffer readback"),
+            size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(buffer, offset, &staging, 0, size);
+        self.queue.submit([encoder.finish()]);
+        let (tx, rx) = mpsc::channel();
+        staging
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = tx.send(result);
+            });
+        self.device.poll(wgpu::PollType::wait_indefinitely())?;
+        rx.recv()??;
+        Ok(staging.slice(..).get_mapped_range()?.to_vec())
+    }
     fn primary_ready(&self, run: &CameraRun) -> bool {
         use bevy_solarik::realtime::{
             SolarikDenoising,

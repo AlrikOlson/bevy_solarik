@@ -1,3 +1,4 @@
+import bevy_solarik::realtime::realtime_bindings::sky_changed;
 @if(UNTEXTURED_TRIANGLES) import bevy_solarik::scene::raytracing_scene_bindings::{constant_absorber, scene_hit_material};
 import bevy_solarik::realtime::opaque_sampling::{shading_pixel, spatial_source};
 import bevy_solarik::realtime::gbuffer_utils::previous_sample_pixel;
@@ -245,7 +246,7 @@ fn load_temporal_reservoir(pixel_id: vec2<u32>, depth: f32, world_position: vec3
     let temporal_pixel_id_float = round(vec2<f32>(pixel_id) - (motion_vector * view.main_pass_viewport.zw));
     var point_temporal_pixel_id = vec2<u32>(temporal_pixel_id_float);
 
-    if (constants.reset & 1u) != 0u || (constants.reset & 6u) == 2u {
+    if sky_changed() || (constants.reset & 1u) != 0u || (constants.reset & 6u) == 2u {
         return NeighborInfo(empty_reservoir(), vec3(0.0), vec3(0.0), vec3(0.0));
     }
 

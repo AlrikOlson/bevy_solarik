@@ -18,6 +18,7 @@ import bevy_solarik::realtime::gbuffer_utils::{reconstruct_world_position, camer
 @group(0) @binding(9) var<uniform> previous: PreviousViewUniforms;
 @group(0) @binding(10) var camera_hits: texture_2d<u32>;
 @group(0) @binding(11) var samples: texture_2d<u32>;
+@group(0) @binding(12) var<uniform> sky_revisions: vec2u;
 var<immediate> flags: u32;
 
 fn donor(pixel: vec2u) -> u32 {
@@ -121,7 +122,7 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3u) {
     let slope = roughness * roughness;
     // A new history draws over a larger part of the projected rough lobe.
     // Established histories can recover the same energy with a smaller radius.
-    let established = (flags & 1u) != 0u;
+    let established = (flags & 1u) != 0u && sky_revisions.x == sky_revisions.y;
     let spacing = f32(max(1u, (flags >> 16u) & 7u));
     let radius = min(spacing * select(28.0, 14.0, established),
         select(0.18, 0.125, established) * slope * abs(view.clip_from_view[1][1]) * size.y);
@@ -173,7 +174,7 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3u) {
     var color = sum / total;
     moments /= total;
     var count = 1.0;
-    if (flags & 1u) != 0u {
+    if established {
         var q = vec2i(round(vec2f(id.xy) - size * textureLoad(motion, pixel, 0).xy));
         if all(q >= vec2i(0)) && all(q < vec2i(size)) {
             var guide = textureLoad(previous_guides, q, 0);

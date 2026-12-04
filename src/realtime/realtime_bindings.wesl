@@ -39,8 +39,11 @@ struct WorldCacheStorage {
     active_cells_new_radiance: array<vec4f, constants::WORLD_CACHE_SIZE>,
     work_indices: array<u32, constants::WORLD_CACHE_SIZE>,
     active_cell_indices: array<u32, constants::WORLD_CACHE_SIZE>,
+    sky_revisions: vec2u,
 }
 @group(1) @binding(14) var<storage, read_write> world_cache: WorldCacheStorage;
+// Compare the environment this view last shaded with the current scene publication.
+fn sky_changed() -> bool { return world_cache.sky_revisions.x != world_cache.sky_revisions.y; }
 @if((WORLD_CACHE_PRIORITY_ATOMIC_BUFFER))
 @group(1) @binding(21) var<storage, read_write> world_cache_b: array<atomic<u32>, 1024u>;
 @if((!(WORLD_CACHE_PRIORITY_ATOMIC_BUFFER)))
