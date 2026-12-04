@@ -615,7 +615,7 @@ fn load_vertices(instance_geometry_ids: InstanceGeometryIds, triangle_id: u32) -
         let a = (*words)[first];
         let b = (*words)[first + 1u];
         var color = vec4f(1.0);
-        if instance_geometry_ids.vertex_stride_words == 4u {
+        if instance_geometry_ids.vertex_stride_words >= 4u {
             color = (*words)[first + 3u];
         }
         vertices[i] = Vertex(a.xyz, vec3f(a.w, b.xy), b.zw, (*words)[first + 2u], color);
@@ -667,8 +667,13 @@ fn resolve_triangle_data_filtered(instance_id: u32, triangle_id: u32, barycentri
     let world_vertices = transform_positions(transform, vertices);
     let world_position = mat3x3(world_vertices[0], world_vertices[1], world_vertices[2]) * barycentrics;
 
-    let previous_frame_world_vertices = transform_positions(previous_frame_transform, vertices);
-    let previous_frame_world_position = mat3x3(previous_frame_world_vertices[0], previous_frame_world_vertices[1], previous_frame_world_vertices[2]) * barycentrics;
+    var previous_local = mat3x3f(vertices[0].position, vertices[1].position, vertices[2].position) * barycentrics;
+    if instance_geometry_ids.vertex_stride_words == 5u {
+        let offsets = triangle_vertex_words(instance_geometry_ids, triangle_id) + vec3u(4u);
+        let words = &vertex_buffers[instance_geometry_ids.vertex_buffer_id].words;
+        previous_local = mat3x3f((*words)[offsets.x].xyz, (*words)[offsets.y].xyz, (*words)[offsets.z].xyz) * barycentrics;
+    }
+    let previous_frame_world_position = (previous_frame_transform * vec4f(previous_local, 1.0)).xyz;
 
     let uv = mat3x2(vertices[0].uv, vertices[1].uv, vertices[2].uv) * barycentrics;
     var footprint = 0.0;

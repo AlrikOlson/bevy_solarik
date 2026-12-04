@@ -21,6 +21,7 @@ pub mod graphics_debug;
 mod light_sampling;
 mod medium_index;
 mod mesh;
+mod pose;
 pub use mesh::{MeshPreparationError, prepare_raytracing_mesh};
 #[cfg(feature = "graphics_debug")]
 mod memory_profile;
@@ -108,6 +109,15 @@ impl Plugin for RaytracingScenePlugin {
         if !availability.is_available() {
             return;
         }
+        app.add_systems(
+            bevy_app::PostUpdate,
+            // Installing or removing the resident mesh changes its vertex layout.
+            // Publish before Bevy gathers mesh changes for material specialization.
+            pose::update
+                .before(bevy_mesh::mark_3d_meshes_as_changed_if_their_assets_changed)
+                .after(bevy_camera::visibility::VisibilitySystems::CalculateBounds)
+                .before(bevy_camera::visibility::VisibilitySystems::CheckVisibility),
+        );
         app.add_plugins((
             ExtractResourcePlugin::<SolarikSkyLight>::default(),
             ExtractResourcePlugin::<SolarikAlphaTesting>::default(),
@@ -120,11 +130,14 @@ impl Plugin for RaytracingScenePlugin {
             .world_mut()
             .resource_mut::<MeshAllocatorSettings>()
             .extra_buffer_usages |= BufferUsages::BLAS_INPUT | BufferUsages::STORAGE;
+        #[cfg(feature = "graphics_debug")]
+        render_app.init_resource::<graphics_debug::PoseBuildStats>();
         render_app.init_resource::<SolarikSkyLight>();
         render_app.init_resource::<SolarikAlphaTesting>();
         render_app.init_resource::<SolarikRaySettings>();
 
         render_app
+            .init_resource::<pose::PoseFrames>()
             .init_gpu_resource::<coating::CoatingTable>()
             .init_gpu_resource::<BlasManager>()
             .init_gpu_resource::<StandardMaterialAssets>()
@@ -133,6 +146,7 @@ impl Plugin for RaytracingScenePlugin {
                 ExtractSchedule,
                 (
                     extract_raytracing_scene,
+                    pose::extract_frames,
                     extract_standard_materials,
                     assembly::extract,
                 ),
@@ -144,6 +158,9 @@ impl Plugin for RaytracingScenePlugin {
                         .in_set(RenderSystems::PrepareAssets)
                         .before(prepare_assets::<RenderMesh>)
                         .after(allocate_and_free_meshes),
+                    blas::update_posed_blas
+                        .in_set(RenderSystems::PrepareAssets)
+                        .after(prepare_raytracing_blas),
                     compact_raytracing_blas
                         .in_set(RenderSystems::PrepareAssets)
                         .after(prepare_raytracing_blas),

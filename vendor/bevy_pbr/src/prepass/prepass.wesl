@@ -154,10 +154,11 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     // See https://github.com/gfx-rs/naga/issues/2416
     let prev_model = mesh_functions::get_previous_world_from_local(vertex_no_morph.instance_index);
 
-    out.previous_world_position = mesh_functions::mesh_position_local_to_world(
-        prev_model,
-        vec4<f32>(prev_vertex.position, 1.0)
-    );
+@if(VERTEX_PREVIOUS_POSITION)
+    let previous_local = vertex_no_morph.previous_position.xyz;
+@else
+    let previous_local = prev_vertex.position;
+    out.previous_world_position = mesh_functions::mesh_position_local_to_world(prev_model, vec4f(previous_local, 1.0));
 }
 
 @if(VERTEX_OUTPUT_INSTANCE_INDEX)

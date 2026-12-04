@@ -572,6 +572,11 @@ impl PrepassPipeline {
         }
         if mesh_key.contains(MeshPipelineKey::MOTION_VECTOR_PREPASS) {
             shader_defs.push("MOTION_VECTOR_PREPASS".into());
+            let previous = bevy_render::mesh::ATTRIBUTE_PREVIOUS_POSITION;
+            if layout.0.contains(previous) {
+                shader_defs.push("VERTEX_PREVIOUS_POSITION".into());
+                vertex_attributes.push(previous.at_shader_location(8));
+            }
         }
         if mesh_key.contains(MeshPipelineKey::HAS_PREVIOUS_SKIN) {
             shader_defs.push("HAS_PREVIOUS_SKIN".into());

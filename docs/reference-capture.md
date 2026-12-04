@@ -24,8 +24,8 @@ Open `target/desk-pair/desk-realtime-17-display.png`. The default is 256 × 160,
 
 | Flag | What to choose |
 | --- | --- |
-| `--scene` | `desk` for a lamp and paper, `calibration` for a known emitter, `vanity` for facing mirrors, or `kitchen` for a water-filled glass. `all` renders all four. `kitchen-panes` uses straight-through panes. `kitchen-counter` removes the tumbler and water for the opaque lighting control. Without `--scene`, the tool renders the desk and calibration panel. |
-| `--mode` | `realtime`, `reference` or `both`. For the kitchen, `geometry` exports the meshes at four camera poses and all 121 animated transforms. |
+| `--scene` | `desk` for a lamp and paper, `calibration` for a known emitter, `vanity` for facing mirrors, `kitchen` for a water-filled glass, or `actor` for an animated face and sleeve in a mirror. `all` renders all five. `actor-baked` uses independent rigid poses. `kitchen-panes` uses straight-through panes. `kitchen-counter` removes the tumbler and water for the opaque lighting control. Without `--scene`, the tool renders the desk and calibration panel. |
+| `--mode` | `realtime`, `reference` or `both`. For the kitchen and actor, `geometry` exports the four frozen poses and 121 camera and geometry updates. |
 | `--size` | For example `720x450`. |
 | `--samples` or `--gpu-ms` | A fixed count, or a lighting-pass time budget per seed on an adapter with timestamps. |
 | `--seeds` | At least two distinct integers, for example `17,811`. |
@@ -131,6 +131,38 @@ At 1080p, frame time at p99 had previously been 63.92 and 75.55 ms on this dive.
 ![Native Cycles and Solarik frames on the approach and under water, shown with the same exposure](images/guides/kitchen-native-lighting.png)
 
 Both columns start from the 1920 × 1080 scene-linear images. The moving renderer preserves the waterline and the reflected counter. Grain remains on the copper and in bright reflections. Warm-up before the final 1080p replay took 10.44 seconds on the first launch after the shader change and 0.56 seconds on the repeat. An earlier cold Metal shader compilation took 66.10 seconds. Use `--require-visual-targets` to check the four poses and both trajectories. Use `--require-targets` with both native profiles to check frame time, allocation and the moving native images against the same rays in Cycles.
+
+## Animated fitting room
+
+Capture the ordinary skinned and morphed actor and its independent control. The control preloads the rigid meshes for every animation sample. Both game runs hold frame 52 and cut the camera at frame 72.
+
+```sh
+for subject in actor actor-baked
+do
+  cargo run --locked --release -p solarik-reference -- --scene "$subject" --replay \
+    --mode both --size 320x180 --samples 128 --seeds 17,811 --out target/"$subject"
+done
+for pose in rest expression sleeve both
+do
+  for seed in 17 811
+  do
+    blender --background --python-exit-code 1 --python tools/reference-capture/validation/kitchen_cycles.py -- \
+      target/actor/scene-"$pose".json target/actor-cycles/"$pose"-"$seed".exr --samples 512 --seed "$seed" --device METAL
+  done
+done
+for size in 1280x720 1920x1080
+do
+  cargo run --locked --release -p solarik-reference -- --scene actor --replay --mode realtime \
+    --size "$size" --samples 1 --seeds 17,811 --out target/actor-"$size"
+done
+uv run --no-project --with numpy --with openexr --with pillow --with scipy python \
+  tools/reference-capture/validation/compare_actor.py target/actor target/actor-baked target/actor-cycles \
+  target/actor-comparison --profiles target/actor-1280x720 target/actor-1920x1080
+```
+
+`comparison.png` shows the moving game frame, the moving baked control, and Cycles at the game exposure. `comparison.json` reports errors in the displayed images, the settled estimates, silhouette edges and reprojected motion, plus the frame budgets. The game replay also checks current and previous GPU vertices, indices, a missing joint, removal and reinsertion.
+
+To profile Cycles on the same moving actor, run the geometry export and background trajectory command from the kitchen example with `--scene actor` and `scene-rest.json`. Keep the exported `actor-vertices.f32le` beside `trajectory.json`. For an isolated Metal build, refit and closest-hit measurement, run `cargo run --locked --release -p solarik-reference --example actor_blas -- metal target/actor-blas.json`. The example also accepts `vulkan` on a ray-query-capable Vulkan adapter. [Authoring and measurements](animated-meshes.md).
 
 ## Drafting lamp
 

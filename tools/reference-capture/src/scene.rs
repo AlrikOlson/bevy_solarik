@@ -1,3 +1,4 @@
+pub mod actor;
 pub mod kitchen;
 mod vanity;
 
@@ -22,6 +23,8 @@ pub enum Subject {
     Kitchen,
     KitchenPanes,
     KitchenCounter,
+    Actor,
+    ActorBaked,
 }
 
 impl Subject {
@@ -33,12 +36,15 @@ impl Subject {
             Self::Kitchen => "kitchen",
             Self::KitchenPanes => "kitchen-panes",
             Self::KitchenCounter => "kitchen-counter",
+            Self::Actor => "actor",
+            Self::ActorBaked => "actor-baked",
         }
     }
 
     pub fn camera(self) -> (Vec3, Vec3, f32) {
         match self {
             Self::Calibration => (Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO, 45.0),
+            Self::Actor | Self::ActorBaked => actor::camera(),
             Self::Kitchen | Self::KitchenPanes | Self::KitchenCounter => kitchen::camera(0.0),
             Self::Desk => (Vec3::new(1.85, 1.55, 3.25), Vec3::new(0.0, 0.74, 0.0), 35.0),
             Self::Vanity => (Vec3::new(0.32, 1.27, 2.40), Vec3::new(0.0, 1.02, 0.0), 48.0),
@@ -121,6 +127,9 @@ pub fn setup(world: &mut World, subject: Subject) -> Result<usize> {
             place(world, &mesh, &glow, Transform::IDENTITY);
         }
         Subject::Desk => desk(world)?,
+        Subject::Actor | Subject::ActorBaked => {
+            actor::setup(world, subject == Subject::ActorBaked)?
+        }
         Subject::Vanity => vanity::setup(world)?,
         Subject::Kitchen | Subject::KitchenPanes | Subject::KitchenCounter => {
             kitchen::setup(world, subject)?;

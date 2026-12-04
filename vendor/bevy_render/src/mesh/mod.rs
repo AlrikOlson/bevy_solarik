@@ -33,6 +33,29 @@ use wgpu::IndexFormat;
 #[cfg(feature = "morph")]
 use crate::mesh::morph::RenderMorphTargetAllocator;
 
+/// A renderer-owned, already deformed mesh for this instance. The source
+/// `Mesh3d` and its animation components remain available to the game.
+#[derive(Component, Clone)]
+#[component(immutable, on_insert = pose_mesh_changed, on_remove = pose_mesh_changed)]
+pub struct PosedMesh3d(pub Mesh3d);
+
+fn pose_mesh_changed(
+    mut world: bevy_ecs::world::DeferredWorld,
+    context: bevy_ecs::lifecycle::HookContext,
+) {
+    // The normal extraction and material specialization paths observe these inputs.
+    if let Some(mut mesh) = world.get_mut::<Mesh3d>(context.entity) {
+        mesh.set_changed();
+    }
+    if let Some(mut skin) = world.get_mut::<skinning::SkinnedMesh>(context.entity) {
+        skin.set_changed();
+    }
+}
+
+/// Local position of the same vertex in the last published pose.
+pub const ATTRIBUTE_PREVIOUS_POSITION: MeshVertexAttribute =
+    MeshVertexAttribute::new("Previous_Position", 0x534f4c50, VertexFormat::Float32x4);
+
 /// Makes sure that [`Mesh`]es are extracted and prepared for the GPU.
 /// Does *not* add the [`Mesh`] as an asset. Use [`MeshPlugin`] for that.
 pub struct MeshRenderAssetPlugin;

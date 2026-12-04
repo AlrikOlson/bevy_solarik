@@ -28,6 +28,8 @@ struct UncompressedVertex {
 };
 
 struct Vertex {
+    @if(VERTEX_PREVIOUS_POSITION)
+    @location(8) previous_position: vec4f,
     @builtin(instance_index) instance_index: u32,
     @if(VERTEX_POSITIONS_COMPRESSED)
     @location(0) compressed_position: vec4<f32>,

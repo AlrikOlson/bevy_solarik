@@ -1,4 +1,5 @@
-mod kitchen_replay;
+mod actor_validation;
+mod replay;
 use super::{
     Result, SamplingBudget,
     coverage::Coverage,
@@ -28,7 +29,7 @@ use bevy_solarik::{
     realtime::{SolarikLighting, graphics_debug::completed_frames},
     scene::RaytracingSceneBindings,
 };
-pub(crate) use kitchen_replay::export_poses;
+pub(crate) use replay::export_poses;
 use serde_json::{Value, json};
 use std::{sync::mpsc, time::Instant};
 
@@ -74,6 +75,7 @@ pub struct Renderer {
     timer: Option<crate::gpu_time::LightingGpuTimer>,
 }
 pub struct CameraRun {
+    subject: Subject,
     camera: Entity,
     mode: Mode,
     mesh_count: usize,
@@ -265,6 +267,7 @@ impl Renderer {
             world.entity_mut(camera).insert(self.denoising);
         }
         let mut run = CameraRun {
+            subject,
             camera,
             mode,
             mesh_count,
@@ -305,6 +308,7 @@ impl Renderer {
                     .is_some_and(|(_, separate)| separate);
             if scene.bind_group.is_some()
                 && optical_ready
+                && (subject != Subject::ActorBaked || scene::actor::baked_ready(self.app.world()))
                 && self.primary_ready(&run)
                 && scene.debug.tlas_active == mesh_count
                 && self.sample_count(&run).unwrap_or(0) > 0
@@ -502,12 +506,17 @@ impl Renderer {
     pub fn finish(&mut self, run: CameraRun) -> Result<()> {
         let world = self.app.world_mut();
         world.despawn(run.camera);
+        if matches!(run.subject, Subject::Actor | Subject::ActorBaked) {
+            scene::actor::release(world);
+        }
         let objects: Vec<_> = world
             .query_filtered::<Entity, With<SceneObject>>()
             .iter(world)
             .collect();
         for entity in objects {
-            world.despawn(entity);
+            if let Ok(entity) = world.get_entity_mut(entity) {
+                entity.despawn();
+            }
         }
         self.frame()?;
         Ok(())

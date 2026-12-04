@@ -7,8 +7,8 @@ use crate::{
 };
 use bevy_app::{App, Plugin, PostUpdate, Startup};
 use bevy_asset::{
-    AsAssetId, Asset, AssetApp, AssetEventSystems, AssetId, AssetServer, Assets, Handle,
-    UntypedAssetId, embedded_asset, load_embedded_asset, prelude::AssetChanged,
+    AsAssetId, Asset, AssetApp, AssetId, AssetServer, Assets, Handle, UntypedAssetId,
+    embedded_asset, load_embedded_asset, prelude::AssetChanged,
 };
 use bevy_camera::{Camera, Camera3d, visibility::ViewVisibility};
 use bevy_color::{Color, ColorToComponents};
@@ -117,7 +117,7 @@ impl Plugin for WireframePlugin {
         .add_systems(
             PostUpdate,
             check_wireframe_entities_needing_specialization
-                .after(AssetEventSystems)
+                .after(bevy_mesh::mark_3d_meshes_as_changed_if_their_assets_changed)
                 .run_if(resource_exists::<WireframeConfig>),
         );
     }

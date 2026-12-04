@@ -1,5 +1,7 @@
+#[cfg(target_vendor = "apple")]
+mod metal_pose;
 use super::light_sampling::{triangle_edges, world_areas};
-use alloc::collections::VecDeque;
+use alloc::{collections::VecDeque, sync::Arc};
 use bevy_asset::AssetId;
 use bevy_ecs::{
     resource::Resource,
@@ -30,7 +32,11 @@ pub struct BlasManager {
     pub(super) partial_vertex_alpha: HashSet<AssetId<Mesh>>,
     pub(super) bounds: HashMap<AssetId<Mesh>, super::history::Bounds>,
     blas: HashMap<AssetId<Mesh>, Blas>,
-    triangle_edges: HashMap<AssetId<Mesh>, Vec<[Vec3; 2]>>,
+    triangle_edges: HashMap<AssetId<Mesh>, Arc<[[Vec3; 2]]>>,
+    #[cfg(target_vendor = "apple")]
+    metal_poses: HashMap<AssetId<Mesh>, metal_pose::MetalPose>,
+    // Each posed mesh owns immutable indices and one persistent BLAS allocation.
+    poses: HashMap<AssetId<Mesh>, (BlasTriangleGeometrySizeDescriptor, u64, u64)>,
     // A mesh can be replaced while an older allocation is still queued.
     compaction_queue: VecDeque<(AssetId<Mesh>, u64, u32, bool)>,
     opacity: OpacityBook,
@@ -66,6 +72,10 @@ impl BlasManager {
             if self.blas.remove(&mesh).is_some() {
                 self.generation = self.generation.wrapping_add(1);
                 self.revisions.insert(mesh, self.generation);
+                #[cfg(target_vendor = "apple")]
+                if let Some(pose) = self.metal_poses.get_mut(&mesh) {
+                    pose.invalidate();
+                }
                 self.rebuild_queue.push(mesh);
             }
         }
@@ -134,6 +144,9 @@ pub fn prepare_raytracing_blas(
             blas_manager.generation = blas_manager.generation.wrapping_add(1);
         }
         blas_manager.revisions.remove(asset_id);
+        blas_manager.poses.remove(asset_id);
+        #[cfg(target_vendor = "apple")]
+        blas_manager.metal_poses.remove(asset_id);
         blas_manager.triangle_edges.remove(asset_id);
         blas_manager.vertex_words.remove(asset_id);
         blas_manager.partial_vertex_alpha.remove(asset_id);
@@ -144,6 +157,13 @@ pub fn prepare_raytracing_blas(
     for (asset_id, mesh) in &extracted_meshes.extracted {
         if let Some(words) = ray_vertex_words(mesh) {
             blas_manager.vertex_words.insert(*asset_id, words);
+            #[cfg(target_vendor = "apple")]
+            if words == super::pose::Vertex::WORDS
+                && let Some(Indices::U32(indices)) = mesh.indices()
+                && let Some(pose) = metal_pose::MetalPose::new(&render_device, indices)
+            {
+                blas_manager.metal_poses.insert(*asset_id, pose);
+            }
             if let Some(bevy_mesh::VertexAttributeValues::Float32x4(colors)) =
                 mesh.attribute(Mesh::ATTRIBUTE_COLOR)
                 && colors
@@ -159,7 +179,7 @@ pub fn prepare_raytracing_blas(
             }
             blas_manager
                 .triangle_edges
-                .insert(*asset_id, triangle_edges(mesh));
+                .insert(*asset_id, triangle_edges(mesh).into());
         }
     }
 
@@ -195,11 +215,24 @@ pub fn prepare_raytracing_blas(
             let index_slice = mesh_allocator.mesh_index_slice(&asset_id)?;
 
             let non_opaque = blas_manager.opacity.is_non_opaque(&asset_id);
+            let build_flags = if vertex_stride == super::pose::Vertex::STRIDE {
+                AccelerationStructureFlags::PREFER_FAST_BUILD
+            } else {
+                AccelerationStructureFlags::PREFER_FAST_TRACE
+                    | AccelerationStructureFlags::ALLOW_COMPACTION
+            };
+            #[cfg(target_vendor = "apple")]
+            let build_flags = if blas_manager.metal_poses.contains_key(&asset_id) {
+                metal_pose::FLAGS
+            } else {
+                build_flags
+            };
             let (blas, blas_size) = allocate_blas(
                 &vertex_slice,
                 &index_slice,
                 &asset_id,
                 non_opaque,
+                build_flags,
                 &render_device,
             );
 
@@ -208,12 +241,18 @@ pub fn prepare_raytracing_blas(
             let revision = blas_manager.generation;
             blas_manager.revisions.insert(asset_id, revision);
             blas_manager.opacity.record_built(asset_id, non_opaque);
-            blas_manager.compaction_queue.push_back((
-                asset_id,
-                revision,
-                blas_size.vertex_count,
-                false,
-            ));
+            if vertex_stride == super::pose::Vertex::STRIDE {
+                blas_manager
+                    .poses
+                    .insert(asset_id, (blas_size.clone(), 0, 0));
+            } else {
+                blas_manager.compaction_queue.push_back((
+                    asset_id,
+                    revision,
+                    blas_size.vertex_count,
+                    false,
+                ));
+            }
 
             Some((
                 asset_id,
@@ -224,6 +263,10 @@ pub fn prepare_raytracing_blas(
             ))
         })
         .collect::<Vec<_>>();
+
+    if blas_resources.is_empty() {
+        return;
+    }
 
     // Build geometry into each BLAS
     let build_entries = blas_resources
@@ -259,10 +302,131 @@ pub fn prepare_raytracing_blas(
     render_queue.submit([command_encoder.finish()]);
 }
 
+/// Upload current/previous vertices once for raster and rays. All writes, BLAS
+/// builds and the dependent TLAS are ordered on the same render queue.
+pub(super) fn update_posed_blas(
+    frames: Res<super::pose::PoseFrames>,
+    #[cfg(feature = "graphics_debug")] mut stats: ResMut<super::graphics_debug::PoseBuildStats>,
+    mut manager: ResMut<BlasManager>,
+    allocator: Res<MeshAllocator>,
+    device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
+    diagnostics: Option<Res<bevy_render::diagnostic::DiagnosticsRecorder>>,
+) {
+    const STRIDE: u64 = super::pose::Vertex::STRIDE;
+    #[cfg(feature = "graphics_debug")]
+    {
+        *stats = Default::default();
+    }
+    let mut changed = Vec::new();
+    for frame in &frames.0 {
+        let Some((size, written, shape)) = manager.poses.get_mut(&frame.mesh) else {
+            continue;
+        };
+        if *written == frame.revision {
+            continue;
+        }
+        let Some(vertices) = allocator.mesh_vertex_slice(&frame.mesh) else {
+            continue;
+        };
+        let Some(indices) = allocator.mesh_index_slice(&frame.mesh) else {
+            continue;
+        };
+        if vertices.range.len() != frame.vertices.len() {
+            continue;
+        }
+        queue.write_buffer(
+            vertices.buffer,
+            u64::from(vertices.range.start) * STRIDE,
+            bytemuck::cast_slice(&frame.vertices),
+        );
+        #[cfg(feature = "graphics_debug")]
+        {
+            stats.uploaded_bytes += vertices.range.len() as u64 * STRIDE;
+        }
+        *written = frame.revision;
+        if *shape == frame.shape {
+            continue;
+        }
+        *shape = frame.shape;
+        changed.push((frame.mesh, size.clone(), vertices, indices));
+        manager
+            .triangle_edges
+            .insert(frame.mesh, frame.edges.clone());
+        if let Some(bounds) = super::history::Bounds::from_extents(frame.min, frame.max) {
+            manager.bounds.insert(frame.mesh, bounds);
+        }
+        manager.generation = manager.generation.wrapping_add(1);
+        let revision = manager.generation;
+        manager.revisions.insert(frame.mesh, revision);
+    }
+    #[cfg(target_vendor = "apple")]
+    {
+        let BlasManager {
+            blas, metal_poses, ..
+        } = &mut *manager;
+        let mut batch = metal_pose::MetalPoseBatch::default();
+        changed.retain(|(id, size, vertices, _)| {
+            if let (Some(native), Some(blas)) = (metal_poses.get_mut(id), blas.get_mut(id))
+                && let Some(_mode) = native.encode(&device, &mut batch, blas, vertices, size)
+            {
+                #[cfg(feature = "graphics_debug")]
+                match _mode {
+                    wgpu::hal::AccelerationStructureBuildMode::Update => stats.refits += 1,
+                    wgpu::hal::AccelerationStructureBuildMode::Build => stats.rebuilds += 1,
+                }
+                return false;
+            }
+            true
+        });
+        let _submitted = batch.submit(&device, &queue);
+        #[cfg(feature = "graphics_debug")]
+        {
+            stats.submissions += u32::from(_submitted);
+        }
+    }
+    if changed.is_empty() {
+        return;
+    }
+    #[cfg(feature = "graphics_debug")]
+    {
+        stats.rebuilds += changed.len() as u32;
+        stats.submissions += 1;
+    }
+    let entries: Vec<_> = changed
+        .iter()
+        .filter_map(|(id, size, vertices, indices)| {
+            Some(BlasBuildEntry {
+                blas: manager.get(id)?,
+                geometry: BlasGeometries::TriangleGeometries(vec![BlasTriangleGeometry {
+                    size,
+                    vertex_buffer: vertices.buffer,
+                    first_vertex: vertices.range.start,
+                    vertex_stride: STRIDE,
+                    index_buffer: Some(indices.buffer),
+                    first_index: Some(indices.range.start),
+                    transform_buffer: None,
+                    transform_buffer_offset: None,
+                }]),
+            })
+        })
+        .collect();
+    let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor {
+        label: Some("posed_mesh_blas"),
+    });
+    use bevy_render::diagnostic::RecordDiagnostics;
+    let diagnostics = diagnostics.as_deref();
+    let span = diagnostics.time_span(&mut encoder, "scene/posed_blas");
+    encoder.build_acceleration_structures(&entries, &[]);
+    span.end(&mut encoder);
+    queue.submit([encoder.finish()]);
+}
+
 /// Publish only requested BLAS after build commands have been submitted. Running
 /// after binding also observes opacity-triggered revocation in the current frame.
 pub fn publish_readiness(
     manager: Res<BlasManager>,
+    meshes: Res<bevy_render::render_asset::RenderAssets<RenderMesh>>,
     readiness: Option<Res<bevy_render::scene_readiness::SceneGeometryReadiness>>,
     materials: Res<super::extract::StandardMaterialAssets>,
     bindings: Res<bevy_pbr::RenderMaterialBindings>,
@@ -274,7 +438,10 @@ pub fn publish_readiness(
             readiness.publish(id.untyped(), images.get(id).is_some());
         }
         for id in readiness.requested::<Mesh>() {
-            readiness.publish(id.untyped(), manager.get(&id).is_some());
+            readiness.publish(
+                id.untyped(),
+                manager.get(&id).is_some() && meshes.get(id).is_some(),
+            );
         }
         for id in readiness.requested::<bevy_pbr::StandardMaterial>() {
             let ready = registrations.gpu_ready(id, &bindings, &images)
@@ -352,6 +519,7 @@ fn allocate_blas(
     index_slice: &MeshBufferSlice,
     asset_id: &AssetId<Mesh>,
     non_opaque: bool,
+    flags: AccelerationStructureFlags,
     render_device: &RenderDevice,
 ) -> (Blas, BlasTriangleGeometrySizeDescriptor) {
     let blas_size = BlasTriangleGeometrySizeDescriptor {
@@ -371,8 +539,7 @@ fn allocate_blas(
     let blas = render_device.wgpu_device().create_blas(
         &CreateBlasDescriptor {
             label: Some(&asset_id.to_string()),
-            flags: AccelerationStructureFlags::PREFER_FAST_TRACE
-                | AccelerationStructureFlags::ALLOW_COMPACTION,
+            flags,
             update_mode: AccelerationStructureUpdateMode::Build,
         },
         BlasGeometrySizeDescriptors::Triangles {

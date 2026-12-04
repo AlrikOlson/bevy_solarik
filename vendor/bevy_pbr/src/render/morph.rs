@@ -249,7 +249,12 @@ fn add_to_alignment<T: NoUninit + Default>(buffer: &mut RawBufferVec<T>) {
 pub fn extract_morphs(
     morph_indices: ResMut<MorphIndices>,
     uniform: ResMut<MorphUniforms>,
-    query: Extract<Query<(Entity, &ViewVisibility, &MeshMorphWeights)>>,
+    query: Extract<
+        Query<
+            (Entity, &ViewVisibility, &MeshMorphWeights),
+            Without<bevy_render::mesh::PosedMesh3d>,
+        >,
+    >,
     weights_query: Extract<Query<&MorphWeights>>,
     render_device: Res<RenderDevice>,
 ) {

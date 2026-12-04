@@ -18,6 +18,7 @@ pub fn extract_raytracing_scene(
         Query<(
             RenderEntity,
             &RaytracingMesh3d,
+            Option<&bevy_render::mesh::PosedMesh3d>,
             Option<&MeshMaterial3d<StandardMaterial>>,
             Option<&RaytracingMaterial3d>,
             &GlobalTransform,
@@ -41,9 +42,17 @@ pub fn extract_raytracing_scene(
         }
     }
 
-    for (render_entity, mesh, material, override_material, transform, previous_frame_transform) in
-        &instances
+    for (
+        render_entity,
+        source,
+        pose,
+        material,
+        override_material,
+        transform,
+        previous_frame_transform,
+    ) in &instances
     {
+        let mesh = pose.map_or(&source.0, |p| &p.0.0);
         let Some(material) = override_material
             .map(|m| MeshMaterial3d(m.0.clone()))
             .or_else(|| material.cloned())
@@ -67,12 +76,12 @@ pub fn extract_raytracing_scene(
 
         match previous_frame_transform.cloned() {
             Some(previous_frame_transform) => commands.insert((
-                mesh.clone(),
+                RaytracingMesh3d(mesh.clone()),
                 material.clone(),
                 *transform,
                 previous_frame_transform,
             )),
-            None => commands.insert((mesh.clone(), material.clone(), *transform)),
+            None => commands.insert((RaytracingMesh3d(mesh.clone()), material.clone(), *transform)),
         };
     }
 }

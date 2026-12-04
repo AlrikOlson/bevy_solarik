@@ -23,7 +23,7 @@ use std::{
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const USAGE: &str = concat!(
-    "solarik-reference --out DIRECTORY [--scene calibration|desk|vanity|kitchen|kitchen-panes|kitchen-counter|all] ",
+    "solarik-reference --out DIRECTORY [--scene calibration|desk|vanity|kitchen|kitchen-panes|kitchen-counter|actor|actor-baked|all] ",
     "[--mode reference|realtime|both|geometry] [--coverage fixed|grid|taa|spatial] [--size WIDTHxHEIGHT] [--samples N | --gpu-ms N] ",
     "[--seeds 17,811,...] [--replay] [--motion-reference-spp N] [--denoising raw|spatiotemporal]\nDefaults: calibration and desk, both renderers, 256x160, ",
     "16 samples, two seeds (17,811). Output must be a new directory."
@@ -79,6 +79,8 @@ impl Options {
                         "calibration" => vec![Subject::Calibration],
                         "desk" => vec![Subject::Desk],
                         "vanity" => vec![Subject::Vanity],
+                        "actor" => vec![Subject::Actor],
+                        "actor-baked" => vec![Subject::ActorBaked],
                         "kitchen" => vec![Subject::Kitchen],
                         "kitchen-panes" => vec![Subject::KitchenPanes],
                         "kitchen-counter" => vec![Subject::KitchenCounter],
@@ -87,6 +89,7 @@ impl Options {
                             Subject::Desk,
                             Subject::Vanity,
                             Subject::Kitchen,
+                            Subject::Actor,
                         ],
                         _ => return Err("unknown scene".into()),
                     }
@@ -153,8 +156,15 @@ impl Options {
             }
         }
         let out = out.ok_or(USAGE)?;
-        if (replay || modes.is_empty()) && scenes != [Subject::Kitchen] {
-            return Err("replay and geometry export require --scene kitchen".into());
+        if (replay || modes.is_empty())
+            && !matches!(
+                scenes.as_slice(),
+                [Subject::Kitchen | Subject::Actor | Subject::ActorBaked]
+            )
+        {
+            return Err(
+                "replay and geometry export require --scene kitchen, actor or actor-baked".into(),
+            );
         }
         if motion_reference_spp.get() > 1 && (!replay || !modes.contains(&Mode::Reference)) {
             return Err("--motion-reference-spp applies to reference replays".into());
@@ -208,7 +218,7 @@ fn main() -> Result<()> {
         .prefix(".solarik-capture-")
         .tempdir_in(parent)?;
     if options.modes.is_empty() {
-        capture::export_poses(options.size, staging.path())?;
+        capture::export_poses(options.scenes[0], options.size, staging.path())?;
         fs::rename(staging.path(), &options.out)?;
         return Ok(());
     }
@@ -223,7 +233,7 @@ fn main() -> Result<()> {
             let warm_seed = !options.seeds[0];
             let run = renderer.start(subject, mode, options.size, warm_seed, options.coverage)?;
             if options.replay {
-                renderer.kitchen_replay(
+                renderer.replay(
                     &run,
                     options.size,
                     &options.seeds,

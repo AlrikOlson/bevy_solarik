@@ -115,6 +115,9 @@ impl PreparedProduct {
             }
             other => PublicationError::MeshInput(other),
         })?;
+        if mesh.has_morph_targets() || mesh.contains_attribute(Mesh::ATTRIBUTE_JOINT_INDEX) {
+            return Err(PublicationError::UnsupportedRasterState);
+        }
         let bounds = mesh.get_aabb().ok_or(PublicationError::InvalidGeometry)?;
         if !bounds.center.is_finite() || !bounds.half_extents.is_finite() {
             return Err(PublicationError::InvalidGeometry);

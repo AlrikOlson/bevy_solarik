@@ -2,12 +2,14 @@
 use bevy_mesh::{Indices, Mesh, MeshVertexAttribute, PrimitiveTopology, VertexAttributeValues};
 use thiserror::Error;
 
-const ATTRIBUTES: [MeshVertexAttribute; 5] = [
+const ATTRIBUTES: [MeshVertexAttribute; 7] = [
     Mesh::ATTRIBUTE_POSITION,
     Mesh::ATTRIBUTE_NORMAL,
     Mesh::ATTRIBUTE_UV_0,
     Mesh::ATTRIBUTE_TANGENT,
     Mesh::ATTRIBUTE_COLOR,
+    Mesh::ATTRIBUTE_JOINT_WEIGHT,
+    Mesh::ATTRIBUTE_JOINT_INDEX,
 ];
 
 /// What needs changing before this mesh can be drawn by the ray tracer.
@@ -19,8 +21,8 @@ pub enum MeshPreparationError {
     /// Bevy has already moved the CPU geometry into the render world.
     #[error("prepare the mesh before its geometry moves into the render world")]
     Extracted,
-    /// The ray surface needs the positions for a single pose.
-    #[error("bake the current pose before publishing a mesh with skinning or morph targets")]
+    /// The provided deformation channels cannot describe a complete pose.
+    #[error("provide matching joint indices and weights and one morph delta per target vertex")]
     Deformed,
     /// A required input is absent.
     #[error("add {channel} to the mesh export", channel = required_channel(.0))]
@@ -51,11 +53,12 @@ fn required_channel(name: &str) -> &str {
     }
 }
 
-/// Prepare a rigid triangle mesh for [`super::RaytracingMesh3d`].
+/// Prepare a rigid or animated triangle mesh for [`super::RaytracingMesh3d`].
 ///
 /// Keep the mesh's positions, normals, first UV set and optional linear RGBA vertex
 /// colours. This supplies missing tangents and converts the indices to 32-bit.
 /// An unindexed triangle list gets an index for each vertex in its original order.
+/// Animated sources retain their CPU geometry so each entity can evaluate its own pose.
 pub fn prepare_raytracing_mesh(mesh: &mut Mesh) -> Result<(), MeshPreparationError> {
     if mesh.primitive_topology() != PrimitiveTopology::TriangleList {
         return Err(MeshPreparationError::Topology);
@@ -66,17 +69,25 @@ pub fn prepare_raytracing_mesh(mesh: &mut Mesh) -> Result<(), MeshPreparationErr
     let positions = mesh
         .try_attribute_option(Mesh::ATTRIBUTE_POSITION)
         .map_err(|_| MeshPreparationError::Extracted)?;
-    if has_morphs
-        || mesh.contains_attribute(Mesh::ATTRIBUTE_JOINT_INDEX)
-        || mesh.contains_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT)
-    {
-        return Err(MeshPreparationError::Deformed);
-    }
     let count = positions
         .ok_or(MeshPreparationError::MissingAttribute(
             Mesh::ATTRIBUTE_POSITION.name,
         ))?
         .len();
+    let skinned = mesh.contains_attribute(Mesh::ATTRIBUTE_JOINT_INDEX);
+    if skinned != mesh.contains_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT)
+        || (has_morphs
+            && mesh.get_morph_targets().is_none_or(|targets| {
+                count == 0
+                    || targets.is_empty()
+                    || !targets.len().is_multiple_of(count)
+                    || targets.iter().any(|d| {
+                        !d.position.is_finite() || !d.normal.is_finite() || !d.tangent.is_finite()
+                    })
+            }))
+    {
+        return Err(MeshPreparationError::Deformed);
+    }
     for required in &ATTRIBUTES[1..3] {
         if !mesh.contains_attribute(required.id) {
             return Err(MeshPreparationError::MissingAttribute(required.name));
@@ -87,6 +98,13 @@ pub fn prepare_raytracing_mesh(mesh: &mut Mesh) -> Result<(), MeshPreparationErr
             return Err(MeshPreparationError::UnsupportedAttribute(attr.name));
         };
         let finite = match values {
+            VertexAttributeValues::Uint16x4(_) => attr.id == Mesh::ATTRIBUTE_JOINT_INDEX.id,
+            VertexAttributeValues::Float32x4(v) if attr.id == Mesh::ATTRIBUTE_JOINT_WEIGHT.id => {
+                v.iter().all(|w| {
+                    w.iter().all(|n| n.is_finite() && *n >= 0.0)
+                        && (w.iter().sum::<f32>() - 1.0).abs() <= 0.002
+                })
+            }
             VertexAttributeValues::Float32x2(v) => v.iter().flatten().all(|n| n.is_finite()),
             VertexAttributeValues::Float32x3(v) => v.iter().flatten().all(|n| n.is_finite()),
             VertexAttributeValues::Float32x4(v) => v.iter().flatten().all(|n| n.is_finite()),
@@ -118,13 +136,19 @@ pub fn prepare_raytracing_mesh(mesh: &mut Mesh) -> Result<(), MeshPreparationErr
         None => mesh.insert_indices(Indices::U32((0..count32).collect())),
         Some(Indices::U32(_)) => {}
     }
+    if has_morphs || skinned {
+        mesh.asset_usage |= bevy_asset::RenderAssetUsages::MAIN_WORLD;
+    }
     mesh.enable_raytracing = true;
     Ok(())
 }
 
-/// The Bevy allocator packs these attributes in ID order. Both formats start with
-/// three vec4s holding position, normal, UV and tangent. Colour adds one vec4.
+/// The allocator packs attributes in ID order. Position, normal, UV and tangent
+/// occupy three vec4s. Colour and the posed mesh's previous position add one each.
 pub(super) fn vertex_words(mesh: &Mesh) -> Option<u32> {
+    if mesh.try_has_morph_targets().ok()? {
+        return None;
+    }
     let mut stored = mesh.try_attributes().ok()?.map(|(a, _)| (a.id, a.format));
     if !ATTRIBUTES[..4]
         .iter()
@@ -134,11 +158,15 @@ pub(super) fn vertex_words(mesh: &Mesh) -> Option<u32> {
     }
     match stored.next() {
         None => Some(3),
-        Some(pair)
-            if pair == (Mesh::ATTRIBUTE_COLOR.id, Mesh::ATTRIBUTE_COLOR.format)
-                && stored.next().is_none() =>
-        {
-            Some(4)
+        Some(pair) if pair == (Mesh::ATTRIBUTE_COLOR.id, Mesh::ATTRIBUTE_COLOR.format) => {
+            let previous = bevy_render::mesh::ATTRIBUTE_PREVIOUS_POSITION;
+            match stored.next() {
+                None => Some(4),
+                Some(attr) if attr == (previous.id, previous.format) && stored.next().is_none() => {
+                    Some(super::pose::Vertex::WORDS)
+                }
+                _ => None,
+            }
         }
         _ => None,
     }
@@ -206,6 +234,29 @@ mod tests {
         assert!(matches!(mesh.indices(), Some(Indices::U16(v)) if v == &[0, 1, 3]));
         assert!(!mesh.contains_attribute(Mesh::ATTRIBUTE_TANGENT));
         assert!(!mesh.enable_raytracing);
+    }
+
+    #[test]
+    fn preparing_an_animated_source_preserves_its_morphs_and_joint_channels() {
+        let mut mesh = triangle();
+        mesh.insert_attribute(
+            Mesh::ATTRIBUTE_JOINT_INDEX,
+            VertexAttributeValues::Uint16x4(vec![[0, 1, 0, 0]; 3]),
+        );
+        mesh.insert_attribute(
+            Mesh::ATTRIBUTE_JOINT_WEIGHT,
+            vec![[0.25, 0.75, 0.0, 0.0]; 3],
+        );
+        mesh.set_morph_targets(vec![bevy_mesh::morph::MorphAttributes::default(); 3]);
+        prepare_raytracing_mesh(&mut mesh).expect("authored morph and skin are supported");
+        assert!(mesh.has_morph_targets());
+        assert!(mesh.contains_attribute(Mesh::ATTRIBUTE_JOINT_INDEX));
+        assert!(mesh.contains_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT));
+        assert_eq!(
+            vertex_words(&mesh),
+            None,
+            "the bind pose must never enter the static BLAS"
+        );
     }
 
     #[test]

@@ -274,7 +274,12 @@ pub fn extract_skins(
     skinned_meshes: Extract<Query<(Entity, &SkinnedMesh)>>,
     changed_skinned_meshes: Extract<
         Query<
-            (Entity, &ViewVisibility, &SkinnedMesh),
+            (
+                Entity,
+                &ViewVisibility,
+                &SkinnedMesh,
+                Has<bevy_render::mesh::PosedMesh3d>,
+            ),
             Or<(
                 Changed<ViewVisibility>,
                 Changed<SkinnedMesh>,
@@ -327,7 +332,12 @@ pub fn extract_skins(
 fn add_or_delete_skins(
     skin_uniforms: &mut SkinUniforms,
     changed_skinned_meshes: &Query<
-        (Entity, &ViewVisibility, &SkinnedMesh),
+        (
+            Entity,
+            &ViewVisibility,
+            &SkinnedMesh,
+            Has<bevy_render::mesh::PosedMesh3d>,
+        ),
         Or<(
             Changed<ViewVisibility>,
             Changed<SkinnedMesh>,
@@ -340,14 +350,15 @@ fn add_or_delete_skins(
     // Find every skinned mesh that changed one of (1) visibility; (2) joint
     // entities (part of `SkinnedMesh`); (3) the associated
     // `SkinnedMeshInverseBindposes` asset.
-    for (skinned_mesh_entity, skinned_mesh_view_visibility, skinned_mesh) in changed_skinned_meshes
+    for (skinned_mesh_entity, skinned_mesh_view_visibility, skinned_mesh, posed) in
+        changed_skinned_meshes
     {
         // Remove the skin if it existed last frame.
         let skinned_mesh_entity = MainEntity::from(skinned_mesh_entity);
         remove_skin(skin_uniforms, skinned_mesh_entity);
 
         // If the skin is invisible, we're done.
-        if !(*skinned_mesh_view_visibility).get() {
+        if posed || !(*skinned_mesh_view_visibility).get() {
             continue;
         }
 
@@ -369,7 +380,12 @@ fn extract_joints_for_skin(
     skin: &SkinnedMesh,
     skin_uniforms: &mut SkinUniforms,
     changed_skinned_meshes: &Query<
-        (Entity, &ViewVisibility, &SkinnedMesh),
+        (
+            Entity,
+            &ViewVisibility,
+            &SkinnedMesh,
+            Has<bevy_render::mesh::PosedMesh3d>,
+        ),
         Or<(
             Changed<ViewVisibility>,
             Changed<SkinnedMesh>,

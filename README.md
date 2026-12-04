@@ -181,6 +181,7 @@ If a prop is missing from a reflection, pass its mesh to `prepare_raytracing_mes
 | --- | --- |
 | A window, leaf or lamp needs to transmit or cast light | [Lights and materials](docs/lighting.md) · [Glass](docs/glass.md) · [Foliage](docs/foliage.md) |
 | A sky or planet needs to light the landscape | [Atmosphere setup](docs/atmosphere.md#application-setup) · [Sky sampling](docs/sky-sampling.md) |
+| A character changes expression or bends a limb in a mirror | [Animated meshes](docs/animated-meshes.md) |
 | Highlights break up in a moving mirror | [Reflection antialiasing](docs/reflection-antialiasing.md) · [Facing mirrors](docs/glossy-cache.md) |
 | A room stays bright after sunset | [Lighting history](docs/temporal-response.md) · [Reference convergence](docs/pathtracer-convergence.md) |
 | A surface has a directional or measured finish | [Gaussian dielectric](docs/gaussian-dielectrics.md) · [Dusty terrain](docs/lommel-seeliger.md) · [Scanned detail](docs/surface-detail.md) · [Directional emission](docs/collimated-emission.md) |
@@ -231,7 +232,7 @@ The historical `v0.1.0` release uses Bevy 0.19.1. Its tagged dependency and feat
 
 - Realtime surface shading uses the deferred path. Primary ReSTIR receivers still lack two-sided leaf transmission. [Foliage coverage](docs/foliage.md).
 - Each emissive mesh supports up to 65,535 triangles. A scene supports up to 65,535 light sources total.
-- Smooth, closed glass and water refract and absorb light along the modeled path. Thin panes support straight-through tint and reflection. The moving kitchen exceeds its native frame budgets on the M5 Max. [Spoon and window examples](docs/glass.md).
+- Smooth, closed glass and water refract and absorb light along the modeled path. Thin panes support straight-through tint and reflection. The moving kitchen measured 12.04–13.71 ms p99 at 1080p on the M5 Max. [Spoon and window examples](docs/glass.md).
 - The default traversal distance is 100,000 render units. `SolarikRaySettings::new(max_distance, relative_min_distance)` validates custom limits. A positive coordinate-relative floor can skip close occluders. Reset histories when changing it.
 
 ## Native graphics inspection

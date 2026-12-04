@@ -2,21 +2,65 @@ use super::{CameraRun, Film, Mode, Renderer};
 use crate::{Result, SamplingBudget, output};
 use bevy::{mesh::VertexAttributeValues, prelude::*};
 use serde_json::{Value, json};
-use solarik_reference::{device_allocation, scene::kitchen};
-use std::{fs, path::Path, time::Instant};
+use solarik_reference::{
+    device_allocation,
+    scene::{Subject, actor, kitchen},
+};
+use std::{
+    fs,
+    io::{BufWriter, Write},
+    path::Path,
+    time::Instant,
+};
 
 const FRAMES: u32 = 121;
-const POSES: [(&str, u32); 4] = [("front", 0), ("slide", 31), ("return", 68), ("inside", 120)];
+const KITCHEN_POSES: [(&str, u32); 4] =
+    [("front", 0), ("slide", 31), ("return", 68), ("inside", 120)];
+
+const ACTOR_POSES: [(&str, u32); 4] = [
+    ("rest", 0),
+    ("expression", 30),
+    ("sleeve", 60),
+    ("both", 90),
+];
+fn poses(subject: Subject) -> &'static [(&'static str, u32); 4] {
+    if subject == Subject::Kitchen {
+        &KITCHEN_POSES
+    } else {
+        &ACTOR_POSES
+    }
+}
 
 /// Export the frozen poses independently of GPU or camera pipeline readiness.
-pub(crate) fn export_poses(size: UVec2, out: &Path) -> Result<()> {
+pub(crate) fn export_poses(subject: Subject, size: UVec2, out: &Path) -> Result<()> {
     let mut world = World::new();
     world.init_resource::<Assets<Mesh>>();
     world.init_resource::<Assets<StandardMaterial>>();
-    solarik_reference::scene::setup(&mut world, solarik_reference::scene::Subject::Kitchen)?;
+    if subject != Subject::Kitchen {
+        world.init_resource::<Assets<AnimationClip>>();
+        world.init_resource::<Assets<AnimationGraph>>();
+        world.init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
+    }
+    solarik_reference::scene::setup(&mut world, subject)?;
     let mut trajectory = Vec::new();
+    let mut deformation = (subject != Subject::Kitchen)
+        .then(|| fs::File::create(out.join("actor-vertices.f32le")).map(BufWriter::new))
+        .transpose()?;
     for frame in 0..FRAMES {
-        let camera = apply_pose(&mut world, frame);
+        let camera = apply_pose(&mut world, subject, frame)?;
+        if let Some(deformation) = &mut deformation {
+            for mesh in actor::control(&world, actor::pose_time(frame))? {
+                for attribute in [Mesh::ATTRIBUTE_POSITION, Mesh::ATTRIBUTE_NORMAL] {
+                    let values = mesh
+                        .attribute(attribute)
+                        .and_then(VertexAttributeValues::as_float3)
+                        .ok_or("actor control needs float3 positions and normals")?;
+                    for value in values.iter().flatten() {
+                        deformation.write_all(&value.to_le_bytes())?;
+                    }
+                }
+            }
+        }
         let transforms: serde_json::Map<_, _> = world
             .query::<(&Name, &Transform)>()
             .iter(&world)
@@ -32,15 +76,19 @@ pub(crate) fn export_poses(size: UVec2, out: &Path) -> Result<()> {
             json!({"frame":frame, "world_from_camera":camera.to_matrix().to_cols_array_2d(),
                                "world_from_local":transforms}),
         );
-        if let Some(&(name, _)) = POSES.iter().find(|&&(_, pose)| pose == frame) {
+        if let Some(&(name, _)) = poses(subject).iter().find(|&&(_, pose)| pose == frame) {
             export_scene(
                 &mut world,
+                subject,
                 camera,
                 size,
                 frame,
                 &out.join(format!("scene-{name}.json")),
             )?;
         }
+    }
+    if let Some(mut writer) = deformation {
+        writer.flush()?;
     }
     fs::write(
         out.join("trajectory.json"),
@@ -49,27 +97,32 @@ pub(crate) fn export_poses(size: UVec2, out: &Path) -> Result<()> {
     Ok(())
 }
 
-fn apply_pose(world: &mut World, frame: u32) -> Transform {
+fn apply_pose(world: &mut World, subject: Subject, frame: u32) -> Result<Transform> {
+    if subject != Subject::Kitchen {
+        actor::seek(world, actor::pose_time(frame))?;
+        return Ok(actor::camera_pose(frame));
+    }
     let phase = frame as f32 / (FRAMES - 1) as f32;
     let (eye, look, _) = kitchen::camera(phase);
     kitchen::set_pose(world, phase);
-    Transform::from_translation(eye).looking_at(look, Vec3::Y)
+    Ok(Transform::from_translation(eye).looking_at(look, Vec3::Y))
 }
 
 impl Renderer {
-    fn kitchen_pose(&mut self, camera: Entity, frame: u32) -> Transform {
+    fn replay_pose(&mut self, run: &CameraRun, frame: u32) -> Result<Transform> {
         let world = self.app.world_mut();
-        let transform = apply_pose(world, frame);
-        world.entity_mut(camera).insert(transform);
-        transform
+        let transform = apply_pose(world, run.subject, frame)?;
+        world.entity_mut(run.camera).insert(transform);
+        Ok(transform)
     }
 
-    fn kitchen_trajectory(
+    fn trajectory(
         &mut self,
         run: &CameraRun,
         seed: u32,
         spp: u32,
         suffix: &str,
+        out: &Path,
         captures: &mut Vec<(String, Film)>,
     ) -> Result<Value> {
         let mut frames = Vec::new();
@@ -78,13 +131,20 @@ impl Renderer {
         let mut memory_source = None;
         let mut images = Vec::new();
         let mut previous = 0;
+        let inspect_actor = self
+            .app
+            .world()
+            .get::<Camera>(run.camera)
+            .and_then(Camera::physical_target_size)
+            == Some(UVec2::new(320, 180))
+            && matches!(run.subject, Subject::Actor | Subject::ActorBaked);
         self.app
             .world_mut()
             .entity_mut(run.camera)
             .insert(bevy_solarik::SolarikSamplingSeed(seed));
         for frame in 0..FRAMES {
             let start = Instant::now();
-            self.kitchen_pose(run.camera, frame);
+            self.replay_pose(run, frame)?;
             if run.mode == Mode::Reference {
                 self.app
                     .world_mut()
@@ -122,7 +182,7 @@ impl Renderer {
             } else {
                 [None; 2]
             };
-            let optics = if run.mode == Mode::Realtime {
+            let optics = if run.mode == Mode::Realtime && run.subject == Subject::Kitchen {
                 let view = self
                     .render_entity(run.camera)
                     .ok_or("camera lost its render view")?;
@@ -134,12 +194,47 @@ impl Renderer {
             } else {
                 None
             };
-            frames.push(json!({"frame":frame, "completed":count, "frame_ms":ms,
-                "optical_shading_cell_width":optics.map(|v| v.0), "optical_separate_passes":optics.map(|v| v.1), "device_bytes":bytes, "lighting_gpu_ms":passes[0], "primary_gpu_ms":passes[1]}));
+            let mut record = json!({"frame":frame, "completed":count, "frame_ms":ms,
+                "optical_shading_cell_width":optics.map(|v| v.0), "optical_separate_passes":optics.map(|v| v.1), "device_bytes":bytes, "lighting_gpu_ms":passes[0], "primary_gpu_ms":passes[1]});
+            if run.subject == Subject::Actor {
+                let stats = self
+                    .app
+                    .sub_app(bevy::render::RenderApp)
+                    .world()
+                    .resource::<bevy_solarik::scene::graphics_debug::PoseBuildStats>();
+                record["pose_builds"] = json!({"refits":stats.refits,"rebuilds":stats.rebuilds,"submissions":stats.submissions,"uploaded_bytes":stats.uploaded_bytes});
+            }
+            if inspect_actor
+                && run.subject == Subject::Actor
+                && matches!(frame, 0 | 30 | 51 | 52 | 53 | 60 | 71 | 72 | 73 | 90 | 120)
+            {
+                let exact = self.check_actor_vertices(frame)?;
+                record["geometry"] = exact;
+                if run.mode == Mode::Realtime && suffix.is_empty() {
+                    self.save_actor_motion(run, &out.join(format!("depth-motion-{frame}.bin")))?;
+                    for t in [frame.saturating_sub(1), frame] {
+                        let path = out.join(format!("actor-control-{t}.json"));
+                        if !path.exists() {
+                            export_scene(
+                                self.app.world_mut(),
+                                run.subject,
+                                actor::camera_pose(t),
+                                UVec2::new(320, 180),
+                                t,
+                                &path,
+                            )?;
+                        }
+                    }
+                }
+            }
+            frames.push(record);
             times.push(ms);
-            if let Some(&(name, _)) = POSES.iter().find(|(_, index)| *index == frame) {
+            if let Some(&(name, _)) = poses(run.subject).iter().find(|(_, index)| *index == frame) {
                 // Retain the actual frame after GPU completion. Files are written
                 // only after both independent trajectories in this pair have finished.
+                if inspect_actor && suffix.is_empty() && run.mode == Mode::Realtime {
+                    self.save_actor_visibility(run, &out.join(format!("visibility-{name}.bin")))?;
+                }
                 let film = Film {
                     pixels: self.linear_frame(run, count)?,
                     display_rgba: self.display_frame(run)?,
@@ -147,7 +242,11 @@ impl Renderer {
                     lighting_gpu_ms: None,
                     last_realtime: None,
                 };
-                let stem = format!("kitchen-{name}-{}-motion{suffix}", run.mode.name());
+                let stem = format!(
+                    "{}-{name}-{}-motion{suffix}",
+                    run.subject.name(),
+                    run.mode.name()
+                );
                 images.push(json!({"pose":name, "frame":frame, "image":format!("{stem}.exr")}));
                 captures.push((stem, film));
             }
@@ -161,7 +260,7 @@ impl Renderer {
         }))
     }
 
-    pub(crate) fn kitchen_replay(
+    pub(crate) fn replay(
         &mut self,
         run: &CameraRun,
         size: UVec2,
@@ -191,13 +290,7 @@ impl Renderer {
                 } else {
                     format!("-{seed}")
                 };
-                trajectories.push(self.kitchen_trajectory(
-                    run,
-                    seed,
-                    spp,
-                    &suffix,
-                    &mut captures,
-                )?);
+                trajectories.push(self.trajectory(run, seed, spp, &suffix, out, &mut captures)?);
             }
             for (stem, film) in captures {
                 output::save(out, &stem, size, &film)?;
@@ -212,18 +305,25 @@ impl Renderer {
                 .reset = false;
         }
         let mut shots = Vec::new();
-        for (name, frame) in POSES {
-            let camera = self.kitchen_pose(run.camera, frame);
+        for &(name, frame) in poses(run.subject) {
+            let camera = self.replay_pose(run, frame)?;
             for &seed in seeds {
                 let film = self.measure(run, seed, budget)?;
-                let stem = format!("kitchen-{name}-{}-{seed}", run.mode.name());
+                let stem = format!("{}-{name}-{}-{seed}", run.subject.name(), run.mode.name());
                 output::save(out, &stem, size, &film)?;
                 shots.push(json!({"pose": name, "motion_frame": frame, "seed": seed,
                     "image":format!("{stem}.exr"), "measurements":output::statistics(&film)}));
             }
             let scene = out.join(format!("scene-{name}.json"));
             if !scene.exists() {
-                export_scene(self.app.world_mut(), camera, size, frame, &scene)?;
+                export_scene(
+                    self.app.world_mut(),
+                    run.subject,
+                    camera,
+                    size,
+                    frame,
+                    &scene,
+                )?;
             }
         }
         let mut motion = trajectories[0].clone();
@@ -231,6 +331,12 @@ impl Renderer {
         motion["dimensions"] = json!(size.to_array());
         motion["renderer"] = json!(run.mode.name());
         motion["shots"] = json!(shots);
+        if run.subject == Subject::Actor
+            && run.mode == Mode::Realtime
+            && size == UVec2::new(320, 180)
+        {
+            motion["replacement"] = self.actor_lifetimes(run)?;
+        }
         motion["warmup_frame_ms"] = json!(run.warmup_frame_ms);
         motion["timing"] = json!(
             "One game pose, Bevy update and completed offscreen GPU frame. Timestamp and image readbacks are outside the timer."
@@ -252,11 +358,17 @@ impl Renderer {
 // the Bevy game used at this pose. No individually repositioned reference props.
 fn export_scene(
     world: &mut World,
+    subject: Subject,
     camera: Transform,
     size: UVec2,
     frame: u32,
     path: &Path,
 ) -> Result<()> {
+    let control = if subject == Subject::Kitchen {
+        None
+    } else {
+        Some(actor::control(world, actor::pose_time(frame))?)
+    };
     let mut query = world.query::<(
         &Name,
         &Transform,
@@ -267,7 +379,11 @@ fn export_scene(
     let materials = world.resource::<Assets<StandardMaterial>>();
     let mut objects = Vec::<Value>::new();
     for (name, transform, mesh, material) in query.iter(world) {
-        let mesh = meshes.get(mesh.id()).ok_or("missing mesh")?;
+        let mesh = match (name.as_str(), &control) {
+            ("Face", Some(control)) => &control[0],
+            ("Right sleeve", Some(control)) => &control[1],
+            _ => meshes.get(mesh.id()).ok_or("missing mesh")?,
+        };
         let attr = |id| match mesh.attribute(id) {
             Some(VertexAttributeValues::Float32x3(values)) => Ok(values),
             _ => Err("mesh needs Float32x3 positions and normals"),
@@ -282,7 +398,9 @@ fn export_scene(
         objects.push(json!({
             "name":name.as_str(), "world_from_local":transform.to_matrix().to_cols_array_2d(),
             "positions":attr(Mesh::ATTRIBUTE_POSITION)?, "normals":attr(Mesh::ATTRIBUTE_NORMAL)?,
-            "triangles":triangles, "ior":material.ior,
+            "triangles":triangles, "colors":match mesh.attribute(Mesh::ATTRIBUTE_COLOR) {
+                Some(VertexAttributeValues::Float32x4(c))=>Some(c),_=>None
+            }, "ior":material.ior,
             "transmission":material.specular_transmission, "thickness":material.thickness,
             "reflectance":material.reflectance, "roughness":material.perceptual_roughness,
             "metallic":material.metallic, "base":color(material.base_color), "emission":material.emissive.to_vec3().to_array(),

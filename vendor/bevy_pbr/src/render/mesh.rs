@@ -44,11 +44,11 @@ use bevy_render::impl_atomic_pod;
 use bevy_render::material_bind_groups::{
     MaterialBindGroupIndex, MaterialBindGroupSlot, MaterialBindingId, RenderMaterialBindings,
 };
-use bevy_render::mesh::MeshMetadataFallbackBuffer;
 use bevy_render::mesh::allocator::{MeshSlabId, MeshSlabs};
 use bevy_render::mesh::morph::{
     MorphTargetImage, MorphTargetsResource, RenderMorphTargetAllocator,
 };
+use bevy_render::mesh::{MeshMetadataFallbackBuffer, PosedMesh3d};
 use bevy_render::{
     Extract,
     batching::{
@@ -1821,7 +1821,7 @@ pub fn extract_meshes_for_cpu_building(
             &ViewVisibility,
             &GlobalTransform,
             Option<&PreviousGlobalTransform>,
-            &Mesh3d,
+            (&Mesh3d, Option<&PosedMesh3d>),
             Option<&MeshTag>,
             Has<NoFrustumCulling>,
             Has<NotShadowReceiver>,
@@ -1841,7 +1841,7 @@ pub fn extract_meshes_for_cpu_building(
             view_visibility,
             transform,
             previous_transform,
-            mesh,
+            (mesh, posed),
             tag,
             no_frustum_culling,
             not_shadow_receiver,
@@ -1877,7 +1877,7 @@ pub fn extract_meshes_for_cpu_building(
 
             let shared = RenderMeshInstanceSharedFlat::for_cpu_building(
                 previous_transform,
-                mesh,
+                posed.map_or(mesh, |pose| &pose.0),
                 tag,
                 material_bindings_index,
                 not_shadow_caster,
@@ -1929,7 +1929,7 @@ type GpuMeshExtractionQuery = (
     Option<Read<PreviousGlobalTransform>>,
     Option<Read<Lightmap>>,
     Option<Read<Aabb>>,
-    Read<Mesh3d>,
+    (Read<Mesh3d>, Option<Read<PosedMesh3d>>),
     Option<Read<MeshTag>>,
     (
         Has<NoFrustumCulling>,
@@ -2146,7 +2146,7 @@ fn extract_mesh_for_gpu_building(
         previous_transform,
         lightmap,
         aabb,
-        mesh,
+        (mesh, posed),
         tag,
         (
             no_frustum_culling,
@@ -2189,7 +2189,7 @@ fn extract_mesh_for_gpu_building(
     // Calculate shared mesh data.
     let shared = RenderMeshInstanceSharedFlat::for_gpu_building(
         previous_transform,
-        mesh,
+        posed.map_or(mesh, |pose| &pose.0),
         tag,
         not_shadow_caster,
         no_automatic_batching,

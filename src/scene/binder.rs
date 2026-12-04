@@ -498,10 +498,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
             .get_or_insert_with(|| instances_query.sources())
             .iter()
             .filter(|(_, material)| {
-                alpha_testing.0
-                    && material_assets.get(material).is_some_and(|material| {
-                        material_alpha(material).flags & MATERIAL_FLAG_OPAQUE == 0
-                    })
+                alpha_testing.0 && material_assets.get(material).is_some_and(needs_any_hit)
             })
             .map(|(mesh, _)| *mesh)
             .collect();
@@ -1645,6 +1642,10 @@ fn optical_medium(material: &StandardMaterial) -> Vec4 {
 struct MaterialAlpha {
     flags: u32,
     cutoff: f32,
+}
+
+pub(super) fn needs_any_hit(material: &StandardMaterial) -> bool {
+    material_alpha(material).flags & MATERIAL_FLAG_OPAQUE == 0
 }
 
 fn material_alpha(material: &StandardMaterial) -> MaterialAlpha {

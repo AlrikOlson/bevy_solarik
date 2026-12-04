@@ -20,3 +20,15 @@ pub struct SceneSnapshot {
     /// Exact compact slot order, populated only with `super::CaptureSceneIndices`.
     pub active_indices: Vec<u32>,
 }
+/// Commands submitted for the current game pose, independent of camera count.
+#[derive(Default, bevy_ecs::resource::Resource)]
+pub struct PoseBuildStats {
+    /// Actual native refits.
+    pub refits: u32,
+    /// Full builds for changed posed meshes.
+    pub rebuilds: u32,
+    /// Queue submissions containing one or more updated pose structures.
+    pub submissions: u32,
+    /// Bytes uploaded to the shared raster and ray vertex range.
+    pub uploaded_bytes: u64,
+}

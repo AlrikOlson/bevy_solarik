@@ -1,4 +1,4 @@
-"""Render an exported Solarik kitchen pose in background Cycles, in linear RGB."""
+"""Render an exported Solarik scene pose in background Cycles, in linear RGB."""
 import argparse
 import json
 import math
@@ -40,6 +40,16 @@ def diffuse_or_metal(item):
         node.inputs["Base Color"].default_value = (*item["base"], 1)
         node.inputs["Roughness"].default_value = item["roughness"]
         node.inputs["Metallic"].default_value = item["metallic"]
+        if item.get("colors"):
+            tree = mat.node_tree
+            colors = tree.nodes.new("ShaderNodeVertexColor")
+            colors.layer_name = "Color"
+            mixed = tree.nodes.new("ShaderNodeMixRGB")
+            mixed.blend_type = "MULTIPLY"
+            mixed.inputs[0].default_value = 1
+            mixed.inputs[1].default_value = (*item["base"], 1)
+            tree.links.new(colors.outputs["Color"], mixed.inputs[2])
+            tree.links.new(mixed.outputs[0], node.inputs["Base Color"])
     return mat
 
 
@@ -64,10 +74,11 @@ def volume(item, verts, faces, normals):
 
 
 def build(data, no_media=False):
-    water = next(it for it in data["objects"] if it["name"] == "Water")
-    water_matrix = Matrix(water["world_from_local"]).transposed()
-    top = max((water_matrix @ Vector(v)).y for v in water["positions"])
-    radius = max(v[0] for v in water["positions"])
+    water = next((it for it in data["objects"] if it["name"] == "Water"), None)
+    if water:
+        water_matrix = Matrix(water["world_from_local"]).transposed()
+        top = max((water_matrix @ Vector(v)).y for v in water["positions"])
+        radius = max(v[0] for v in water["positions"])
     for item in data["objects"]:
         if no_media and item["transmission"]:
             continue
@@ -77,8 +88,17 @@ def build(data, no_media=False):
         normals = [(normal_matrix @ Vector(n)).normalized() for n in item["normals"]]
         faces = item["triangles"]
         if not item["transmission"]:
+            actor_part = item["name"] in ("Face", "Right sleeve") and water is None
+            if actor_part:
+                verts, normals = item["positions"], item["normals"]
             obj = mesh_object(item["name"], verts, faces, diffuse_or_metal(item))
-            if item["name"] == "Copper spoon":
+            if actor_part:
+                obj.matrix_world = frame
+            if item.get("colors"):
+                layer = obj.data.color_attributes.new(name="Color", type="FLOAT_COLOR", domain="POINT")
+                for entry, rgba in zip(layer.data, item["colors"]):
+                    entry.color = rgba
+            if not water or item["name"] == "Copper spoon":
                 for poly in obj.data.polygons:
                     poly.use_smooth = True
                 obj.data.normals_split_custom_set_from_vertices(normals)
@@ -133,11 +153,27 @@ def metal_allocation(device):
     return lambda: objc.objc_msgSend(gpu, selector)
 
 
-def render_motion(args, data, scene, devices):
-    frames = json.loads(args.trajectory.read_text())
-    if [f["frame"] for f in frames] != list(range(121)):
-        raise ValueError("expected all 121 authored game poses")
-    water = next(i for i in data["objects"] if i["name"] == "Water")
+def actor_motion(trajectory, frame_count):
+    import numpy as np
+
+    parts = [bpy.data.objects[name].data for name in ("Face", "Right sleeve")]
+    floats_per_frame = 6 * sum(len(mesh.vertices) for mesh in parts)
+    vertices = np.fromfile(trajectory.with_name("actor-vertices.f32le"), dtype="<f4")
+    vertices = vertices.reshape(frame_count, floats_per_frame)
+
+    def apply(record):
+        data = vertices[record["frame"]]
+        offset = 0
+        for mesh in parts:
+            n = 3 * len(mesh.vertices)
+            mesh.vertices.foreach_set("co", data[offset:offset+n])
+            mesh.normals_split_custom_set_from_vertices(data[offset+n:offset+2*n].reshape(-1, 3))
+            mesh.update()
+            offset += 2 * n
+    return apply
+
+
+def kitchen_motion(water, frames):
     top = max(v[1] for v in water["positions"])
     wet_tree = bpy.data.materials["Inside of tumbler"].node_tree
     level = next(n for n in wet_tree.nodes if n.type == "MATH" and n.operation == "GREATER_THAN")
@@ -148,6 +184,24 @@ def render_motion(args, data, scene, devices):
     }
     front_inverse = {name: Matrix(frame).transposed().inverted()
                      for name, frame in frames[0]["world_from_local"].items()}
+    def apply(record):
+        for name, transform in record["world_from_local"].items():
+            current = Matrix(transform).transposed()
+            move = current @ front_inverse[name]
+            for part in objects[name]:
+                bpy.data.objects[part].matrix_world = move
+            if name == "Water":
+                level.inputs[1].default_value = (current @ Vector((0, top, 0))).y
+    return apply
+
+
+def render_motion(args, data, scene, devices):
+    frames = json.loads(args.trajectory.read_text())
+    if [f["frame"] for f in frames] != list(range(121)):
+        raise ValueError("expected all 121 authored game poses")
+    water = next((i for i in data["objects"] if i["name"] == "Water"), None)
+    apply = kitchen_motion(water, frames) if water else actor_motion(args.trajectory, len(frames))
+    samples = (0, 31, 68, 120) if water else (0, 30, 60, 90)
     scene.render.use_persistent_data = True
     args.output.mkdir(parents=True)
     allocated = metal_allocation(args.device)
@@ -159,18 +213,12 @@ def render_motion(args, data, scene, devices):
         start = time.perf_counter()
         frame = record["frame"]
         scene.camera.matrix_world = Matrix(record["world_from_camera"]).transposed()
-        for name, transform in record["world_from_local"].items():
-            current = Matrix(transform).transposed()
-            move = current @ front_inverse[name]
-            for part in objects[name]:
-                bpy.data.objects[part].matrix_world = move
-            if name == "Water":
-                level.inputs[1].default_value = (current @ Vector((0, top, 0))).y
+        apply(record)
         scene.cycles.seed = args.seed + frame
         bpy.ops.render.render(write_still=False)
         elapsed = (time.perf_counter() - start) * 1000
         measured.append({"frame": frame, "frame_ms": elapsed, "device_bytes": allocated()})
-        if frame in (0, 31, 68, 120):
+        if frame in samples:
             bpy.data.images["Render Result"].save_render(str((args.output / f"frame-{frame}.exr").resolve()))
     times = sorted(f["frame_ms"] for f in measured)
     memory = [f["device_bytes"] for f in measured if f["device_bytes"] is not None]
