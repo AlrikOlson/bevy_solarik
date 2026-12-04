@@ -1,33 +1,13 @@
-//! Volumetric fog and volumetric lighting, also known as light shafts or god
-//! rays.
+//! Local participating media lit by directional, point and spot lights.
 //!
-//! This module implements a more physically-accurate, but slower, form of fog
-//! than the [`crate::fog`] module does. Notably, this *volumetric fog* allows
-//! for light beams from directional lights to shine through, creating what is
-//! known as *light shafts* or *god rays*.
+//! Put [`VolumetricFog`] on a camera, [`FogVolume`] on a transformed unit box and
+//! [`bevy_light::VolumetricLight`] on a shadow-map light. The camera integrates the
+//! density field to its first opaque surface. Each light is attenuated along its
+//! own world-space segment through that volume.
 //!
-//! To add volumetric fog to a scene, add [`bevy_light::VolumetricFog`] to the
-//! camera, and add [`bevy_light::VolumetricLight`] to directional lights that you wish to
-//! be volumetric. [`bevy_light::VolumetricFog`] feature numerous settings that
-//! allow you to define the accuracy of the simulation, as well as the look of
-//! the fog. Currently, only interaction with directional lights that have
-//! shadow maps is supported. Note that the overhead of the effect scales
-//! directly with the number of directional lights in use, so apply
-//! [`bevy_light::VolumetricLight`] sparingly for the best results.
-//!
-//! The overall algorithm, which is implemented as a postprocessing effect, is a
-//! combination of the techniques described in [Scratchapixel] and [this blog
-//! post]. It uses raymarching in screen space, transformed into shadow map
-//! space for sampling and combined with physically-based modeling of absorption
-//! and scattering. Bevy employs the widely-used [Henyey-Greenstein phase
-//! function] to model asymmetry; this essentially allows light shafts to fade
-//! into and out of existence as the user views them.
-//!
-//! [Scratchapixel]: https://www.scratchapixel.com/lessons/3d-basic-rendering/volume-rendering-for-developers/intro-volume-rendering.html
-//!
-//! [this blog post]: https://www.alexandre-pestana.com/volumetric-lights/
-//!
-//! [Henyey-Greenstein phase function]: https://www.pbr-book.org/4ed/Volume_Scattering/Phase_Functions#TheHenyeyndashGreensteinPhaseFunction
+//! [`FogScattering`] selects direct evaluation, spatial reuse of single scattering,
+//! or a second scattering event. The grid and the light's shadow map include live
+//! scene edits from the current render. The direct phase uses Henyey–Greenstein.
 
 use bevy_app::{App, Plugin};
 use bevy_asset::{Assets, Handle, embedded_asset};
@@ -52,7 +32,12 @@ use render::{VolumetricFogPipeline, VolumetricFogUniformBuffer, volumetric_fog};
 
 use crate::{MeshPipelineSystems, volumetric_fog::render::init_volumetric_fog_pipeline};
 
+mod light_grid;
 pub mod render;
+
+#[cfg(feature = "graphics_debug")]
+pub use light_grid::FogPassTimestamps;
+pub use light_grid::FogScattering;
 
 /// Camera-space integration of local fog, before a reference renderer replaces the HDR view.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -70,6 +55,8 @@ pub struct FogAssets {
 impl Plugin for VolumetricFogPlugin {
     fn build(&self, app: &mut App) {
         bevy_shader::load_shader_library!(app, "transmission.wesl");
+        bevy_shader::load_shader_library!(app, "lighting.wesl");
+        bevy_shader::load_shader_library!(app, "light_grid.wesl");
         embedded_asset!(app, "volumetric_fog.wesl");
 
         let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
@@ -100,7 +87,12 @@ impl Plugin for VolumetricFogPlugin {
             .add_systems(
                 Render,
                 (
-                    render::prepare_volumetric_fog_pipelines.in_set(RenderSystems::Prepare),
+                    render::prepare_volumetric_fog_pipelines
+                        .in_set(RenderSystems::Prepare)
+                        .after(render::prepare_volumetric_fog_uniforms),
+                    light_grid::prepare_light_grids
+                        .in_set(RenderSystems::PrepareBindGroups)
+                        .after(render::prepare_volumetric_fog_uniforms),
                     render::prepare_volumetric_fog_uniforms.in_set(RenderSystems::Prepare),
                     render::prepare_view_depth_textures_for_volumetric_fog
                         .in_set(RenderSystems::Prepare)

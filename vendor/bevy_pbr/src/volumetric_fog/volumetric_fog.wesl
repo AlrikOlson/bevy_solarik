@@ -1,86 +1,15 @@
-//! A postprocessing shader that implements volumetric fog via raymarching and
-//! sampling directional light shadow maps.
-//!
-//! The overall approach is a combination of the volumetric rendering in [1] and
-//! the shadow map raymarching in [2]. First, we raytrace the AABB of the fog
-//! volume in order to determine how long our ray is. Then we do a raymarch, with
-//! physically-based calculations at each step to determine how much light was
-//! absorbed, scattered out, and scattered in. To determine in-scattering, we
-//! sample the shadow map for the light to determine whether the point was in
-//! shadow or not.
-//!
-//! [1]: https://www.scratchapixel.com/lessons/3d-basic-rendering/volume-rendering-for-developers/intro-volume-rendering.html
-//!
-//! [2]: http://www.alexandre-pestana.com/volumetric-lights/
-
-import package::volumetric_fog::transmission::{unit_box_interval, mean_density};
-import package::atmosphere::{
-    functions::{calculate_visible_sun_ratio, clamp_to_surface},
-    bruneton_functions::transmittance_lut_r_mu_to_uv,
-};
-import package::render::mesh_functions::{get_world_from_local, mesh_position_local_to_clip};
-import package::render::mesh_view_bindings::{
-    globals, lights, view, clustered_lights,
-    atmosphere, atmosphere_transmittance_texture, atmosphere_transmittance_sampler
-};
-import package::render::mesh_view_types::{
-    DIRECTIONAL_LIGHT_FLAGS_VOLUMETRIC_BIT,
-    POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT,
-    POINT_LIGHT_FLAGS_VOLUMETRIC_BIT,
-    POINT_LIGHT_FLAGS_SPOT_LIGHT_Y_NEGATIVE,
-};
-import package::render::shadow_sampling::{
-    sample_shadow_map_hardware,
-    sample_shadow_cubemap,
-    sample_shadow_map,
-    SPOT_SHADOW_TEXEL_SIZE
-};
-import package::render::shadows::{get_cascade_index, world_to_directional_light_local};
+//! Integrate a finite medium up to the opaque scene depth.
+import package::render::mesh_view_bindings::{globals, view};
 import package::render::utils::interleaved_gradient_noise;
-import package::render::view_transformations::{
-    frag_coord_to_ndc,
-    position_ndc_to_view,
-    position_view_to_world
-};
-import bevy_render::maths::orthonormalize;
-import package::render::clustered_forward as clustering;
-import package::render::pbr_lighting::getDistanceAttenuation;
-
-/// The GPU version of [`VolumetricFog`]. See the comments in
-/// `volumetric_fog/mod.rs` for descriptions of the fields here.
-struct VolumetricFog {
-    clip_from_local: mat4x4<f32>,
-    uvw_from_world: mat4x4<f32>,
-    fog_color: vec3<f32>,
-    light_tint: vec3<f32>,
-    ambient_color: vec3<f32>,
-    ambient_intensity: f32,
-    step_count: u32,
-    bounding_radius: f32,
-    absorption: f32,
-    scattering: f32,
-    density_factor: f32,
-    filter_mode: u32,
-    density_texture_offset: vec3<f32>,
-    scattering_asymmetry: f32,
-    light_intensity: f32,
-    jitter_strength: f32,
-}
-
-@group(1) @binding(0) var<uniform> volumetric_fog: VolumetricFog;
+import package::render::view_transformations::{frag_coord_to_ndc, position_ndc_to_view, position_view_to_world};
+import package::volumetric_fog::transmission::{unit_box_interval, mean_density};
+import package::volumetric_fog::lighting::{volumetric_fog, density_texture, density_sampler, density_at, albedo, direct_source};
+import package::volumetric_fog::light_grid::{Injection, inject_light, scatter_light, sample_grid, light_grid};
 
 @if(MULTISAMPLED)
 @group(1) @binding(1) var depth_texture: texture_depth_multisampled_2d;
 @else
 @group(1) @binding(1) var depth_texture: texture_depth_2d;
-
-@if(DENSITY_TEXTURE) {
-@group(1) @binding(2) var density_texture: texture_3d<f32>;
-@group(1) @binding(3) var density_sampler: sampler;
-}
-
-/// 1 / (4π)
-const FRAC_4_PI: f32 = 0.07957747154594767;
 
 struct Vertex {
     @builtin(instance_index) instance_index: u32,
@@ -92,54 +21,33 @@ fn vertex(vertex: Vertex) -> @builtin(position) vec4<f32> {
     return volumetric_fog.clip_from_local * vec4<f32>(vertex.position, 1.0);
 }
 
-/// The common Henyey-Greenstein asymmetric phase function [1] [2].
-///
-/// This determines how much light goes toward the viewer as opposed to away from
-/// the viewer. From a visual point of view, it controls how the light shafts
-/// appear and disappear as the camera looks at the light source.
-///
-/// [1]: https://www.scratchapixel.com/lessons/3d-basic-rendering/volume-rendering-for-developers/ray-marching-get-it-right.html
-///
-/// [2]: https://www.pbr-book.org/4ed/Volume_Scattering/Phase_Functions#TheHenyeyndashGreensteinPhaseFunction
-fn henyey_greenstein(neg_LdotV: f32) -> f32 {
-    let g = volumetric_fog.scattering_asymmetry;
-    let denom = 1.0 + g * g - 2.0 * g * neg_LdotV;
-    return FRAC_4_PI * (1.0 - g * g) / (denom * sqrt(denom));
-}
-
-// The sampler may wrap an authored offset, but density outside the volume hull is zero.
-// An empty sample has unit transmission and no scattered light from any source.
-@if(DENSITY_TEXTURE)
-fn sample_fog_density(uvw: vec3<f32>) -> f32 {
-    if (any(uvw < vec3(0.0)) || any(uvw > vec3(1.0))) {
-        return 0.0;
-    }
-    return volumetric_fog.density_factor * textureSampleLevel(density_texture, density_sampler,
-        uvw + volumetric_fog.density_texture_offset, 0.0).r;
+@vertex
+fn grid_vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
+    return vec4f(p * 2.0 - 1.0, 0.0, 1.0);
 }
 
 @fragment
-fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
-    // Unpack the `volumetric_fog` settings.
+fn inject(@builtin(position) position: vec4f) -> Injection {
+    return inject_light(vec2u(position.xy));
+}
+
+@fragment
+fn scatter(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    return scatter_light(vec2u(position.xy));
+}
+
+@fragment
+fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let uvw_from_world = volumetric_fog.uvw_from_world;
-    let fog_color = volumetric_fog.fog_color;
-    let ambient_color = volumetric_fog.ambient_color;
-    let ambient_intensity = volumetric_fog.ambient_intensity;
-    let step_count = max(volumetric_fog.step_count, 1u);
-    let bounding_radius = volumetric_fog.bounding_radius;
+    let density_factor = volumetric_fog.density_factor;
     let absorption = volumetric_fog.absorption;
     let scattering = volumetric_fog.scattering;
-    let density_factor = volumetric_fog.density_factor;
-    let light_tint = volumetric_fog.light_tint;
-    let light_intensity = volumetric_fog.light_intensity;
-    let jitter_strength = volumetric_fog.jitter_strength;
-
+    let step_count = max(volumetric_fog.step_count, 1u);
     // Unpack the view.
-    let exposure = view.exposure;
 
     // Reconstruct the finite world ray from the projection. Start an inside ray at
     // the eye, and stop at the opaque surface even when the near plane cuts the box.
-    let frag_coord = position;
     let xy = frag_coord_to_ndc(position).xy;
     let near = position_ndc_to_view(vec3f(xy, 1.0));
     let Rd_view = normalize(position_ndc_to_view(vec3f(xy, 0.5)) - near);
@@ -172,306 +80,29 @@ fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
         return vec4f(vec3f(0.0), 1.0 - exp(-sigma * metres * mean));
     }
 
-    let step_size_world = metres / f32(step_count);
-    let jitter = (interleaved_gradient_noise(position.xy, globals.frame_count) - 0.5)
-        * min(step_size_world, max(jitter_strength, 0.0));
-    let start = interval.x + 0.5 * step_size_world + jitter;
-    let Ro_world = origin + start * Rd_world;
-    let view_start_pos = origin_view + start * Rd_view;
-    let directional_light_count = lights.n_directional_lights;
-    var accumulated_color = vec3f(0.0);
-    var background_alpha = 1.0;
-    @if(DENSITY_TEXTURE)
-    let Ro_uvw = p + start * d;
-    @if(DENSITY_TEXTURE)
-    let Rd_step_uvw = d * step_size_world;
-
-    for (var light_index = 0u; light_index < directional_light_count; light_index += 1u) {
-        // Volumetric lights are all sorted first, so the first time we come to
-        // a non-volumetric light, we know we've seen them all.
-        let light = &lights.directional_lights[light_index];
-        if (((*light).flags & DIRECTIONAL_LIGHT_FLAGS_VOLUMETRIC_BIT) == 0) {
-            break;
-        }
-
-        let L = (*light).direction_to_light.xyz;
-
-        // Offset the depth value by the bias.
-        let depth_offset = (*light).shadow_depth_bias * L;
-
-        // Compute phase, which determines the fraction of light that's
-        // scattered toward the camera instead of away from it.
-        let neg_LdotV = dot(normalize(L), Rd_world);
-        let phase = henyey_greenstein(neg_LdotV);
-
-        // Reset `background_alpha` for a new raymarch.
-        background_alpha = 1.0;
-
-        // Start raymarching.
-        for (var step = 0u; step < step_count; step += 1u) {
-            // As an optimization, break if we've gotten too dark.
-            if (background_alpha < 0.001) {
-                break;
-            }
-
-            // Calculate where we are in the ray.
-            let P_world = Ro_world + Rd_world * f32(step) * step_size_world;
-            let P_view = view_start_pos + Rd_view * f32(step) * step_size_world;
-
-            var density = density_factor;
-            @if(DENSITY_TEXTURE) {
-                density = sample_fog_density(Ro_uvw + Rd_step_uvw * f32(step));
-                @if(SPARSE_FOG)
-                if (density == 0.0) {
-                    continue;
-                }
-            }
-
-            // Calculate absorption (amount of light absorbed by the fog) and
-            // out-scattering (amount of light the fog scattered away).
-            let sample_attenuation = exp(-step_size_world * density * (absorption + scattering));
-
-            // Process absorption and out-scattering.
-            background_alpha *= sample_attenuation;
-
-            // Compute in-scattering (amount of light other fog particles
-            // scattered into this ray). This is where any directional light is
-            // scattered in.
-
-            // Prepare to sample the shadow map.
-            let cascade_index = get_cascade_index(light_index, P_view.z);
-            let light_local = world_to_directional_light_local(
-                light_index,
-                cascade_index,
-                vec4(P_world + depth_offset, 1.0)
-            );
-
-            // If we're outside the shadow map entirely, local light attenuation
-            // is zero.
-            var local_light_attenuation = f32(light_local.w != 0.0);
-
-            // Otherwise, sample the shadow map to determine whether, and by how
-            // much, this sample is in the light.
-            if (local_light_attenuation != 0.0) {
-                let cascade = &(*light).cascades[cascade_index];
-                let array_index = i32((*light).depth_texture_base_index + cascade_index);
-                local_light_attenuation =
-                    sample_shadow_map_hardware(light_local.xy, light_local.z, array_index);
-            }
-
-            if (local_light_attenuation != 0.0) {
-                let light_attenuation = exp(-density * bounding_radius * (absorption + scattering));
-                var light_factors_per_step = fog_color * light_tint * light_attenuation *
-                    scattering * density * step_size_world * light_intensity * exposure;
-
-@if(ATMOSPHERE) {
-                // attenuate by atmospheric scattering
-                let P = P_world + depth_offset;
-                let P_as = (atmosphere.world_to_atmosphere * vec4(P, 1.0)).xyz;
-                let P_clamped = clamp_to_surface(atmosphere, P_as);
-                let r = length(P_clamped);
-                let local_up = normalize(P_clamped);
-                let mu_light = dot(L, local_up);
-
-                let transmittance = sample_transmittance_lut(r, mu_light);
-                let sun_visibility = calculate_visible_sun_ratio(atmosphere, r, mu_light, (*light).sun_disk_angular_size);
-                light_factors_per_step *= transmittance * sun_visibility;
-}
-
-                // Modulate the factor we calculated above by the phase, fog color,
-                // light color, light tint.
-                let light_color_per_step = (*light).color.rgb * phase * light_factors_per_step;
-
-                // Accumulate the light.
-                accumulated_color += light_color_per_step * local_light_attenuation *
-                    background_alpha;
-            }
-        }
+    let step_size = metres / f32(step_count);
+    let jitter = (interleaved_gradient_noise(position.xy, globals.frame_count) - 0.5) *
+        clamp(volumetric_fog.jitter_strength, 0.0, step_size);
+    let start = interval.x + 0.5 * step_size + jitter;
+    var radiance = vec3f(0.0);
+    var beam = 1.0;
+    for (var i = 0u; i < step_count; i++) {
+        let t = start + f32(i) * step_size;
+        let uvw = p + t * d;
+        let density = density_at(uvw);
+        @if(SPARSE_FOG)
+        if density == 0.0 { continue; }
+        let segment = exp(-step_size * density * (absorption + scattering));
+        @if(CACHED_FOG)
+        let source = sample_grid(light_grid, uvw).rgb;
+        @else
+        let source = direct_source(uvw, origin + t * Rd_world, Rd_world,
+            origin_view.z + t * Rd_view.z, position.xy, true).toward_eye;
+        radiance += beam * (1.0 - segment) * source;
+        beam *= segment;
+        if beam < 0.0001 { break; }
     }
-
-    // Point lights and Spot lights
-    // Reset `background_alpha` for a new raymarch.
-    background_alpha = 1.0;
-
-    // Start raymarching.
-    for (var step = 0u; step < step_count; step += 1u) {
-        // As an optimization, break if we've gotten too dark.
-        if (background_alpha < 0.001) {
-            break;
-        }
-
-        // Calculate where we are in the ray.
-        let P_world = Ro_world + Rd_world * f32(step) * step_size_world;
-        let P_view = view_start_pos + Rd_view * f32(step) * step_size_world;
-
-        var density = density_factor;
-        @if(DENSITY_TEXTURE) {
-            density = sample_fog_density(Ro_uvw + Rd_step_uvw * f32(step));
-            @if(SPARSE_FOG)
-            if (density == 0.0) {
-                continue;
-            }
-        }
-
-        var sample_color = vec3(0.0);
-
-        let cluster_index = clustering::view_fragment_cluster_index(frag_coord.xy, P_view.z, is_orthographic);
-        var clusterable_object_index_ranges = clustering::unpack_clusterable_object_index_ranges(cluster_index);
-        for (var i: u32 = clusterable_object_index_ranges.first_point_light_index_offset;
-            i < clusterable_object_index_ranges.first_rect_light_index_offset;
-            i = i + 1u)
-        {
-            let light_id = clustering::get_clusterable_object_id(i);
-            let light = &clustered_lights.data[light_id];
-            if (((*light).flags & POINT_LIGHT_FLAGS_VOLUMETRIC_BIT) == 0) {
-                continue;
-            }
-
-            let light_to_frag = (*light).position_radius.xyz - P_world;
-            let V = Rd_world;
-            let L = normalize(light_to_frag);
-            let distance_square = dot(light_to_frag, light_to_frag);
-            let distance_atten = getDistanceAttenuation(distance_square, (*light).color_inverse_square_range.w);
-            var local_light_attenuation = distance_atten;
-            if (i < clusterable_object_index_ranges.first_spot_light_index_offset) {
-                var shadow: f32 = 1.0;
-                if (((*light).flags & POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u) {
-                    shadow = fetch_point_shadow_without_normal(light_id, vec4(P_world, 1.0), position.xy);
-                }
-                local_light_attenuation *= shadow;
-            } else {
-                // spot light attenuation
-                // reconstruct spot dir from x/z and y-direction flag
-                var spot_dir = vec3<f32>((*light).light_custom_data.x, 0.0, (*light).light_custom_data.y);
-                spot_dir.y = sqrt(max(0.0, 1.0 - spot_dir.x * spot_dir.x - spot_dir.z * spot_dir.z));
-                if ((*light).flags & POINT_LIGHT_FLAGS_SPOT_LIGHT_Y_NEGATIVE) != 0u {
-                    spot_dir.y = -spot_dir.y;
-                }
-
-                // calculate attenuation based on filament formula https://google.github.io/filament/Filament.md.html#listing_glslpunctuallight
-                // spot_scale and spot_offset have been precomputed
-                // note we normalize here to get "l" from the filament listing. spot_dir is already normalized
-                let cd = dot(-spot_dir, normalize(light_to_frag));
-                let attenuation = saturate(cd * (*light).light_custom_data.z + (*light).light_custom_data.w);
-                let spot_attenuation = attenuation * attenuation;
-
-                var shadow: f32 = 1.0;
-                if (((*light).flags & POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u) {
-                    shadow = fetch_spot_shadow_without_normal(light_id, vec4(P_world, 1.0), position.xy);
-                }
-                local_light_attenuation *= spot_attenuation * shadow;
-            }
-
-            let light_attenuation = exp(-density * bounding_radius * (absorption + scattering));
-            let light_factors_per_step = fog_color * light_tint * light_attenuation *
-                scattering * density * step_size_world * light_intensity * exposure;
-
-            // Modulate the factor we calculated above by the phase, fog color,
-            // light color, light tint.
-            let light_color_per_step = (*light).color_inverse_square_range.rgb * light_factors_per_step;
-
-            // Accumulate the light.
-            sample_color += light_color_per_step * local_light_attenuation;
-        }
-
-        // Calculate absorption (amount of light absorbed by the fog) and
-        // out-scattering (amount of light the fog scattered away).
-        let sample_attenuation = exp(-step_size_world * density * (absorption + scattering));
-
-        // Process absorption and out-scattering.
-        background_alpha *= sample_attenuation;
-        accumulated_color += sample_color * background_alpha;
-    }
-
-    // We're done! Return the color with alpha so it can be blended onto the
-    // render target.
-    accumulated_color += ambient_color * ambient_intensity * fog_color *
-        (scattering / (absorption + scattering)) * (1.0 - background_alpha);
-    return vec4(accumulated_color, 1.0 - background_alpha);
-}
-
-fn fetch_point_shadow_without_normal(light_id: u32, frag_position: vec4<f32>, frag_coord_xy: vec2<f32>) -> f32 {
-    let light = &clustered_lights.data[light_id];
-
-    // because the shadow maps align with the axes and the frustum planes are at 45 degrees
-    // we can get the worldspace depth by taking the largest absolute axis
-    let surface_to_light = (*light).position_radius.xyz - frag_position.xyz;
-    let surface_to_light_abs = abs(surface_to_light);
-    let distance_to_light = max(surface_to_light_abs.x, max(surface_to_light_abs.y, surface_to_light_abs.z));
-
-    // The normal bias here is already scaled by the texel size at 1 world unit from the light.
-    // The texel size increases proportionally with distance from the light so multiplying by
-    // distance to light scales the normal bias to the texel size at the fragment distance.
-    let depth_offset = (*light).shadow_depth_bias * normalize(surface_to_light.xyz);
-    let offset_position = frag_position.xyz + depth_offset;
-
-    // similar largest-absolute-axis trick as above, but now with the offset fragment position
-    let frag_ls = offset_position.xyz - (*light).position_radius.xyz;
-    let abs_position_ls = abs(frag_ls);
-    let major_axis_magnitude = max(abs_position_ls.x, max(abs_position_ls.y, abs_position_ls.z));
-
-    // NOTE: These simplifications come from multiplying:
-    // projection * vec4(0, 0, -major_axis_magnitude, 1.0)
-    // and keeping only the terms that have any impact on the depth.
-    // Projection-agnostic approach:
-    let zw = -major_axis_magnitude * (*light).light_custom_data.xy + (*light).light_custom_data.zw;
-    let depth = zw.x / zw.y;
-
-    // Do the lookup, using HW PCF and comparison. Cubemaps assume a left-handed coordinate space,
-    // so we have to flip the z-axis when sampling.
-    let flip_z = vec3(1.0, 1.0, -1.0);
-    return sample_shadow_cubemap(frag_ls * flip_z, distance_to_light, depth, light_id, frag_coord_xy);
-}
-
-fn fetch_spot_shadow_without_normal(light_id: u32, frag_position: vec4<f32>, frag_coord_xy: vec2<f32>) -> f32 {
-    let light = &clustered_lights.data[light_id];
-
-    let surface_to_light = (*light).position_radius.xyz - frag_position.xyz;
-
-    // construct the light view matrix
-    var spot_dir = vec3<f32>((*light).light_custom_data.x, 0.0, (*light).light_custom_data.y);
-    // reconstruct spot dir from x/z and y-direction flag
-    spot_dir.y = sqrt(max(0.0, 1.0 - spot_dir.x * spot_dir.x - spot_dir.z * spot_dir.z));
-    if (((*light).flags & POINT_LIGHT_FLAGS_SPOT_LIGHT_Y_NEGATIVE) != 0u) {
-        spot_dir.y = -spot_dir.y;
-    }
-
-    // view matrix z_axis is the reverse of transform.forward()
-    let fwd = -spot_dir;
-    let offset_position =
-        -surface_to_light
-        + ((*light).shadow_depth_bias * normalize(surface_to_light));
-
-    let light_inv_rot = orthonormalize(fwd);
-
-    // because the matrix is a pure rotation matrix, the inverse is just the transpose, and to calculate
-    // the product of the transpose with a vector we can just post-multiply instead of pre-multiplying.
-    // this allows us to keep the matrix construction code identical between CPU and GPU.
-    let projected_position = offset_position * light_inv_rot;
-
-    // divide xy by perspective matrix "f" and by -projected.z (projected.z is -projection matrix's w)
-    // to get ndc coordinates
-    let f_div_minus_z = 1.0 / ((*light).spot_light_tan_angle * -projected_position.z);
-    let shadow_xy_ndc = projected_position.xy * f_div_minus_z;
-    // convert to uv coordinates
-    let shadow_uv = shadow_xy_ndc * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5, 0.5);
-
-    // 0.1 must match POINT_LIGHT_NEAR_Z
-    let depth = 0.1 / -projected_position.z;
-
-    return sample_shadow_map(
-        shadow_uv,
-        depth,
-        i32(light_id) + lights.spot_light_shadowmap_offset,
-        frag_coord_xy,
-        SPOT_SHADOW_TEXEL_SIZE
-    );
-}
-
-@if(ATMOSPHERE)
-fn sample_transmittance_lut(r: f32, mu: f32) -> vec3<f32> {
-    let uv = transmittance_lut_r_mu_to_uv(atmosphere, r, mu);
-    return textureSampleLevel(
-        atmosphere_transmittance_texture,
-        atmosphere_transmittance_sampler, uv, 0.0).rgb;
+    let opacity = 1.0 - beam;
+    let ambient = volumetric_fog.ambient_color * volumetric_fog.ambient_intensity * albedo();
+    return vec4f(radiance + ambient * opacity, opacity);
 }

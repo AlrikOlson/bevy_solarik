@@ -82,7 +82,9 @@ pub use render::*;
 pub use ssao::*;
 pub use ssr::*;
 pub use transmission::*;
-pub use volumetric_fog::{VolumetricFogPass, VolumetricFogPlugin};
+#[cfg(feature = "graphics_debug")]
+pub use volumetric_fog::FogPassTimestamps;
+pub use volumetric_fog::{FogScattering, VolumetricFogPass, VolumetricFogPlugin};
 
 /// The PBR prelude.
 ///

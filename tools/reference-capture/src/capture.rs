@@ -80,6 +80,10 @@ mod volume_tests;
 mod fog_transport_tests;
 
 #[cfg(test)]
+#[path = "furnace_playback.rs"]
+mod furnace_playback;
+
+#[cfg(test)]
 #[path = "mirror_tests.rs"]
 mod mirror_tests;
 

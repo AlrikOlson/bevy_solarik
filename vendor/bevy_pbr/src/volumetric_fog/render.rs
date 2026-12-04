@@ -3,7 +3,10 @@
 use core::array;
 
 use bevy_asset::{AssetId, AssetServer, Handle, load_embedded_asset};
-use bevy_camera::Camera3d;
+use bevy_camera::{
+    Camera3d,
+    primitives::{Aabb, Frustum},
+};
 use bevy_color::ColorToComponents as _;
 use bevy_derive::{Deref, DerefMut};
 use bevy_ecs::{
@@ -15,7 +18,7 @@ use bevy_ecs::{
 };
 use bevy_image::Image;
 use bevy_light::{FogVolume, VolumetricFog, VolumetricLight};
-use bevy_math::{Affine3A, Mat4, Vec3, Vec3A, vec4};
+use bevy_math::{Affine3A, Mat4, Vec3, vec4};
 use bevy_mesh::{Mesh, MeshVertexBufferLayoutRef};
 use bevy_render::{
     Extract,
@@ -46,7 +49,10 @@ use bitflags::bitflags;
 
 use crate::{MeshPipelineViewLayoutKey, MeshPipelineViewLayouts, MeshViewBindGroup, ViewKeyCache};
 
-use super::FogAssets;
+use super::{
+    FogAssets, FogScattering,
+    light_grid::{FogPassTimestamps, GRID_FORMAT, GRID_SIDE, GridLayouts, ViewLightGrid},
+};
 
 bitflags! {
     /// Flags that describe the bind group layout used to render volumetric fog.
@@ -87,6 +93,8 @@ pub struct VolumetricFogPipeline {
     volumetric_view_bind_group_layouts:
         [BindGroupLayoutDescriptor; VOLUMETRIC_FOG_BIND_GROUP_LAYOUT_COUNT],
 
+    pub(super) grids: GridLayouts,
+
     // The shader asset handle.
     shader: Handle<Shader>,
 }
@@ -96,9 +104,24 @@ pub struct VolumetricFogPipeline {
 pub struct ViewVolumetricFogPipelines {
     /// The render pipeline that we use when no density texture is present, and
     /// the density distribution is uniform.
-    pub textureless: CachedRenderPipelineId,
+    textureless: FogPipelines,
     /// The regular and sparse textured variants, in that order.
-    pub textured: [Option<CachedRenderPipelineId>; 2],
+    textured: [Option<FogPipelines>; 2],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FogPipelines {
+    view: CachedRenderPipelineId,
+    inject: Option<CachedRenderPipelineId>,
+    scatter: Option<CachedRenderPipelineId>,
+}
+
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+enum FogStage {
+    Raymarched,
+    Cached,
+    Inject { second_order: bool },
+    Scatter,
 }
 
 /// Identifies a single specialization of the volumetric fog shader.
@@ -119,6 +142,7 @@ pub struct VolumetricFogPipelineKey {
 
     /// The volumetric fog has a 3D voxel density texture.
     density: FogDensity,
+    stage: FogStage,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -139,6 +163,7 @@ pub struct VolumetricFogUniform {
 
     /// The transform from world space to 3D density texture UVW space.
     uvw_from_world: Mat4,
+    world_from_uvw: Mat4,
 
     fog_color: Vec3,
     light_tint: Vec3,
@@ -146,8 +171,7 @@ pub struct VolumetricFogUniform {
     ambient_intensity: f32,
     step_count: u32,
 
-    /// The radius of a sphere that bounds the fog volume in view space.
-    bounding_radius: f32,
+    grid_side: u32,
 
     absorption: f32,
     scattering: f32,
@@ -164,6 +188,12 @@ pub struct VolumetricFogUniform {
 #[derive(Component, Deref, DerefMut)]
 pub struct ViewVolumetricFog(Vec<ViewFogVolume>);
 
+impl ViewVolumetricFog {
+    pub(super) fn has_scattering(&self) -> bool {
+        self.iter().any(|volume| volume.scattering)
+    }
+}
+
 /// Information that the render world needs to maintain about each fog volume.
 pub struct ViewFogVolume {
     /// The 3D voxel density texture for this volume, if present.
@@ -173,6 +203,7 @@ pub struct ViewFogVolume {
     uniform_buffer_offset: u32,
     /// Draw the projected cube when its front faces survive near-plane clipping.
     use_hull: bool,
+    scattering: bool,
 }
 
 /// The GPU buffer that stores the [`VolumetricFogUniform`] data.
@@ -183,6 +214,7 @@ pub fn init_volumetric_fog_pipeline(
     mut commands: Commands,
     mesh_view_layouts: Res<MeshPipelineViewLayouts>,
     asset_server: Res<AssetServer>,
+    device: Res<RenderDevice>,
 ) {
     // Create the bind group layout entries common to all bind group
     // layouts.
@@ -229,6 +261,7 @@ pub fn init_volumetric_fog_pipeline(
     });
 
     commands.insert_resource(VolumetricFogPipeline {
+        grids: GridLayouts::new(&device),
         mesh_view_layouts: mesh_view_layouts.clone(),
         volumetric_view_bind_group_layouts: bind_group_layouts,
         shader: load_embedded_asset!(asset_server.as_ref(), "volumetric_fog.wesl"),
@@ -239,16 +272,16 @@ pub fn init_volumetric_fog_pipeline(
 /// from the main world to the render world.
 pub fn extract_volumetric_fog(
     mut commands: Commands,
-    view_targets: Extract<Query<(RenderEntity, &VolumetricFog)>>,
+    view_targets: Extract<Query<(RenderEntity, &VolumetricFog, Option<&FogScattering>)>>,
     fog_volumes: Extract<Query<(RenderEntity, &FogVolume, &GlobalTransform)>>,
     volumetric_lights: Extract<Query<(RenderEntity, &VolumetricLight)>>,
 ) {
     // A purely absorbing medium still obscures the background without a volumetric light.
-    for (entity, volumetric_fog) in view_targets.iter() {
+    for (entity, volumetric_fog, scattering) in view_targets.iter() {
         commands
             .get_entity(entity)
             .expect("Volumetric fog entity wasn't synced.")
-            .insert(*volumetric_fog);
+            .insert((*volumetric_fog, scattering.copied().unwrap_or_default()));
     }
 
     for (entity, fog_volume, fog_transform) in fog_volumes.iter() {
@@ -267,13 +300,16 @@ pub fn extract_volumetric_fog(
     }
 }
 
-pub fn volumetric_fog(
+pub(super) fn volumetric_fog(
     view: ViewQuery<(
         &ViewTarget,
         &ViewDepthStencilTexture,
         &ViewVolumetricFogPipelines,
         &ViewVolumetricFog,
         &MeshViewBindGroup,
+        Option<&ViewLightGrid>,
+        Option<&FogPassTimestamps>,
+        &VolumetricFog,
         &Msaa,
     )>,
     pipeline_cache: Res<PipelineCache>,
@@ -291,6 +327,9 @@ pub fn volumetric_fog(
         view_volumetric_lighting_pipelines,
         view_fog_volumes,
         view_bind_group,
+        grid,
+        timer,
+        _,
         msaa,
     ) = view.into_inner();
 
@@ -299,11 +338,15 @@ pub fn volumetric_fog(
     else {
         return;
     };
-    let textureless_pipeline =
-        pipeline_cache.get_render_pipeline(view_volumetric_lighting_pipelines.textureless);
-    let [regular, sparse] = view_volumetric_lighting_pipelines
-        .textured
-        .map(|id| id.and_then(|id| pipeline_cache.get_render_pipeline(id)));
+    let Some(depth_view) = view_depth_texture
+        .attachment
+        .depth_stencil_views()
+        .depth_only_view()
+    else {
+        return;
+    };
+    let timer = timer.filter(|_| view_fog_volumes.len() == 1);
+    let [regular, sparse] = view_volumetric_lighting_pipelines.textured;
 
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
@@ -313,15 +356,6 @@ pub fn volumetric_fog(
     command_encoder.push_debug_group("volumetric_lighting");
 
     for view_fog_volume in view_fog_volumes.iter() {
-        let Some(depth_view) = view_depth_texture
-            .attachment
-            .depth_stencil_views()
-            .depth_only_view()
-        else {
-            time_span.end(ctx.command_encoder());
-            return;
-        };
-
         // If the camera is outside the fog volume, pick the cube mesh;
         // otherwise, pick the plane mesh. In the latter case we'll be
         // effectively rendering a full-screen quad.
@@ -341,18 +375,32 @@ pub fn volumetric_fog(
 
         // Both textured variants produce the same pixels. Keep drawing with a ready variant
         // while a live density edit requests a different one.
-        let pipeline = match density_image {
-            Some(image) if image.sparse_red_volume => sparse.or(regular),
-            Some(_) => regular.or(sparse),
-            None => textureless_pipeline,
+        let choices = match density_image {
+            Some(image) if image.sparse_red_volume => [sparse, regular],
+            Some(_) => [regular, sparse],
+            None => [Some(view_volumetric_lighting_pipelines.textureless), None],
         };
-        let Some(pipeline) = pipeline else { continue };
+        let ready = |id| pipeline_cache.get_render_pipeline(id);
+        let Some((ids, pipeline, inject, scatter)) =
+            choices.into_iter().flatten().find_map(|ids| {
+                let pipeline = ready(ids.view)?;
+                let inject = ids.inject.and_then(ready);
+                let scatter = ids.scatter.and_then(ready);
+                (ids.inject.is_none() || inject.is_some()).then_some(())?;
+                (ids.scatter.is_none() || scatter.is_some())
+                    .then_some((ids, pipeline, inject, scatter))
+            })
+        else {
+            continue;
+        };
+        if ids.inject.is_some() && grid.is_none() {
+            continue;
+        }
 
         // This should always succeed, but if the asset was unloaded don't
         // panic.
         let Some(render_mesh) = render_meshes.get(&mesh_handle) else {
-            time_span.end(ctx.command_encoder());
-            return;
+            continue;
         };
 
         // Create the bind group for the view.
@@ -388,6 +436,20 @@ pub fn volumetric_fog(
             &bind_group_entries,
         );
 
+        if view_fog_volume.scattering
+            && let Some(inject) = inject
+        {
+            grid.unwrap().illuminate(
+                &mut ctx,
+                inject,
+                scatter,
+                view_bind_group,
+                &volumetric_view_bind_group,
+                view_fog_volume.uniform_buffer_offset,
+                timer,
+            );
+        }
+
         let render_pass_descriptor = RenderPassDescriptor {
             label: Some("volumetric lighting pass"),
             color_attachments: &[Some(RenderPassColorAttachment {
@@ -400,7 +462,7 @@ pub fn volumetric_fog(
                 },
             })],
             depth_stencil_attachment: None,
-            timestamp_writes: None,
+            timestamp_writes: timer.and_then(|t| t.pair(0)),
             occlusion_query_set: None,
             multiview_mask: None,
         };
@@ -417,6 +479,12 @@ pub fn volumetric_fog(
             &volumetric_view_bind_group,
             &[view_fog_volume.uniform_buffer_offset],
         );
+
+        if let Some(grid) = grid
+            && ids.inject.is_some()
+        {
+            render_pass.set_bind_group(2, &grid.sampled, &[]);
+        }
 
         // Draw elements or arrays, as appropriate.
         match &render_mesh.buffer_info {
@@ -503,46 +571,78 @@ impl SpecializedRenderPipeline for VolumetricFogPipeline {
         let layout = self
             .mesh_view_layouts
             .get_view_layout(key.mesh_pipeline_view_key);
-        let layout = vec![
-            layout.main_layout,
-            volumetric_view_bind_group_layout.clone(),
-        ];
+        let mut layout = vec![layout.main_layout, volumetric_view_bind_group_layout];
+        let vertex_entry = match key.stage {
+            FogStage::Raymarched | FogStage::Cached => "vertex",
+            _ => "grid_vertex",
+        };
+        let fragment_entry = match key.stage {
+            FogStage::Raymarched => "fragment",
+            FogStage::Cached => {
+                shader_defs.push("CACHED_FOG".into());
+                layout.push(self.grids.sampled.clone());
+                "fragment"
+            }
+            FogStage::Inject { second_order } => {
+                shader_defs.push("FOG_INJECTION".into());
+                layout.push(self.grids.emitters.clone());
+                if second_order {
+                    shader_defs.push("SECOND_ORDER".into());
+                }
+                "inject"
+            }
+            FogStage::Scatter => {
+                layout.push(self.grids.scatter.clone());
+                "scatter"
+            }
+        };
 
+        let targets = match key.stage {
+            FogStage::Inject { second_order } => {
+                vec![Some(GRID_FORMAT.into()); 1 + usize::from(second_order)]
+            }
+            FogStage::Scatter => vec![Some(GRID_FORMAT.into())],
+            _ => vec![Some(ColorTargetState {
+                format: key.target_format,
+                blend: Some(BlendState {
+                    color: BlendComponent {
+                        src_factor: BlendFactor::One,
+                        dst_factor: BlendFactor::OneMinusSrcAlpha,
+                        operation: BlendOperation::Add,
+                    },
+                    alpha: BlendComponent {
+                        src_factor: BlendFactor::Zero,
+                        dst_factor: BlendFactor::One,
+                        operation: BlendOperation::Add,
+                    },
+                }),
+                write_mask: ColorWrites::ALL,
+            })],
+        };
+        let draws_hull = matches!(key.stage, FogStage::Cached | FogStage::Raymarched);
         RenderPipelineDescriptor {
-            label: Some("volumetric lighting pipeline".into()),
+            label: Some(format!("volumetric fog {fragment_entry}").into()),
             layout,
             vertex: VertexState {
                 shader: self.shader.clone(),
                 shader_defs: shader_defs.clone(),
-                buffers: vec![vertex_format],
+                entry_point: Some(vertex_entry.into()),
+                buffers: if draws_hull {
+                    vec![vertex_format]
+                } else {
+                    vec![]
+                },
                 ..default()
             },
             primitive: PrimitiveState {
-                cull_mode: Some(Face::Back),
+                cull_mode: draws_hull.then_some(Face::Back),
                 ..default()
             },
             fragment: Some(FragmentState {
                 shader: self.shader.clone(),
                 shader_defs,
-                targets: vec![Some(ColorTargetState {
-                    format: key.target_format,
-                    // Blend on top of what's already in the framebuffer. Doing
-                    // the alpha blending with the hardware blender allows us to
-                    // avoid having to use intermediate render targets.
-                    blend: Some(BlendState {
-                        color: BlendComponent {
-                            src_factor: BlendFactor::One,
-                            dst_factor: BlendFactor::OneMinusSrcAlpha,
-                            operation: BlendOperation::Add,
-                        },
-                        alpha: BlendComponent {
-                            src_factor: BlendFactor::Zero,
-                            dst_factor: BlendFactor::One,
-                            operation: BlendOperation::Add,
-                        },
-                    }),
-                    write_mask: ColorWrites::ALL,
-                })],
+                entry_point: Some(fragment_entry.into()),
+                targets,
                 ..default()
             }),
             ..default()
@@ -558,12 +658,17 @@ pub fn prepare_volumetric_fog_pipelines(
     volumetric_lighting_pipeline: Res<VolumetricFogPipeline>,
     fog_assets: Res<FogAssets>,
     view_targets: Query<
-        (Entity, &ExtractedView, Option<&ViewVolumetricFogPipelines>),
+        (
+            Entity,
+            &ExtractedView,
+            &FogScattering,
+            &ViewVolumetricFog,
+            Option<&ViewVolumetricFogPipelines>,
+        ),
         With<VolumetricFog>,
     >,
     meshes: Res<RenderAssets<RenderMesh>>,
     view_key_cache: Res<ViewKeyCache>,
-    fog_volumes: Query<&FogVolume>,
     images: Res<RenderAssets<GpuImage>>,
 ) {
     let Some(plane_mesh) = meshes.get(&fog_assets.plane_mesh) else {
@@ -574,55 +679,68 @@ pub fn prepare_volumetric_fog_pipelines(
     if view_targets.is_empty() {
         return;
     }
-    let mut requested = [false; 2];
-    for texture in fog_volumes
-        .iter()
-        .filter_map(|fog| fog.density_texture.as_ref())
-        .filter_map(|handle| images.get(handle.id()))
-    {
-        requested[usize::from(texture.sparse_red_volume)] = true;
-    }
-    // Warm the ordinary textured pipeline for a volume whose image is still loading.
-    if !requested[1] {
-        requested[0] = true;
-    }
-    for (entity, view, previous) in view_targets.iter() {
+    for (entity, view, mode, volumes, previous) in view_targets.iter() {
+        if volumes.is_empty() {
+            continue;
+        }
+        let mut requested = [false; 2];
+        for id in volumes.iter().filter_map(|v| v.density_texture) {
+            let sparse = images.get(id).is_some_and(|image| image.sparse_red_volume);
+            requested[usize::from(sparse)] = true;
+        }
         let Some(mesh_pipeline_key) = view_key_cache.get(&view.retained_view_entity) else {
             continue;
         };
 
-        // Specialize the pipeline.
-        let textureless_pipeline_key = VolumetricFogPipelineKey {
-            mesh_pipeline_view_key: (*mesh_pipeline_key).into(),
-            vertex_buffer_layout: plane_mesh.layout.clone(),
-            target_format: view.target_format,
-            density: FogDensity::Uniform,
+        let cached = volumes.has_scattering() && *mode != FogScattering::Raymarched;
+        let second_order = *mode == FogScattering::SecondOrder;
+        let mut specialize = |density, stage| {
+            pipelines.specialize(
+                &pipeline_cache,
+                &volumetric_lighting_pipeline,
+                VolumetricFogPipelineKey {
+                    mesh_pipeline_view_key: (*mesh_pipeline_key).into(),
+                    vertex_buffer_layout: plane_mesh.layout.clone(),
+                    target_format: view.target_format,
+                    density,
+                    stage,
+                },
+            )
         };
-        let textureless_pipeline_id = pipelines.specialize(
-            &pipeline_cache,
-            &volumetric_lighting_pipeline,
-            textureless_pipeline_key.clone(),
-        );
+        let mut for_density = |density| {
+            let grid_density = if density == FogDensity::Sparse {
+                FogDensity::Textured
+            } else {
+                density
+            };
+            FogPipelines {
+                view: specialize(
+                    density,
+                    if cached {
+                        FogStage::Cached
+                    } else {
+                        FogStage::Raymarched
+                    },
+                ),
+                inject: cached.then(|| specialize(grid_density, FogStage::Inject { second_order })),
+                scatter: (cached && second_order)
+                    .then(|| specialize(grid_density, FogStage::Scatter)),
+            }
+        };
+        let textureless = for_density(FogDensity::Uniform);
         let mut textured = previous
-            .filter(|old| old.textureless == textureless_pipeline_id)
+            .filter(|old| old.textureless == textureless)
             .map_or([None; 2], |old| old.textured);
         for (index, density) in [FogDensity::Textured, FogDensity::Sparse]
             .into_iter()
             .enumerate()
         {
             if requested[index] && textured[index].is_none() {
-                textured[index] = Some(pipelines.specialize(
-                    &pipeline_cache,
-                    &volumetric_lighting_pipeline,
-                    VolumetricFogPipelineKey {
-                        density,
-                        ..textureless_pipeline_key.clone()
-                    },
-                ));
+                textured[index] = Some(for_density(density));
             }
         }
         let next = ViewVolumetricFogPipelines {
-            textureless: textureless_pipeline_id,
+            textureless,
             textured,
         };
         if previous != Some(&next) {
@@ -636,7 +754,7 @@ pub fn prepare_volumetric_fog_uniforms(
     mut commands: Commands,
     mut volumetric_lighting_uniform_buffer: ResMut<VolumetricFogUniformBuffer>,
     images: Res<RenderAssets<GpuImage>>,
-    view_targets: Query<(Entity, &ExtractedView, &VolumetricFog)>,
+    view_targets: Query<(Entity, &ExtractedView, &VolumetricFog, Option<&Frustum>)>,
     fog_volumes: Query<(Entity, &FogVolume, &GlobalTransform)>,
     render_device: Res<RenderDevice>,
     render_queue: Res<RenderQueue>,
@@ -646,7 +764,7 @@ pub fn prepare_volumetric_fog_uniforms(
         return;
     }
     if fog_volumes.is_empty() {
-        for (view, _, _) in &view_targets {
+        for (view, _, _, _) in &view_targets {
             commands.entity(view).remove::<ViewVolumetricFog>();
         }
         return;
@@ -654,7 +772,12 @@ pub fn prepare_volumetric_fog_uniforms(
     // Do this up front to avoid O(n^2) matrix inversion.
     local_from_world_matrices.clear();
     for (_, _, fog_transform) in fog_volumes.iter() {
-        local_from_world_matrices.push(fog_transform.affine().inverse());
+        let affine = fog_transform.affine();
+        local_from_world_matrices.push(if affine.matrix3.determinant() != 0.0 {
+            affine.inverse()
+        } else {
+            Affine3A::NAN
+        });
     }
 
     let uniform_count = view_targets.iter().len() * local_from_world_matrices.len();
@@ -665,8 +788,9 @@ pub fn prepare_volumetric_fog_uniforms(
         return;
     };
 
-    for (view_entity, extracted_view, volumetric_fog) in view_targets.iter() {
-        let world_from_view = extracted_view.world_from_view.affine();
+    let bounds = Aabb::from_min_max(Vec3::splat(-0.5), Vec3::splat(0.5));
+    for (view_entity, extracted_view, volumetric_fog, frustum) in view_targets.iter() {
+        let view_from_world = extracted_view.world_from_view.affine().inverse();
         let near_z = extracted_view
             .clip_from_view
             .inverse()
@@ -675,7 +799,7 @@ pub fn prepare_volumetric_fog_uniforms(
 
         let mut view_fog_volumes = vec![];
 
-        for ((_, fog_volume, _), local_from_world) in
+        for ((_, fog_volume, transform), local_from_world) in
             fog_volumes.iter().zip(local_from_world_matrices.iter())
         {
             if fog_volume.density_factor <= 0.0
@@ -683,37 +807,45 @@ pub fn prepare_volumetric_fog_uniforms(
             {
                 continue;
             }
-            // Calculate the transforms to and from 1×1×1 local space.
-            let local_from_view = *local_from_world * world_from_view;
-            let view_from_local = local_from_view.inverse();
+            let world_from_local = transform.affine();
+            // A medium between the eye and its near plane can still scatter into view.
+            if !local_from_world.is_finite()
+                || frustum
+                    .is_some_and(|f| !f.intersects_obb(&bounds, &world_from_local, false, false))
+            {
+                continue;
+            }
+            let view_from_local = view_from_world * world_from_local;
 
             // Clipping the cube's front faces can leave a hole even when the eye is just
             // outside the medium. A fullscreen quad lets the shader clip those rays itself.
             let axes = view_from_local.matrix3;
             let radius_z = 0.5 * (axes.x_axis.z.abs() + axes.y_axis.z.abs() + axes.z_axis.z.abs());
             let center_z = view_from_local.translation.z;
-            let use_hull = center_z + radius_z < near_z || center_z - radius_z > 0.0;
+            if center_z - radius_z >= 0.0 {
+                continue;
+            }
+            let use_hull = center_z + radius_z < near_z;
             let hull_clip_from_local = if use_hull {
                 extracted_view.clip_from_view * Mat4::from(view_from_local)
             } else {
                 Mat4::from_translation(Vec3::Z)
             };
 
-            // Calculate the radius of the sphere that bounds the fog volume.
-            let bounding_radius = view_from_local
-                .transform_vector3a(Vec3A::splat(0.5))
-                .length();
+            let world_from_uvw =
+                Mat4::from(world_from_local) * Mat4::from_translation(Vec3::splat(-0.5));
 
             // Write out our uniform.
             let uniform_buffer_offset = writer.write(&VolumetricFogUniform {
                 clip_from_local: hull_clip_from_local,
                 uvw_from_world: UVW_FROM_LOCAL * *local_from_world,
+                world_from_uvw,
                 fog_color: fog_volume.fog_color.to_linear().to_vec3(),
                 light_tint: fog_volume.light_tint.to_linear().to_vec3(),
                 ambient_color: volumetric_fog.ambient_color.to_linear().to_vec3(),
                 ambient_intensity: volumetric_fog.ambient_intensity,
                 step_count: volumetric_fog.step_count,
-                bounding_radius,
+                grid_side: GRID_SIDE,
                 absorption: fog_volume.absorption,
                 scattering: fog_volume.scattering,
                 density: fog_volume.density_factor,
@@ -731,6 +863,7 @@ pub fn prepare_volumetric_fog_uniforms(
             view_fog_volumes.push(ViewFogVolume {
                 uniform_buffer_offset,
                 use_hull,
+                scattering: fog_volume.scattering > 0.0,
                 density_texture: fog_volume.density_texture.as_ref().map(Handle::id),
             });
         }

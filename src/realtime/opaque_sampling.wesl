@@ -77,6 +77,12 @@ fn compatible(pixel: vec2u, anchor: vec2u) -> bool {
     if length(wo-other_wo) + 2.0*length(normal-other_normal) >= 0.5*slope { return false; }
     let span = 2.0 * abs((view.clip_from_world * vec4f(position,1.0)).w) / (size.y * abs(view.clip_from_view[1][1]));
     let delta = point - position;
+    if view.clip_from_view[3].w != 0.0 {
+        // A wide parallel view can span a large distance on the same plane.
+        // Bound the world-space donor separation by the receiver depth and lobe width.
+        let eye_depth = abs((view.view_from_world * vec4f(position, 1.0)).z);
+        if length(delta) > (slope / 16.0) * eye_depth { return false; }
+    }
     let incidence = max(0.1, abs(dot(normal, wo)));
     if length(delta) * incidence > 2.0 * (1.0 + distance(vec2f(pixel), vec2f(anchor))) * span { return false; }
     let tolerance = max(0.25 * span, 1e-6);
@@ -134,6 +140,14 @@ fn classify(pixel: vec2u, size: vec2u, stride: u32, phase: vec2u) -> u32 {
     }
     // A sharp lobe owns its native sample; none of the coarse anchors can serve it.
     if (material.r >> 24u) <= 38u { return 0u; }
+    if view.clip_from_view[3].w != 0.0 {
+        // Parallel rays share a pair along one axis. Rotate the axis and the paid
+        // sample over four frames so either side of a moving shadow gets a native ray.
+        let axis = select(vec2u(1, 0), vec2u(0, 1), (constants.render_frame & 1u) != 0u);
+        let anchor = min((pixel & ~axis) + axis * ((constants.render_frame >> 1u) & 1u), size - 1u);
+        if compatible(pixel, anchor) { return 1u + anchor.x + anchor.y * size.x; }
+        return 0u;
+    }
     var address = coarse_source(pixel, stride, phase, size);
     if address == 0u && stride >= 4u {
         let fine = stride / 2u;

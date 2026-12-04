@@ -1,6 +1,6 @@
 import bevy_pbr::volumetric_fog::transmission::{unit_box_interval, mean_density};
 import bevy_solarik::scene::dielectric::medium_transmission;
-import bevy_solarik::scene::raytracing_scene_bindings::sky_light;
+import bevy_solarik::scene::raytracing_scene_bindings::{sky_light, sample_sky, ray_max_distance};
 
 import bevy_solarik::scene::texture_bindings::{density_images, samplers};
 
@@ -32,4 +32,12 @@ fn fog_transmission(origin: vec3f, direction: vec3f, limit: f32) -> f32 {
 
 fn segment_transmission(medium: vec4f, origin: vec3f, direction: vec3f, metres: f32) -> vec3f {
     return medium_transmission(medium, metres) * fog_transmission(origin, direction, metres);
+}
+
+// An escaped ray carries only its environment radiance. A black sky needs no
+// traversal of the intervening density field or solid medium.
+fn sky_through_segment(medium: vec4f, origin: vec3f, direction: vec3f) -> vec3f {
+    let sky = sample_sky(direction);
+    if all(sky == vec3f(0.0)) { return sky; }
+    return segment_transmission(medium, origin, direction, ray_max_distance()) * sky;
 }

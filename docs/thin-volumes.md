@@ -73,7 +73,7 @@ Place a Bevy `FogVolume` between a lamp and a matte surface, or between a mirror
 
 The upper row looks at a luminous panel through an angled mirror. In the lower row a directional light crosses an offset plume before reaching the receiver. Each row uses one exposure for all three images. The brightness-weighted centre of the shadow moves 475 pixels at 1080p when the game moves the volume 0.8 m. Both the shadow and the reflection responded to a density edit on the first completed frame.
 
-A uniform one-metre slab and a field whose density rises with the cube of height both transmit about 0.368 through the whole column. From halfway inside, the uniform slab transmits 0.607 and the cubic field transmits 0.939. Both Solarik renderers reproduced these differences, an oblique shadow and a reflected column across 112 comparisons with Blender Cycles. The largest absolute difference was 0.000741 on a scale from zero to one. These measurements cover extinction. Light scattered back toward the camera inside the smoke, including light that scatters several times, calls for a separate comparison. [Editable scene](../tools/reference-capture/src/fog_transport_tests.rs) · [Cycles controls](../tools/reference-capture/validation/furnace_transmission.py) · [Compare the two outputs](../tools/reference-capture/validation/compare_fog_paths.py).
+A uniform one-metre slab and a field whose density rises with the cube of height both transmit about 0.368 through the whole column. From halfway inside, the uniform slab transmits 0.607 and the cubic field transmits 0.939. Both Solarik renderers reproduced these differences, an oblique shadow and a reflected column across 112 comparisons with Blender Cycles. The largest absolute difference was 0.000741 on a scale from zero to one. These measurements cover extinction along a finite path. [Editable scene](../tools/reference-capture/src/fog_transport_tests.rs) · [Cycles controls](../tools/reference-capture/validation/furnace_transmission.py) · [Compare the two outputs](../tools/reference-capture/validation/compare_fog_paths.py).
 
 ```sh
 SOLARIK_TRANSMISSION_CAPTURE="$PWD/target/fog-transmission" \
@@ -89,3 +89,31 @@ SOLARIK_TRANSMISSION_WIDTH=1920 SOLARIK_TRANSMISSION_PATH=shadow \
 On Apple M5 Max Metal, the two 1080p release trials took **11.15 and 24.07 ms p99** for a moving receiver shadow and **9.40 and 5.24 ms p99** for the moving reflection. The matched receiver in clear air took 10.51 and 22.19 ms p99. Peak device allocation was 656.42 MiB for each one-camera scene. At 720p, the moving shadow took 17.03 and 25.05 ms p99, and the moving reflection took 20.05 and 7.69 ms p99. The slower 720p static shadow took 37.41 ms. These are completed game frames on a shared workstation.
 
 Use `SOLARIK_TRANSMISSION_PATH=mirror` for the reflected column. Each replay has 121 clear, 121 static, and 121 moving GPU-completed frames. The image captures and allocation reads fall outside the frame timer.
+
+## Light a plume from within
+
+Put `VolumetricLight` on a shadow-map point, spot or directional light and `VolumetricFog` on the game camera. As a lamp crosses a dense plume, smoke between the lamp and the visible part of the plume dims the direct beam. The camera reuses light sampled on a 32³ grid for each visible volume. The grid is refreshed when the game draws the frame, so moving the lamp or scrolling the density texture changes the light immediately.
+
+Enable a second scattering event to let nearby illuminated smoke fill the dark side of the plume. This example uses the existing fog component and camera.
+
+```rust
+use bevy::{light::VolumetricFog, pbr::FogScattering, prelude::*};
+
+fn light_the_smoke(mut commands: Commands, cameras: Query<Entity, With<VolumetricFog>>) {
+    for camera in &cameras {
+        commands.entity(camera).insert(FogScattering::SecondOrder);
+    }
+}
+```
+
+`FogScattering::Single` is the default and uses 256 KiB of grid textures per active view. `SecondOrder` uses 768 KiB and approximates the extra scattering event as isotropic. `Raymarched` evaluates direct lighting at each camera sample and can resolve a sharp light change between grid points. A narrow light, a hard shadow edge or a strongly forward-scattering plume can reveal these differences. A second event covers one volume at a time.
+
+![Clear air, direct scattering, two scattering events and Blender Cycles at the same furnace door and camera positions](images/guides/furnace-scattering.png)
+
+With the door half open and the camera outside, the difference from the eight-bounce Cycles reference fell from 7.44% with direct light alone to 2.17% with two scattering events. Over all six poses, the direct grid differed from freshly traced light by at most 0.061% in the projected plume. Moving the lamp, opening the door, moving the figure or changing density updated the next completed frame. [Editable scene](../tools/reference-capture/src/furnace_playback.rs) · [Recreate the Cycles frames](../tools/reference-capture/validation/furnace_scattering.py) · [Compare the scene-linear images](../tools/reference-capture/validation/compare_furnace_scattering.py).
+
+On Apple M5 Max Metal, 16 matched native 1080p trials used one or three lights, with cameras inside and outside. Frame time at the 99th percentile fell from a median of **21.25 ms to 15.62 ms** when eligible orthographic surfaces shared ray lighting between adjacent pixels. Frames over 16.67 ms fell from 1,936 to 58 out of 1,936 edited frames. Both builds used the same smoke, moving geometry and light grid. All 12 full-resolution image comparisons stayed within 1.80% relative RGB L1. The denoised camera evaluates the surface and its coverage at every output pixel.
+
+Two 1080p trials still exceeded budget at 17.76 and 28.68 ms. All 16 corresponding 720p trials landed between 8.75 and 11.31 ms p99. Peak 1080p device allocation was 629.47 MiB. Switching fog on for the first time took 59.63–99.27 ms in the synchronous-pipeline harness. [Run the same game and timings](../tools/reference-capture/validation/time_furnace.py) · [Check edges and the thin heated strip](../tools/reference-capture/validation/compare_furnace_receivers.py).
+
+Four extra 1080p trials per build repeated the slow camera poses on a busy workstation. Including those trials, median p99 fell from 21.32 to 15.92 ms and frames over 16.67 ms fell from 2,420 to 501 of 2,420. Fourteen of the 20 new trials met the p99 target. The worst repeat reached 72.97 ms, against 96.37 ms with fully shaded receivers.

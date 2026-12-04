@@ -12,6 +12,10 @@ pub struct LightingGpuTimer {
 
 impl LightingGpuTimer {
     pub fn new(device: &RenderDevice, queue: &RenderQueue) -> Option<Self> {
+        Self::with_pairs(device, queue, 2)
+    }
+
+    pub fn with_pairs(device: &RenderDevice, queue: &RenderQueue, pairs: u32) -> Option<Self> {
         if !device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
             return None;
         }
@@ -19,12 +23,12 @@ impl LightingGpuTimer {
         let queries = device.create_query_set(&wgpu::QuerySetDescriptor {
             label: Some("Solarik pass timestamps"),
             ty: wgpu::QueryType::Timestamp,
-            count: 4,
+            count: pairs * 2,
         });
         let buffer = |label, usage| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
-                size: 32,
+                size: u64::from(pairs) * 16,
                 usage,
                 mapped_at_creation: false,
             })
@@ -53,7 +57,18 @@ impl LightingGpuTimer {
         queue: &RenderQueue,
         primary: bool,
     ) -> Result<[Option<f64>; 2]> {
-        let count = if primary { 4 } else { 2 };
+        let times = self.durations(device, queue, if primary { 2 } else { 1 })?;
+        Ok([times[0], times.get(1).copied().flatten()])
+    }
+
+    pub fn durations(
+        &self,
+        device: &RenderDevice,
+        queue: &RenderQueue,
+        pairs: u32,
+    ) -> Result<Vec<Option<f64>>> {
+        let count = pairs * 2;
+        assert!(count <= self.queries.count());
         let size = u64::from(count) * 8;
         let mut encoder = device.create_command_encoder(&Default::default());
         encoder.resolve_query_set(&self.queries, 0..count, &self.resolve, 0);
@@ -67,7 +82,7 @@ impl LightingGpuTimer {
         device.poll(wgpu::PollType::wait_indefinitely())?;
         receive.recv()??;
         let bytes = slice.get_mapped_range()?;
-        let mut times = [None; 2];
+        let mut times = vec![None; pairs as usize];
         for (slot, pair) in times.iter_mut().zip(bytes.as_chunks::<16>().0) {
             let first = u64::from_le_bytes(pair[..8].try_into()?);
             let last = u64::from_le_bytes(pair[8..].try_into()?);

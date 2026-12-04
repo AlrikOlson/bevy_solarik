@@ -551,7 +551,14 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         &pipelines.empty_visibility
     };
     let rate = super::denoise::lighting_cell_width(extracted_view.clip_from_view, s.view_size.y);
-    let sampling = if PRIMARY || rate == 1 {
+    // Parallel views have no angular ray separation. Share at most adjacent opaque
+    // receivers after testing their world-space footprint; optical paths keep their own rate.
+    let opaque_rate = if extracted_view.clip_from_view.w_axis.w != 0.0 {
+        2
+    } else {
+        rate
+    };
+    let sampling = if PRIMARY || opaque_rate == 1 {
         None
     } else {
         filtering.and_then(|history| {
@@ -994,7 +1001,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
             0,
             bytemuck::cast_slice(&[
                 frame_index,
-                visibility_flags | rate | (u32::from(mirror_pass.is_some()) << 27),
+                visibility_flags | opaque_rate | (u32::from(mirror_pass.is_some()) << 27),
                 render_frame,
                 0,
             ]),
@@ -1149,6 +1156,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
                 },
                 flags: shading_flags
                     | ((render_frame & 1) << 8)
+                    // Parallel rays retain their native filter footprint.
                     | (if sampling.is_some() { rate } else { 1 } << 16)
                     | (u32::from(mirror_pass.is_some()) << 27),
                 view: view_uniforms_binding,

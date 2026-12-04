@@ -76,11 +76,11 @@ fn sample_gi(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(global_inv
     let connection_distance = select(ray.t - RAY_T_MIN, ray_max_distance(), scene_hit_is_miss(ray));
     var pending = world_cache.active_cells_new_radiance[active_cell_id.x];
     pending.w = max(pending.w, connection_distance + 2.0 * RAY_T_MIN);
-    let transmission = trace_shadow_transmission_impl(geometry_data.world_position + geometry_data.world_normal * RAY_T_MIN, ray_direction, connection_distance, false).rgb;
+    var incoming = vec3f(0.0);
     if scene_hit_is_miss(ray) {
         // Escaped to the sky: cosine sampling turns radiance into irradiance
         // with a factor of pi, the same units the cached direct light is in.
-        pending = vec4(pending.rgb + transmission * PI * sample_sky(ray_direction), pending.w);
+        incoming = PI * sample_sky(ray_direction);
     } else if ray.t <= WORLD_CACHE_MAX_GI_RAY_DISTANCE {
 @if(RAY_MATERIAL_FOOTPRINTS) {
         let cone = advance_ray_cone(receiver_cone, ray.t);
@@ -91,8 +91,12 @@ fn sample_gi(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(global_inv
 }
         let cell_life = atomicLoad(&world_cache.life[cell_index]);
         let radiance = query_two_sided_world_cache_with_support(ray_hit.world_position, ray_hit.geometric_world_normal, ray_hit.material.diffuse_transmission, view.world_position, ray.t, cell_life, &rng);
-        pending = vec4(pending.rgb + transmission * ray_hit.material.base_color * radiance.rgb,
-            max(pending.w, distance(geometry_data.world_position, ray_hit.world_position) + radiance.w));
+        incoming = ray_hit.material.base_color * radiance.rgb;
+        pending.w = max(pending.w, distance(geometry_data.world_position, ray_hit.world_position) + radiance.w);
+    }
+    if any(incoming != vec3f(0.0)) {
+        let origin = geometry_data.world_position + geometry_data.world_normal * RAY_T_MIN;
+        pending = vec4f(pending.rgb + incoming * trace_shadow_transmission_impl(origin, ray_direction, connection_distance, false).rgb, pending.w);
     }
     world_cache.active_cells_new_radiance[active_cell_id.x] = pending;
 }

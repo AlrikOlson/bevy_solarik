@@ -6,7 +6,7 @@
 @if(UNTEXTURED_TRIANGLES || OPAQUE_TRANSPORT) import bevy_solarik::scene::raytracing_scene_bindings::constant_absorber;
 import bevy_solarik::scene::brdf::has_zero_scattering;
 import bevy_solarik::scene::solid_boundary::{medium_at, sample_solid};
-import bevy_solarik::scene::fog::segment_transmission;
+import bevy_solarik::scene::fog::{segment_transmission, sky_through_segment};
 import bevy_solarik::scene::raytracing_scene_bindings::MATERIAL_FLAG_SOLID_DIELECTRIC;
 import bevy_solarik::scene::scene_hit::scene_hit_is_miss;
 import bevy_solarik::scene::raytracing_scene_bindings::scene_hit_material;
@@ -28,7 +28,6 @@ import bevy_solarik::scene::sampling::power_heuristic;
 import bevy_solarik::scene::raytracing_scene_bindings::emitted_radiance;
 import bevy_solarik::scene::raytracing_scene_bindings::trace_glass_ray;
 import bevy_solarik::scene::raytracing_scene_bindings::resolve_ray_hit_full;
-import bevy_solarik::scene::raytracing_scene_bindings::sample_sky;
 import bevy_solarik::scene::raytracing_scene_bindings::light_sources;
 import bevy_solarik::scene::raytracing_scene_bindings::ResolvedRayHitFull;
 import bevy_solarik::scene::raytracing_scene_bindings::materials;
@@ -142,7 +141,7 @@ fn scatter_in_medium(initial: ResolvedRayHitFull, initial_wo: vec3f, incident_me
             radiance += throughput * analytic_light_radiance(origin, wi,
                 select(ray.t, ray_max_distance(), scene_hit_is_miss(ray)), delta, previous_position, medium.xyz);
             if scene_hit_is_miss(ray) {
-                return radiance + throughput * segment_transmission(medium, origin, wi, ray_max_distance()) * sample_sky(wi);
+                return radiance + throughput * sky_through_segment(medium, origin, wi);
             }
 @if(RAY_MATERIAL_FOOTPRINTS) {
             cone = advance_ray_cone(cone, ray.t);
