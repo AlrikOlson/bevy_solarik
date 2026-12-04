@@ -119,15 +119,21 @@ cargo run --locked -p solarik-reference -- --scene desk --mode realtime --out ta
 
 ## The lamp you can move
 
-The two block-and-floor images in the README are actual camera frames from its Rust example. A headless Bevy run triggered the same Space-key system the interactive game uses. Both positions were sampled for 64 completed frames at 320 × 200, EV100 4 and seed 17 on native Metal (Apple M5 Max). The saved PNG is the last displayed frame for the position.
+Open the game from this checkout and press **Space**. You can move the lamp back and forth while the block and the floor stay still.
 
-**1. Identify the bundled scene.** The green shade, paper and pencil identify the desk in the first capture command. Its camera and materials ship with this checkout.
+```sh
+cargo run --locked -p solarik-reference --features playback --example lamp_game
+```
 
-![The drafting-desk frame produced by the bundled headless capture tool](images/first-desk-display.png)
+The README shows the realtime game window. The two captures below use the progressive path tracer on the same scene. The camera stayed at EV100 4 and 320 × 200 pixels on an Apple M5 Max. Each lamp position received at least 256 sampled frames.
 
-**2. Identify the interactive example.** The block and its long shadow belong to the small game in the README. Its lamp position can change while the app is running.
+**1. Start on the left.** Look at the dark floor immediately to the right of the block and the thin soft edge near the far end of its shadow.
 
-![The README game frame with the block casting its shadow to the right](images/guide-lamp-left.png)
+![The progressive camera shows the long shadow to the right, with a soft edge at its tip](images/guides/lamp-reference-left.png)
+
+**2. Move the lamp to the right.** The opposite face catches the light and the shadow now extends to the left. Compare the contact at the block’s base with the frame from the game window. [Realtime game frames](../README.md#move-the-lamp-during-play) · [The same edit with raster shadows](lighting.md#hang-a-lamp).
+
+![The progressive camera shows a shadow stretching left after the lamp crosses the block](images/guides/lamp-reference-right.png)
 
 ## Recreate the guide screenshots
 

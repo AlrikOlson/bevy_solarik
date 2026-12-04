@@ -11,7 +11,12 @@ use bevy::prelude::*;
 
 fn hang_lamp(mut commands: Commands) {
     commands.spawn((
-        PointLight { intensity: 800.0, radius: 0.04, ..default() },
+        PointLight {
+            intensity: 800.0,
+            radius: 0.04,
+            shadow_maps_enabled: true,
+            ..default()
+        },
         Transform::from_xyz(0.0, 2.0, 0.0),
     ));
 }
@@ -19,13 +24,15 @@ fn hang_lamp(mut commands: Commands) {
 
 On a grey floor, the patch directly below the lamp should be brighter than a patch farther away. If the camera needs to see the bulb itself, give it emissive geometry. The analytic light supplies the illumination. [Lantern measurements](aperture-lights.md) · [Specular reflections of finite lights](glass.md#analytic-light-reflections).
 
-**1. Place the point light on the left.** The upright block casts its shadow to the right across the floor.
+**1. Place the point light on the left.** Here the game uses Bevy’s raster lighting. `shadow_maps_enabled` gives the block a cast shadow. The room has a single lamp and its `GlobalAmbientLight` is set to `NONE`.
 
-![A block lit from the left casts a rightward shadow](images/guide-lamp-left.png)
+![A block lit from the left casts a rightward shadow](images/guides/lamp-raster-left.png)
 
 **2. Move the same light to the right.** The shadow crosses the block’s base. Press Space in the README example to make this change during play.
 
-![The block now casts a shadow in the other direction](images/guide-lamp-right.png)
+![The block now casts a shadow in the other direction](images/guides/lamp-raster-right.png)
+
+With Solarik lighting active, rays test which points on the floor can see the lamp. The same two positions give the shadow its familiar shape. [Play the game and see its realtime frames](../README.md#move-the-lamp-during-play).
 
 ## Let the sky light the scene
 

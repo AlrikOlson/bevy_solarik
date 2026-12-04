@@ -4,7 +4,13 @@ Solarik is a full realtime renderer for Bevy games. Build your scene with Bevy m
 
 Bevy’s raster passes find the surfaces the camera sees. Solarik traces the light reaching them. Exposure and tone mapping shape the displayed frame. Use the progressive path tracer to inspect a shadow or reflection one sample at a time.
 
-Start with a red block on a white floor. Press **Space** to move the light and watch the shadow change sides. [Build the lamp game](#light-a-scene-in-your-game) · [Render the drafting desk](#render-a-drafting-desk).
+Play the lamp game from this checkout. Press **Space** to move the light and watch the block’s shadow change sides.
+
+```sh
+cargo run --locked -p solarik-reference --features playback --example lamp_game
+```
+
+[Open the game source](tools/reference-capture/examples/lamp_game.rs) · [Build it in your own project](#light-a-scene-in-your-game) · [Render the drafting desk](#render-a-drafting-desk).
 
 ## The knight on e6
 
@@ -72,7 +78,7 @@ cp ../bevy_solarik/rust-toolchain.toml ../bevy_solarik/Cargo.lock .
 
 In an existing game, keep its lockfile and check the selected versions with `cargo tree -d`. Align the Bevy dependencies to the checkout before building with the patches.
 
-The three Rust blocks below form one `src/main.rs`. They draw a block on a floor and let you move the lamp while the game runs.
+Copy the [complete lamp game](tools/reference-capture/examples/lamp_game.rs) into `src/main.rs`, or follow the three Rust blocks below. They draw a block on a floor and let you move the lamp while the game runs.
 
 ## Set up the camera
 
@@ -102,6 +108,8 @@ fn add_camera(mut commands: Commands) {
 
 ## Give the light something to hit
 
+Use a single lamp and turn off ambient fill so you can see where its light falls. Enable the lamp’s shadow maps for games using raster lighting.
+
 Prepare the cube once, then give the block and floor the same mesh handle. Bevy draws the surfaces you see directly. Solarik uses that geometry when a ray hits either surface.
 
 ```rust
@@ -113,6 +121,7 @@ fn add_scene(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
+    commands.insert_resource(GlobalAmbientLight::NONE);
     let mut cube = Mesh::from(Cuboid::new(1.0, 1.0, 1.0));
     prepare_raytracing_mesh(&mut cube).expect("the cube has positions, normals and UVs");
     let mesh = meshes.add(cube);
@@ -132,7 +141,7 @@ fn add_scene(
 
     commands.spawn((
         Lamp,
-        PointLight { intensity: 1800.0, radius: 0.08, ..default() },
+        PointLight { intensity: 1800.0, radius: 0.08, shadow_maps_enabled: true, ..default() },
         Transform::from_xyz(-2.0, 2.5, 1.0),
     ));
 }
@@ -154,13 +163,13 @@ fn move_lamp(keys: Res<ButtonInput<KeyCode>>, mut lamps: Query<&mut Transform, W
 
 **1. Start the game.** With the lamp on the left, follow the long shadow to the right of the block.
 
-![The lit block casts a long shadow to the right](docs/images/guide-lamp-left.png)
+![The lit block casts a long shadow to the right](docs/images/guides/lamp-window-left.png)
 
 **2. Press Space.** The lamp moves to the other side. The shadow now falls to the left while the camera stays still.
 
-![The same block now casts its shadow to the left](docs/images/guide-lamp-right.png)
+![The same block now casts its shadow to the left](docs/images/guides/lamp-window-right.png)
 
-These are individual camera frames from the example on an Apple M5 Max. The speckle on the floor is visible in the raw realtime output.
+These frames came from the game window on an Apple M5 Max. The speckle on the floor is visible in individual realtime frames. [Compare the same shadows with a progressive render](docs/readme-captures.md#the-lamp-you-can-move).
 
 If a prop is missing from a reflection, pass its mesh to `prepare_raytracing_mesh` before adding it to `Assets<Mesh>`. The error names the input that needs attention, such as a missing first UV set. A painted mesh can keep its vertex colours. [Open a model from your game](docs/readme-captures.md#open-a-model-from-your-game) · [Replace a mesh during play](docs/mesh-edits.md).
 
@@ -212,7 +221,7 @@ This 1280 × 720 night view accumulated 4,096 warm-up frames. For the moving sun
 
 ## Requirements
 
-- **Hardware.** A GPU and backend with ray queries and bindless resources. The desk capture runs on native Metal on Apple M5 Max. Use `SolarikDeviceStatus` in a startup system to see which paths your game’s device can run. [Device check and raster fallback](docs/renderer-fork.md#check-what-the-games-gpu-device-can-run).
+- **Hardware.** Solarik’s ray-traced lighting needs a GPU and backend with ray queries and bindless resources. The lamp game can also draw with Bevy’s raster lighting and shadow maps. The desk capture runs on native Metal on Apple M5 Max. Use `SolarikDeviceStatus` in a startup system to see which paths your game’s device can run. [Device check and raster fallback](docs/renderer-fork.md#check-what-the-games-gpu-device-can-run).
 - **Development checkout.** Bevy 0.20.0, wgpu 30.0.1 and WESL 0.6.0. Rust 1.98.0 is pinned. The default `zstd_rust` feature decodes Bevy’s KTX2 lookup tables. For the C decoder, select `default-features = false` and `zstd_c`.
 - **Optional NVIDIA denoising.** Enable `dlss` on both Bevy and Solarik. Build with the full NVIDIA DLSS SDK 310.9.1 (`DLSS_SDK`), `VULKAN_SDK` and libclang. On Windows put `nvngx_dlssd.dll` next to the executable. The default build shows raw lighting. [Renderer fork](docs/renderer-fork.md).
 

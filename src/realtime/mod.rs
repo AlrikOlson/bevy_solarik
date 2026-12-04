@@ -32,8 +32,9 @@ use prepare::prepare_solari_lighting_resources;
 
 /// Raytraced direct and indirect lighting.
 ///
-/// When using this plugin, it's highly recommended to set `shadow_maps_enabled: false` on all lights, as Solarik replaces
-/// traditional shadow mapping.
+/// Solarik tests visibility with rays. A game that also uses raster lighting can enable
+/// `shadow_maps_enabled` on its lights so those cameras see cast shadows. For a scene lit
+/// entirely by Solarik, leave shadow maps off to save the cost of drawing them.
 pub struct SolarikLightingPlugin;
 
 #[derive(bevy_ecs::resource::Resource)]
