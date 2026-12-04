@@ -1,3 +1,7 @@
+import bevy_solarik::scene::brdf::has_zero_scattering;
+import bevy_solarik::scene::solid_boundary::{medium_at, sample_solid};
+import bevy_solarik::scene::dielectric::medium_transmission;
+import bevy_solarik::scene::raytracing_scene_bindings::MATERIAL_FLAG_SOLID_DIELECTRIC;
 import bevy_solarik::scene::scene_hit::scene_hit_is_miss;
 import bevy_solarik::scene::raytracing_scene_bindings::scene_hit_material;
 import bevy_solarik::scene::raytracing_scene_bindings::scene_hit_alpha;
@@ -53,11 +57,13 @@ fn shade_surface_path(initial: ResolvedRayHitFull, initial_wo: vec3<f32>, rng: p
 // The incoming path owns initial emission and its MIS weight. This entry
 // point adds only scattering, so a secondary handoff cannot count it twice.
 fn shade_surface_scattering(initial: ResolvedRayHitFull, initial_wo: vec3<f32>, rng: ptr<function, u32>) -> vec3<f32> {
+    if has_zero_scattering(initial.material) { return vec3f(0.0); }
     var hit = initial;
 @if(RAY_MATERIAL_FOOTPRINTS) {
     var cone = initial.ray_cone;
 }
     var wo = initial_wo;
+    var medium = medium_at(initial.world_position + initial_wo * RAY_T_MIN);
     var throughput = vec3(1.0);
     var radiance = vec3(0.0);
 @if(PRIMARY_CANOPY_DIRECT_ONLY) {
@@ -96,21 +102,40 @@ fn shade_surface_scattering(initial: ResolvedRayHitFull, initial_wo: vec3<f32>, 
         var path_pdf = next.solid_angle_pdf;
         var delta = next.is_delta;
         var origin = offset_thin_glass_ray(hit.world_position, hit.geometric_world_normal, wi, RAY_T_MIN);
+        var minimum = RAY_T_MIN;
         for (var panes = 0u; panes <= 32u; panes += 1u) {
-            let ray = trace_glass_ray(origin, wi, RAY_T_MIN, ray_max_distance());
+            let ray = trace_glass_ray(origin, wi, minimum, ray_max_distance());
+            minimum = RAY_T_MIN;
             radiance += throughput * analytic_light_radiance(origin, wi,
-                select(ray.t, ray_max_distance(), scene_hit_is_miss(ray)), delta, previous_position);
+                select(ray.t, ray_max_distance(), scene_hit_is_miss(ray)), delta, previous_position, medium.xyz);
             if scene_hit_is_miss(ray) {
-                return radiance + throughput * sample_sky(wi);
+                return radiance + throughput * medium_transmission(medium, ray_max_distance()) * sample_sky(wi);
             }
 @if(RAY_MATERIAL_FOOTPRINTS) {
             cone = advance_ray_cone(cone, ray.t);
+}
+            throughput *= medium_transmission(medium, ray.t);
+            let raw = scene_hit_material(ray);
+            if (raw.flags & MATERIAL_FLAG_SOLID_DIELECTRIC) != 0u {
+                if panes == 32u { return radiance; }
+                let position = origin + wi * ray.t;
+                let branch = sample_solid(ray, position, wi, medium, rand_f(rng));
+                throughput *= branch.weight;
+                medium = branch.medium;
+                wi = branch.direction;
+                origin = branch.origin;
+                minimum = 0.0;
+                path_pdf = 0.0;
+                delta = true;
+                previous_position = position;
+                continue;
+            }
+@if(RAY_MATERIAL_FOOTPRINTS) {
             let candidate = resolve_ray_hit_filtered(ray, wi, cone);
 }
 @if(!(RAY_MATERIAL_FOOTPRINTS)) {
             let candidate = resolve_ray_hit_full(ray);
 }
-            let raw = scene_hit_material(ray);
             let glass = (raw.flags & MATERIAL_FLAG_ALPHA_BLEND) != 0u;
             let coverage = (raw.flags & MATERIAL_FLAG_DIFFUSE_BLEND) != 0u;
             if (glass || coverage) && panes == 32u { return radiance; }
@@ -143,6 +168,7 @@ fn shade_surface_scattering(initial: ResolvedRayHitFull, initial_wo: vec3<f32>, 
                 origin = offset_thin_glass_ray(candidate.world_position, candidate.geometric_world_normal, wi, RAY_T_MIN);
                 continue;
             }
+            if has_zero_scattering(candidate.material) { return radiance; }
             hit = candidate;
             wo = -wi;
             break;

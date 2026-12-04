@@ -76,6 +76,8 @@ impl Plugin for RaytracingScenePlugin {
         load_shader_library!(app, "motion_vectors.wesl");
         load_shader_library!(app, "light_medium.wesl");
         load_shader_library!(app, "thin_glass.wesl");
+        load_shader_library!(app, "dielectric.wesl");
+        load_shader_library!(app, "solid_boundary.wesl");
         load_shader_library!(app, "scene_hit.wesl");
         load_shader_library!(app, "raytracing_scene_bindings.wesl");
         load_shader_library!(app, "sampling.wesl");

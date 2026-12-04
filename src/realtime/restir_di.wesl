@@ -1,3 +1,4 @@
+import bevy_solarik::scene::brdf::has_zero_scattering;
 import bevy_solarik::filtered_canopy_scene::forest_set_seed;
 import bevy_core_pipeline::tonemapping::tonemapping_luminance as luminance;
 import bevy_pbr::prepass::bindings::PreviousViewUniforms;
@@ -71,6 +72,10 @@ fn initial_and_temporal(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin
     }
     let surface = gpixel_resolve(textureLoad(gbuffer, attachment_pixel(global_id.xy), 0), depth, global_id.xy, view.main_pass_viewport.zw, view.world_from_clip);
 
+    if has_zero_scattering(surface.material) {
+        store_reservoir_b(global_id.xy, empty_reservoir());
+        return;
+    }
     let diffuse_brdf = surface.material.base_color / PI;
     let initial_reservoir = generate_initial_reservoir(surface.world_position, surface.world_normal, diffuse_brdf, workgroup_id.xy, &rng);
     let temporal = load_temporal_reservoir(global_id.xy, depth, surface.world_position, surface.world_normal);
@@ -95,6 +100,11 @@ fn spatial_and_shade(@builtin(global_invocation_id) global_id: vec3<u32>) {
     }
     let surface = gpixel_resolve(textureLoad(gbuffer, attachment_pixel(global_id.xy), 0), depth, global_id.xy, view.main_pass_viewport.zw, view.world_from_clip);
 
+    if has_zero_scattering(surface.material) {
+        store_reservoir_a(global_id.xy, empty_reservoir());
+        textureStore(view_output, attachment_pixel(global_id.xy), vec4f(surface.material.emissive * view.exposure, 1.0));
+        return;
+    }
     let diffuse_brdf = surface.material.base_color / PI;
     let input_reservoir = load_reservoir_b(global_id.xy);
     let spatial = load_spatial_reservoir(global_id.xy, depth, surface.world_position, surface.world_normal, &rng);

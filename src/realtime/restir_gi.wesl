@@ -1,3 +1,4 @@
+import bevy_solarik::scene::brdf::has_zero_scattering;
 import bevy_solarik::filtered_canopy_scene::forest_set_seed;
 import bevy_solarik::scene::scene_hit::scene_hit_is_miss;
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::primary_ray_cone;
@@ -70,7 +71,7 @@ fn initial_and_temporal(@builtin(global_invocation_id) global_id: vec3<u32>) {
         return;
     }
     let surface = gpixel_resolve(textureLoad(gbuffer, attachment_pixel(global_id.xy), 0), depth, global_id.xy, view.main_pass_viewport.zw, view.world_from_clip);
-    if surface.material.metallic > 0.9999 && surface.material.roughness <= DIFFUSE_GI_REUSE_ROUGHNESS_THRESHOLD {
+    if has_zero_scattering(surface.material) || (surface.material.metallic > 0.9999 && surface.material.roughness <= DIFFUSE_GI_REUSE_ROUGHNESS_THRESHOLD) {
         gi_reservoirs_b[pixel_index] = empty_reservoir();
         return;
     }
@@ -99,7 +100,7 @@ fn spatial_and_shade(@builtin(global_invocation_id) global_id: vec3<u32>) {
         return;
     }
     let surface = gpixel_resolve(packed_surface, depth, global_id.xy, view.main_pass_viewport.zw, view.world_from_clip);
-    if surface.material.metallic > 0.9999 && surface.material.roughness <= DIFFUSE_GI_REUSE_ROUGHNESS_THRESHOLD {
+    if has_zero_scattering(surface.material) || (surface.material.metallic > 0.9999 && surface.material.roughness <= DIFFUSE_GI_REUSE_ROUGHNESS_THRESHOLD) {
         gi_reservoirs_a[pixel_index] = empty_reservoir();
         return;
     }

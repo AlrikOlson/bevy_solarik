@@ -49,3 +49,10 @@ fn probe() {
         config[1].w<2.0 && config[2].w==0.0);
     output[1]=vec4(vec3<f32>(work),0.0);
 }
+fn scene_has_solid_media() -> bool { return false; }
+fn may_hit_primary_glass(o: vec3f, d: vec3f, hi: f32) -> bool { return false; }
+fn medium_at(o: vec3f) -> vec4f { return vec4f(0, 0, 0, 1); }
+fn medium_transmission(m: vec4f, t: f32) -> vec3f { return exp(-m.xyz * t); }
+fn trace_shadow_blocker(o: vec3f, d: vec3f, lo: f32, hi: f32) -> Ray {
+    return trace_ray(o,d,lo,hi,RAY_FLAG_TERMINATE_ON_FIRST_HIT);
+}

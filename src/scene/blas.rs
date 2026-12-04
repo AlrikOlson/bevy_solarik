@@ -27,6 +27,7 @@ pub struct BlasManager {
     pub(crate) generation: u64,
     revisions: HashMap<AssetId<Mesh>, u64>,
     vertex_words: HashMap<AssetId<Mesh>, u32>,
+    pub(super) partial_vertex_alpha: HashSet<AssetId<Mesh>>,
     pub(super) bounds: HashMap<AssetId<Mesh>, super::history::Bounds>,
     blas: HashMap<AssetId<Mesh>, Blas>,
     triangle_edges: HashMap<AssetId<Mesh>, Vec<[Vec3; 2]>>,
@@ -135,6 +136,7 @@ pub fn prepare_raytracing_blas(
         blas_manager.revisions.remove(asset_id);
         blas_manager.triangle_edges.remove(asset_id);
         blas_manager.vertex_words.remove(asset_id);
+        blas_manager.partial_vertex_alpha.remove(asset_id);
         blas_manager.bounds.remove(asset_id);
         blas_manager.opacity.forget(asset_id);
     }
@@ -142,6 +144,16 @@ pub fn prepare_raytracing_blas(
     for (asset_id, mesh) in &extracted_meshes.extracted {
         if let Some(words) = ray_vertex_words(mesh) {
             blas_manager.vertex_words.insert(*asset_id, words);
+            if let Some(bevy_mesh::VertexAttributeValues::Float32x4(colors)) =
+                mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+                && colors
+                    .iter()
+                    .any(|rgba| !rgba[3].is_finite() || rgba[3] < 1.0)
+            {
+                blas_manager.partial_vertex_alpha.insert(*asset_id);
+            } else {
+                blas_manager.partial_vertex_alpha.remove(asset_id);
+            }
             if let Some(bounds) = super::history::Bounds::from_mesh(mesh) {
                 blas_manager.bounds.insert(*asset_id, bounds);
             }

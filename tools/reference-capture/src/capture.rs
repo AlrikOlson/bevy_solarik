@@ -1,3 +1,4 @@
+mod kitchen_replay;
 use super::{
     Result, SamplingBudget,
     coverage::Coverage,
@@ -27,6 +28,7 @@ use bevy_solarik::{
     realtime::{SolarikLighting, graphics_debug::completed_frames},
     scene::RaytracingSceneBindings,
 };
+pub(crate) use kitchen_replay::export_poses;
 use serde_json::{Value, json};
 use std::{sync::mpsc, time::Instant};
 
@@ -70,6 +72,7 @@ pub struct CameraRun {
     camera: Entity,
     mode: Mode,
     mesh_count: usize,
+    pub(crate) warmup_frame_ms: Vec<f64>,
     display: Handle<Image>,
     coverage: Coverage,
 }
@@ -100,6 +103,14 @@ fn spawn_camera(
         RenderTarget::Image(target.into()),
         Transform::from_translation(eye).looking_at(target_point, Vec3::Y),
         Projection::Perspective(PerspectiveProjection {
+            near: if matches!(
+                subject,
+                Subject::Kitchen | Subject::KitchenPanes | Subject::KitchenCounter
+            ) {
+                0.001
+            } else {
+                PerspectiveProjection::default().near
+            },
             fov: fov.to_radians(),
             ..default()
         }),
@@ -230,10 +241,11 @@ impl Renderer {
         target.texture_descriptor.usage |= TextureUsages::COPY_SRC;
         let target = world.resource_mut::<Assets<Image>>().add(target);
         let camera = spawn_camera(world, subject, mode, target.clone(), warm_seed, coverage);
-        let run = CameraRun {
+        let mut run = CameraRun {
             camera,
             mode,
             mesh_count,
+            warmup_frame_ms: Vec::new(),
             display: target,
             coverage,
         };
@@ -246,6 +258,7 @@ impl Renderer {
         let mut ready_frames = 0;
         for frame in 0..240 {
             let elapsed = self.frame()?;
+            run.warmup_frame_ms.push(elapsed);
             let world = self.app.sub_app(RenderApp).world();
             let scene = world.resource::<RaytracingSceneBindings>();
             if frame < 3 || frame == 30 || frame == 120 {
@@ -312,6 +325,47 @@ impl Renderer {
         }
     }
 
+    fn linear_frame(&self, run: &CameraRun, count: u32) -> Result<Vec<[f32; 4]>> {
+        let world = self.app.sub_app(RenderApp).world();
+        let view = self
+            .render_entity(run.camera)
+            .ok_or("camera lost its render entity")?;
+        match run.mode {
+            Mode::Reference => {
+                let (film, _) = reference_film(world, view).ok_or("missing reference film")?;
+                let pixels = read_texture(&self.device, &self.queue, film.texture())?;
+                if pixels.iter().any(|p| p[3] != count as f32) {
+                    return Err("GPU film count disagrees with completed dispatch count".into());
+                }
+                Ok(pixels)
+            }
+            Mode::Realtime => {
+                let target = world
+                    .get::<ViewTarget>(view)
+                    .ok_or("missing HDR color target")?;
+                let mut pixels = read_texture(&self.device, &self.queue, target.main_texture())?;
+                for pixel in &mut pixels {
+                    for channel in &mut pixel[..3] {
+                        *channel /= EXPOSURE.exposure();
+                    }
+                    pixel[3] = 1.0;
+                }
+                Ok(pixels)
+            }
+        }
+    }
+
+    fn display_frame(&self, run: &CameraRun) -> Result<Vec<u8>> {
+        let target = self
+            .app
+            .sub_app(RenderApp)
+            .world()
+            .resource::<RenderAssets<GpuImage>>()
+            .get(&run.display)
+            .ok_or("missing SDR camera target")?;
+        read_rows(&self.device, &self.queue, &target.texture, 4)
+    }
+
     pub fn measure(&mut self, run: &CameraRun, seed: u32, budget: SamplingBudget) -> Result<Film> {
         if matches!(budget, SamplingBudget::LightingMilliseconds(_)) && self.timer.is_none() {
             return Err("a GPU-time budget requires pass-boundary timestamp support".into());
@@ -374,34 +428,18 @@ impl Renderer {
             if !complete && count == 65_536 {
                 return Err("GPU budget exceeds 65,536 samples per seed".into());
             }
-            let view = self
-                .render_entity(run.camera)
-                .ok_or("camera lost its render entity")?;
             match run.mode {
-                Mode::Reference if complete => {
-                    let (texture, _) =
-                        reference_film(world, view).ok_or("missing reference film")?;
-                    pixels = read_texture(&self.device, &self.queue, texture.texture())?;
-                    if pixels.iter().any(|p| p[3] != count as f32) {
-                        return Err("GPU film count disagrees with completed dispatch count".into());
-                    }
-                }
+                Mode::Reference if complete => pixels = self.linear_frame(run, count)?,
                 Mode::Realtime => {
-                    let texture = world
-                        .get::<ViewTarget>(view)
-                        .ok_or("missing HDR color target")?
-                        .main_texture();
-                    let mut frame = read_texture(&self.device, &self.queue, texture)?;
+                    let frame = self.linear_frame(run, count)?;
                     if pixels.is_empty() {
                         pixels.resize(frame.len(), [0.0; 4]);
                     }
-                    for (mean, sample) in pixels.iter_mut().zip(&mut frame) {
+                    for (mean, sample) in pixels.iter_mut().zip(&frame) {
                         for c in 0..3 {
-                            sample[c] /= EXPOSURE.exposure();
                             mean[c] += (sample[c] - mean[c]) / (count as f32);
                         }
                         mean[3] = count as f32;
-                        sample[3] = 1.0;
                     }
                     if complete {
                         last_realtime = Some(frame);
@@ -410,11 +448,7 @@ impl Renderer {
                 _ => {}
             }
             if complete {
-                let target = world
-                    .resource::<RenderAssets<GpuImage>>()
-                    .get(&run.display)
-                    .ok_or("missing SDR camera target")?;
-                let display_rgba = read_rows(&self.device, &self.queue, &target.texture, 4)?;
+                let display_rgba = self.display_frame(run)?;
                 return Ok(Film {
                     pixels,
                     frame_ms,

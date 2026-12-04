@@ -1,4 +1,42 @@
-# Put a tinted window in a scene
+# Glass and water
+
+## Bend a spoon at the waterline
+
+Give the tumbler and the water separate, closed, outward-wound meshes. Model the inside wall and bottom of the glass. The water can touch the inside wall. In the pictures, follow the left edge of the copper spoon across the waterline. The lower handle moves sideways and the bowl widens.
+
+![The same spoon through straight panes, through solid glass and water, and in Blender Cycles](images/guides/kitchen-glass.png)
+
+Both Solarik panels average seeds 17 and 811 at 256 samples per seed. Cycles averages the same two seeds at 512 samples per seed. All three show the same front camera at 320 × 180 with the same HDR display mapping. The thin control switches only the two dielectric materials. [Source-built kitchen](../tools/reference-capture/src/scene/kitchen.rs).
+
+```rust
+use bevy::prelude::*;
+
+fn water() -> StandardMaterial {
+    StandardMaterial {
+        specular_transmission: 1.0,
+        thickness: 0.004,
+        ior: 1.333,
+        attenuation_color: Color::linear_rgb(0.77, 0.93, 0.98),
+        attenuation_distance: 0.18,
+        perceptual_roughness: 0.0,
+        cull_mode: None,
+        ..default()
+    }
+}
+```
+
+A positive `thickness` selects solid transport. The renderer measures the length of each segment between the actual mesh faces, in world metres. In this water, a ray that travels 18 cm retains 77% of its red light, 93% of its green and 98% of its blue. The example uses an IOR of 1.52 for the glass wall. Each path uses the materials on the two sides of the surface for its reflection and refraction, including when the camera starts underwater. For this kitchen all emitters are in air. To compare the underwater image in radiance units, multiply the raw Cycles result by the water IOR squared. A normal-incidence test with unit emission gave 1.74048 on the water side in Mitsuba, 0.97962 in Cycles, and 1.74069 from the analytic radiance law. [Radiance transport through a dielectric](https://pbr-book.org/4ed/Reflection_Models/Dielectric_BSDF).
+
+Build the interactive example with the command below. In the game, **Space** plays the camera dive, the **arrow keys** scrub it and **G** switches between solid glass and the thin control. The second command runs the same motion offscreen and saves the moving frames and the settled HDR estimates.
+
+```sh
+cargo build --locked -p solarik-reference --features playback --example kitchen_glass
+cargo run --release --locked -p solarik-reference -- --scene kitchen --replay --mode both --size 320x180 --samples 256 --seeds 17,811 --out target/kitchen
+```
+
+The kitchen uses smooth interfaces. Rough refraction and focused sunlight on the counter remain open. The full-resolution motion also exceeds its current frame budgets on the M5 Max. [Independent reference and motion checks](reference-capture.md#kitchen-waterline).
+
+## Put a tinted window in a scene
 
 Use one face for a thin pane. Give it full specular transmission and choose its tint in linear RGB. A wall seen through this pane will lose more red light than blue.
 
@@ -32,14 +70,15 @@ Attach the material to a ray-enabled mesh as in the [game setup](../README.md#gi
 
 | Authored material | What happens at a hit |
 | --- | --- |
-| Blend, full specular transmission | Smooth thin glass. Coverage and tint affect the transmitted light. |
+| Opaque, or Blend with full uniform coverage, full specular transmission and positive thickness | Smooth closed boundary with IOR and distance-dependent absorption. |
+| Blend, full specular transmission and zero thickness, a base-colour texture, or partial material or vertex alpha | Smooth thin glass. Coverage and tint affect the transmitted light. |
 | Blend, zero specular transmission | Alpha selects ordinary surface coverage. Covered samples keep the material’s roughness, metalness, normals and emission. |
 | Mask | The alpha cutoff selects a solid surface or a hole. |
 | Premultiplied, Add, Multiply or fractional specular transmission on Blend | Bevy composites these in raster transparency. They are excluded from ray tracing. |
 
 ## Model and implementation
 
-Let `a` be texture alpha times the material alpha. At either interface Solarik uses Schlick Fresnel with `F0 = 0.16 × reflectance²`. Summing internal reflections gives the whole pane reflectance `R = 2F / (1 + F)`.
+Let `a` be the product of material, texture and vertex alpha. For a thin pane Solarik uses Schlick Fresnel with `F0 = 0.16 × reflectance²`. Summing internal reflections gives the whole pane reflectance `R = 2F / (1 + F)`.
 
 - Reflected energy is `a × R`.
 - Transmitted energy per channel is `(1 − a) + a × (1 − R) × tint`.
@@ -91,6 +130,6 @@ The [scene generator and image checker](../tests/glass_scene.py) include a close
 
 ## Limits
 
-Use this model for smooth, thin surfaces. Thick refraction, rough transmission and diffuse caustics need other transport. A moving pane can still ghost because a single background guide describes two optical paths. Raster-only transparent objects draw after traced panes.
+A moving thin pane can still ghost because a single background guide describes two optical paths. Raster-only transparent objects draw after traced panes.
 
 [Full pane, shadow and closed-room measurements and rig commands](https://github.com/AlrikOlson/bevy_solarik/blob/1b271e68f5f6f83eec0a3a3cf09c7eb00529c90b/docs/glass.md).

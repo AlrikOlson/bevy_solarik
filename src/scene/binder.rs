@@ -115,8 +115,10 @@ pub struct RaytracingSceneBindings {
     /// Requested instances and the device limit when this scene outgrows its TLAS.
     pub(crate) instance_capacity_exceeded: Option<(usize, u32)>,
     pub bind_group_layout: BindGroupLayoutDescriptor,
-    /// Render entities whose blended material and geometry are in this frame's TLAS.
+    /// Render entities whose camera transparency the ray scene can composite.
     pub(crate) glass_entities: HashSet<Entity>,
+    /// The published triangles all have full coverage; no any-hit material tests.
+    full_coverage_triangles: bool,
     /// Whether this frame's TLAS contains explicitly transmissive foliage.
     pub(crate) has_foliage: bool,
     pub(crate) has_canopy: bool,
@@ -131,6 +133,12 @@ pub struct RaytracingSceneBindings {
     #[cfg(feature = "graphics_debug")]
     /// Capture-only prepared scene generations and readback handles.
     pub debug: super::graphics_debug::SceneSnapshot,
+}
+
+impl RaytracingSceneBindings {
+    pub(crate) fn has_only_full_coverage_triangles(&self) -> bool {
+        self.full_coverage_triangles && !self.has_canopy
+    }
 }
 
 #[derive(Default)]
@@ -772,6 +780,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
 
     let mut material_id_map: HashMap<AssetId<StandardMaterial>, u32, FixedHasher> =
         HashMap::default();
+    let mut thin_variants = HashMap::<u32, u32>::default();
     let mut material_id = 0;
     let mut process_texture = |texture_handle: &Option<Handle<_>>| -> Option<u32> {
         match texture_handle {
@@ -792,10 +801,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
     let materials_profile = bevy_render::diagnostic::profile_scope("scene.prepare_materials");
     for (asset_id, material) in material_assets.iter() {
         if material_alpha(material).flags
-            & (MATERIAL_FLAG_OPAQUE
-                | MATERIAL_FLAG_ALPHA_MASK
-                | MATERIAL_FLAG_ALPHA_BLEND
-                | MATERIAL_FLAG_DIFFUSE_BLEND)
+            & (MATERIAL_FLAG_OPAQUE | MATERIAL_FLAG_ALPHA_MASK | COMPOSITED_MATERIALS)
             == 0
         {
             continue;
@@ -867,7 +873,10 @@ pub(crate) fn prepare_raytracing_scene_bindings(
             detail.meso = UVec4::new(scan_ids[2], scan_ids[3], 0, 0);
         }
         detail_parameters.get_mut().push(detail);
-        let alpha = material_alpha(material);
+        let mut alpha = material_alpha(material);
+        if !alpha_testing.0 && alpha.flags & MATERIAL_FLAG_SOLID_DIELECTRIC != 0 {
+            alpha.flags = (alpha.flags & !MATERIAL_FLAG_SOLID_DIELECTRIC) | MATERIAL_FLAG_OPAQUE;
+        }
         materials.get_mut().push(GpuMaterial {
             normal_map_texture_id,
             base_color_texture_id,
@@ -883,6 +892,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
             base_color_alpha: LinearRgba::from(material.base_color).alpha,
             reflectance: material.reflectance,
             gaussian: gaussian_parameters,
+            medium: optical_medium(material),
             emission_cone: collimated
                 .0
                 .get(asset_id)
@@ -912,6 +922,8 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         || previous_frame_transforms.buffer().is_none();
     let mut instance_id = 0;
     let mut material_transport_flags = 0;
+    let mut medium_min = Vec3::splat(f32::MAX);
+    let mut medium_max = -medium_min;
     // Invocation-local: allocator slabs and BLAS handles cannot outlive this
     // resource snapshot. Missing sources are cached only until the next call.
     let mut mesh_sources: HashMap<AssetId<Mesh>, Option<(&Blas, GpuInstanceGeometryIds)>> =
@@ -926,10 +938,29 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         let slot = slots
             .get_part_at(index as u32, entity)
             .expect("retained ray part at its owned address");
-        let Some(material_id) = material_id_map.get(&material).copied() else {
+        let Some(mut material_id) = material_id_map.get(&material).copied() else {
             slots.deactivate(slot);
             continue;
         };
+        // A shared Blend material can cover one mesh completely while vertex
+        // paint punches holes in another. Only a fully covered body encloses a medium.
+        if blas_manager.partial_vertex_alpha.contains(&mesh)
+            && let Some(mut pane) = materials.get().get(material_id as usize).copied()
+            && pane.flags & MATERIAL_FLAG_SOLID_DIELECTRIC != 0
+            && material_assets
+                .get(&material)
+                .is_some_and(|m| m.alpha_mode == AlphaMode::Blend)
+        {
+            material_id = *thin_variants.entry(material_id).or_insert_with(|| {
+                let variant = materials.get().len() as u32;
+                pane.flags =
+                    (pane.flags & !MATERIAL_FLAG_SOLID_DIELECTRIC) | MATERIAL_FLAG_ALPHA_BLEND;
+                let detail = detail_parameters.get()[material_id as usize].clone();
+                materials.get_mut().push(pane);
+                detail_parameters.get_mut().push(detail);
+                variant
+            });
+        }
         let Some(material) = materials.get().get(material_id as usize) else {
             slots.deactivate(slot);
             continue;
@@ -969,12 +1000,19 @@ pub(crate) fn prepare_raytracing_scene_bindings(
             slots.deactivate(slot);
             continue;
         };
+        if material.flags & MATERIAL_FLAG_SOLID_DIELECTRIC != 0 {
+            let (min, max) = blas_manager
+                .bounds
+                .get(&mesh)
+                .and_then(|b| b.transformed_extents(input.transform))
+                .unwrap_or((Vec3::splat(-f32::MAX), Vec3::splat(f32::MAX)));
+            medium_min = medium_min.min(min);
+            medium_max = medium_max.max(max);
+        }
         material_transport_flags |= material.flags;
         prepared.transport.add(material.flags);
         raytracing_scene_bindings.has_foliage |= alpha_testing.0 && (material.flags >> 16) != 0;
-        if alpha_testing.0
-            && material.flags & (MATERIAL_FLAG_ALPHA_BLEND | MATERIAL_FLAG_DIFFUSE_BLEND) != 0
-        {
+        if alpha_testing.0 && material.flags & COMPOSITED_MATERIALS != 0 {
             raytracing_scene_bindings
                 .glass_entities
                 .insert(entity.entity);
@@ -1048,7 +1086,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
                 blas,
                 tlas_transform(&transforms.get()[index as usize]),
                 index,
-                0xFF,
+                instance_mask(materials.get()[material_ids.get()[index as usize] as usize].flags),
             )),
         );
     }
@@ -1325,6 +1363,11 @@ pub(crate) fn prepare_raytracing_scene_bindings(
             &fallback_texture.cube.texture_view,
             &fallback_texture.cube.sampler,
         ));
+    raytracing_scene_bindings.full_coverage_triangles = material_transport_flags
+        & (MATERIAL_FLAG_ALPHA_MASK | MATERIAL_FLAG_ALPHA_BLEND | MATERIAL_FLAG_DIFFUSE_BLEND)
+        == 0;
+    // CPU and GPU matrix products can round to opposite sides of a boundary.
+    let pad = (medium_min.abs().max(medium_max.abs()).max(Vec3::ONE)) * (4.0 * f32::EPSILON);
     // A storage buffer: wgpu refuses a uniform buffer in a bind group that
     // also holds binding arrays (the textures and mesh slabs above).
     sky_buffer.set(GpuSkyLight {
@@ -1332,6 +1375,8 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         ray_max_distance: ray_settings.max_distance(),
         relative_ray_min: ray_settings.relative_min_distance(),
         material_transport_flags,
+        solid_min: (medium_min - pad).extend(0.0),
+        solid_max: (medium_max + pad).extend(0.0),
         medium: GpuLightMedium::new(
             planet.as_deref(),
             atmosphere.as_deref(),
@@ -1444,6 +1489,7 @@ impl RaytracingSceneBindings {
             #[cfg(feature = "graphics_debug")]
             debug: super::graphics_debug::SceneSnapshot::default(),
             glass_entities: HashSet::default(),
+            full_coverage_triangles: false,
             has_foliage: false,
             has_canopy: false,
             history_stable_radius: 0.0,
@@ -1506,7 +1552,7 @@ struct GpuInstanceGeometryIds {
     light_probability: f32,
 }
 
-#[derive(ShaderType)]
+#[derive(ShaderType, Clone, Copy)]
 struct GpuMaterial {
     normal_map_texture_id: u32,
     base_color_texture_id: u32,
@@ -1524,6 +1570,7 @@ struct GpuMaterial {
     reflectance: f32,
     emission_cone: Vec4,
     gaussian: Vec4,
+    medium: Vec4,
 }
 
 /// `Material.flags` bits, mirrored in `raytracing_scene_bindings.wesl`.
@@ -1532,10 +1579,36 @@ const MATERIAL_FLAG_ALPHA_MASK: u32 = 2;
 const MATERIAL_FLAG_ALPHA_BLEND: u32 = 4;
 const MATERIAL_FLAG_DIFFUSE_BLEND: u32 = 16;
 const MATERIAL_FLAG_DOUBLE_SIDED: u32 = 8;
+const MATERIAL_FLAG_SOLID_DIELECTRIC: u32 = 64;
+const COMPOSITED_MATERIALS: u32 =
+    MATERIAL_FLAG_ALPHA_BLEND | MATERIAL_FLAG_DIFFUSE_BLEND | MATERIAL_FLAG_SOLID_DIELECTRIC;
+
+// Every ordinary scene ray accepts both masks. Containment probes visit only closed media.
+fn instance_mask(flags: u32) -> u8 {
+    if flags & MATERIAL_FLAG_SOLID_DIELECTRIC != 0 {
+        2
+    } else {
+        1
+    }
+}
+
+// RGB extinction in inverse world metres and absolute IOR. Geometry supplies the distance.
+fn optical_medium(material: &StandardMaterial) -> Vec4 {
+    let distance = material.attenuation_distance;
+    let extinction = if distance.is_finite() && distance > 0.0 {
+        LinearRgba::from(material.attenuation_color)
+            .to_vec3()
+            .clamp(Vec3::splat(f32::MIN_POSITIVE), Vec3::ONE)
+            .map(|channel| -channel.ln() / distance)
+    } else {
+        Vec3::ZERO
+    };
+    extinction.extend(material.ior)
+}
 
 /// How the rays treat a material's alpha: exactly one of `OPAQUE`,
 /// `ALPHA_MASK` (test the base colour alpha against `cutoff`) or
-/// `ALPHA_BLEND` (explicit thin glass), plus `DOUBLE_SIDED`.
+/// `ALPHA_BLEND` (thin glass) or a closed dielectric, plus `DOUBLE_SIDED`.
 /// `DIFFUSE_BLEND` shades an ordinary surface with fractional coverage.
 /// No mode bit means raster fallback: never bind it in the TLAS.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1545,7 +1618,22 @@ struct MaterialAlpha {
 }
 
 fn material_alpha(material: &StandardMaterial) -> MaterialAlpha {
+    let solid = material.specular_transmission == 1.0
+        && material.thickness.is_finite()
+        && material.thickness > 0.0
+        && material.ior.is_finite()
+        && material.ior > 0.0;
     let (mode, cutoff) = match material.alpha_mode {
+        AlphaMode::Opaque if solid => (MATERIAL_FLAG_SOLID_DIELECTRIC, 0.0),
+        // Partial coverage punches holes in a boundary. Preserve the existing
+        // coverage/tint pane when Blend can vary across this material.
+        AlphaMode::Blend
+            if solid
+                && LinearRgba::from(material.base_color).alpha == 1.0
+                && material.base_color_texture.is_none() =>
+        {
+            (MATERIAL_FLAG_SOLID_DIELECTRIC, 0.0)
+        }
         AlphaMode::Opaque => (MATERIAL_FLAG_OPAQUE, 0.0),
         AlphaMode::Mask(cutoff) => (MATERIAL_FLAG_ALPHA_MASK, cutoff),
         AlphaMode::AlphaToCoverage => (MATERIAL_FLAG_ALPHA_MASK, 0.5),
@@ -1719,6 +1807,8 @@ struct GpuSkyLight {
     relative_ray_min: f32,
     material_transport_flags: u32,
     medium: GpuLightMedium,
+    solid_min: Vec4,
+    solid_max: Vec4,
 }
 
 /// Mirrors `LightMedium` in `light_medium.wesl`. Metres.
@@ -1935,7 +2025,7 @@ mod tests {
             material.alpha_mode = mode;
             assert_eq!(material_alpha(&material).flags >> 16, 0);
         }
-        assert_eq!(GpuMaterial::min_size().get(), 96);
+        assert_eq!(GpuMaterial::min_size().get(), 112);
     }
 
     #[test]
@@ -1944,6 +2034,44 @@ mod tests {
         assert_eq!(sky_shader_intensity(1.5, false), 0.0);
         assert_eq!(sky_shader_intensity(-2.0, true), 0.0, "no negative sky");
         assert_eq!(sky_shader_intensity(0.0, true), 0.0);
+    }
+
+    #[test]
+    fn a_closed_transmissive_material_publishes_its_medium() {
+        let mut material = StandardMaterial {
+            alpha_mode: AlphaMode::Blend,
+            specular_transmission: 1.0,
+            thickness: 0.004,
+            ior: 1.333,
+            attenuation_color: bevy_color::Color::linear_rgb(0.25, 0.5, 1.0),
+            attenuation_distance: 2.0,
+            ..Default::default()
+        };
+        assert_ne!(
+            material_alpha(&material).flags & MATERIAL_FLAG_SOLID_DIELECTRIC,
+            0
+        );
+        let medium = optical_medium(&material);
+        assert_eq!(medium.w, material.ior);
+        for (sigma, expected) in medium
+            .truncate()
+            .to_array()
+            .into_iter()
+            .zip([0.25, 0.5, 1.0])
+        {
+            assert!(((-2.0 * sigma).exp() - expected).abs() < 1e-6);
+        }
+        material.alpha_mode = AlphaMode::Opaque;
+        assert_eq!(
+            material_alpha(&material).flags,
+            MATERIAL_FLAG_SOLID_DIELECTRIC
+        );
+        material.alpha_mode = AlphaMode::Blend;
+        material.base_color = bevy_color::Color::linear_rgba(1.0, 1.0, 1.0, 0.4);
+        assert_eq!(material_alpha(&material).flags, MATERIAL_FLAG_ALPHA_BLEND);
+        material.base_color = bevy_color::Color::WHITE;
+        material.thickness = 0.0;
+        assert_eq!(material_alpha(&material).flags, MATERIAL_FLAG_ALPHA_BLEND);
     }
 
     #[test]

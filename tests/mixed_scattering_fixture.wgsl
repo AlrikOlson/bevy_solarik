@@ -1,3 +1,4 @@
+alias SceneHit = Intersection;
 // A smooth painted surface at z=0 sees a unit sky, a finite disk or an annulus
 // at z=2. A clear pane at z=1 checks ownership through straight transmission.
 struct View { viewport: vec4f, world_from_clip: mat4x4f, world_position: vec3f, exposure: f32 }
@@ -141,7 +142,7 @@ fn sample_sky(wi: vec3f) -> vec3f {
     }
     return vec3f(f32(has_sky()));
 }
-fn analytic_light_radiance(origin: vec3f, wi: vec3f, limit: f32, owned: bool, scatter: vec3f) -> vec3f {
+fn analytic_light_radiance(origin: vec3f, wi: vec3f, limit: f32, owned: bool, scatter: vec3f, extinction: vec3f) -> vec3f {
     if !owned || !analytic_source() || wi.z <= 0.0 || scatter.z > 0.1 { return vec3f(0); }
     let t = (2.0-origin.z)/wi.z;
     return vec3f(f32(t > 0.0 && t < limit && intersects_source(origin+t*wi)));

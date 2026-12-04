@@ -71,10 +71,8 @@ impl Bounds {
         (!points.is_empty()).then_some(bounds)
     }
 
-    /// Radius of an origin-centred sphere that cannot contain this instance.
-    /// Transform all corners, including shear/nonuniform scale; shrink the
-    /// lower bound for f32 rounding instead of overstating the stable region.
-    pub(super) fn stable_radius(self, transform: Affine3A) -> f32 {
+    /// Conservative axis-aligned bounds, including nonuniform scale and shear.
+    pub(super) fn transformed_extents(self, transform: Affine3A) -> Option<(Vec3, Vec3)> {
         let mut min = Vec3::splat(f32::INFINITY);
         let mut max = Vec3::splat(f32::NEG_INFINITY);
         for x in [self.min.x, self.max.x] {
@@ -82,13 +80,21 @@ impl Bounds {
                 for z in [self.min.z, self.max.z] {
                     let point = transform.transform_point3(Vec3::new(x, y, z));
                     if !point.is_finite() {
-                        return 0.0;
+                        return None;
                     }
                     min = min.min(point);
                     max = max.max(point);
                 }
             }
         }
+        Some((min, max))
+    }
+
+    /// Radius of an origin-centred sphere that cannot contain this instance.
+    pub(super) fn stable_radius(self, transform: Affine3A) -> f32 {
+        let Some((min, max)) = self.transformed_extents(transform) else {
+            return 0.0;
+        };
         let nearest = min.max(Vec3::ZERO) + max.min(Vec3::ZERO);
         let radius = nearest.length();
         if !radius.is_finite() {

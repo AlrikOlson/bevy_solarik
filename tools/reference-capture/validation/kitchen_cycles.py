@@ -1,0 +1,258 @@
+"""Render an exported Solarik kitchen pose in background Cycles, in linear RGB."""
+import argparse
+import json
+import math
+from pathlib import Path
+import sys
+import time
+
+import bpy
+from mathutils import Matrix, Vector
+
+
+def material(name, shader_kind, output="Surface"):
+    mat = bpy.data.materials.new(name)
+    mat.use_nodes = True
+    tree = mat.node_tree
+    tree.nodes.clear()
+    shader = tree.nodes.new(shader_kind)
+    end = tree.nodes.new("ShaderNodeOutputMaterial")
+    tree.links.new(shader.outputs[0], end.inputs[output])
+    return mat, shader
+
+
+def mesh_object(name, vertices, faces, mat):
+    mesh = bpy.data.meshes.new(name)
+    mesh.from_pydata(vertices, [], faces)
+    mesh.update()
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.collection.objects.link(obj)
+    mesh.materials.append(mat)
+    return obj
+
+
+def diffuse_or_metal(item):
+    if max(item["emission"]) > 0:
+        mat, node = material(item["name"], "ShaderNodeEmission")
+        node.inputs["Color"].default_value = (*item["emission"], 1)
+    else:
+        mat, node = material(item["name"], "ShaderNodeBsdfPrincipled")
+        node.inputs["Base Color"].default_value = (*item["base"], 1)
+        node.inputs["Roughness"].default_value = item["roughness"]
+        node.inputs["Metallic"].default_value = item["metallic"]
+    return mat
+
+
+def glass(name, ior):
+    mat, node = material(name, "ShaderNodeBsdfGlass")
+    node.inputs["Roughness"].default_value = 0
+    node.inputs["IOR"].default_value = ior
+    return mat, node
+
+
+def volume(item, verts, faces, normals):
+    # Let Cycles integrate its own homogeneous volume. Keep these null boundaries
+    # 20 micrometres inside the optical mesh so the two intersections are distinct.
+    sigma = [-math.log(c) / item["attenuation_distance"] for c in item["attenuation_color"]]
+    density = max(sigma)
+    if density == 0:
+        return
+    mat, shader = material(item["name"] + " absorption", "ShaderNodeVolumeAbsorption", "Volume")
+    shader.inputs["Density"].default_value = density
+    shader.inputs["Color"].default_value = (*(1 - s / density for s in sigma), 1)
+    mesh_object(mat.name, [p - 0.000020 * n for p, n in zip(verts, normals)], faces, mat)
+
+
+def build(data, no_media=False):
+    water = next(it for it in data["objects"] if it["name"] == "Water")
+    water_matrix = Matrix(water["world_from_local"]).transposed()
+    top = max((water_matrix @ Vector(v)).y for v in water["positions"])
+    radius = max(v[0] for v in water["positions"])
+    for item in data["objects"]:
+        if no_media and item["transmission"]:
+            continue
+        frame = Matrix(item["world_from_local"]).transposed()
+        normal_matrix = frame.to_3x3().inverted().transposed()
+        verts = [frame @ Vector(v) for v in item["positions"]]
+        normals = [(normal_matrix @ Vector(n)).normalized() for n in item["normals"]]
+        faces = item["triangles"]
+        if not item["transmission"]:
+            obj = mesh_object(item["name"], verts, faces, diffuse_or_metal(item))
+            if item["name"] == "Copper spoon":
+                for poly in obj.data.polygons:
+                    poly.use_smooth = True
+                obj.data.normals_split_custom_set_from_vertices(normals)
+            continue
+        volume(item, verts, faces, normals)
+        dry, _ = glass(item["name"], item["ior"])
+        if item["name"] == "Water":
+            # The wet inside wall of the cup supplies the glass/water contact.
+            surface = [f for f in faces if all(abs(verts[i].y - top) < 1e-6 for i in f)]
+            mesh_object("Water surface", verts, surface, dry)
+            continue
+        obj = mesh_object("Tumbler interfaces", verts, faces, dry)
+        wet, node = glass("Inside of tumbler", item["ior"] / water["ior"])
+        obj.data.materials.append(wet)
+        # This inner wall spans the waterline while the level rises. Position is
+        # evaluated at the actual intersection, independently of the triangle split.
+        tree = wet.node_tree
+        geom = tree.nodes.new("ShaderNodeNewGeometry")
+        xyz = tree.nodes.new("ShaderNodeSeparateXYZ")
+        tree.links.new(geom.outputs["Position"], xyz.inputs[0])
+        above = tree.nodes.new("ShaderNodeMath")
+        above.operation = "GREATER_THAN"
+        tree.links.new(xyz.outputs["Y"], above.inputs[0])
+        above.inputs[1].default_value = top
+        ratio = tree.nodes.new("ShaderNodeMath")
+        ratio.operation = "MULTIPLY_ADD"
+        tree.links.new(above.outputs[0], ratio.inputs[0])
+        ratio.inputs[1].default_value = item["ior"] * (1 - 1 / water["ior"])
+        ratio.inputs[2].default_value = item["ior"] / water["ior"]
+        tree.links.new(ratio.outputs[0], node.inputs["IOR"])
+        for polygon, face in zip(obj.data.polygons, faces):
+            local = [item["positions"][i] for i in face]
+            if all(v[1] >= 0.0059 and math.hypot(v[0], v[2]) <= radius + 1e-6 for v in local):
+                polygon.material_index = 1
+
+
+def metal_allocation(device):
+    """MTLDevice.currentAllocatedSize for this Blender process on the matched single-GPU Mac."""
+    if device != "METAL" or sys.platform != "darwin":
+        return lambda: None
+    import ctypes as ct
+    import ctypes.util
+    metal = ct.CDLL(ct.util.find_library("Metal"))
+    objc = ct.CDLL(ct.util.find_library("objc"))
+    metal.MTLCreateSystemDefaultDevice.restype = ct.c_void_p
+    gpu = metal.MTLCreateSystemDefaultDevice()
+    objc.sel_registerName.argtypes = [ct.c_char_p]
+    objc.sel_registerName.restype = ct.c_void_p
+    selector = objc.sel_registerName(b"currentAllocatedSize")
+    objc.objc_msgSend.argtypes = [ct.c_void_p, ct.c_void_p]
+    objc.objc_msgSend.restype = ct.c_uint64
+    return lambda: objc.objc_msgSend(gpu, selector)
+
+
+def render_motion(args, data, scene, devices):
+    frames = json.loads(args.trajectory.read_text())
+    if [f["frame"] for f in frames] != list(range(121)):
+        raise ValueError("expected all 121 authored game poses")
+    water = next(i for i in data["objects"] if i["name"] == "Water")
+    top = max(v[1] for v in water["positions"])
+    wet_tree = bpy.data.materials["Inside of tumbler"].node_tree
+    level = next(n for n in wet_tree.nodes if n.type == "MATH" and n.operation == "GREATER_THAN")
+    objects = {
+        "Tumbler": ["Tumbler interfaces", "Tumbler absorption"],
+        "Water": ["Water surface", "Water absorption"],
+        "Copper spoon": ["Copper spoon"],
+    }
+    front_inverse = {name: Matrix(frame).transposed().inverted()
+                     for name, frame in frames[0]["world_from_local"].items()}
+    scene.render.use_persistent_data = True
+    args.output.mkdir(parents=True)
+    allocated = metal_allocation(args.device)
+    start = time.perf_counter()
+    bpy.ops.render.render(write_still=False)
+    warm_ms = 1000 * (time.perf_counter() - start)
+    measured = []
+    for record in frames:
+        start = time.perf_counter()
+        frame = record["frame"]
+        scene.camera.matrix_world = Matrix(record["world_from_camera"]).transposed()
+        for name, transform in record["world_from_local"].items():
+            current = Matrix(transform).transposed()
+            move = current @ front_inverse[name]
+            for part in objects[name]:
+                bpy.data.objects[part].matrix_world = move
+            if name == "Water":
+                level.inputs[1].default_value = (current @ Vector((0, top, 0))).y
+        scene.cycles.seed = args.seed + frame
+        bpy.ops.render.render(write_still=False)
+        elapsed = (time.perf_counter() - start) * 1000
+        measured.append({"frame": frame, "frame_ms": elapsed, "device_bytes": allocated()})
+        if frame in (0, 31, 68, 120):
+            bpy.data.images["Render Result"].save_render(str((args.output / f"frame-{frame}.exr").resolve()))
+    times = sorted(f["frame_ms"] for f in measured)
+    memory = [f["device_bytes"] for f in measured if f["device_bytes"] is not None]
+    (args.output / "motion-cycles.json").write_text(json.dumps({
+        "renderer": "Blender Cycles", "version": bpy.app.version_string, "devices": devices,
+        "samples_per_frame": args.samples, "seed": args.seed, "dimensions": data["dimensions"],
+        "warmup_frame_ms": warm_ms, "frames": measured, "peak_device_bytes": max(memory, default=None),
+        "frame_ms_p50": times[60], "frame_ms_p95": times[114], "frame_ms_p99": times[119],
+        "timing": "Pose edit, dependency graph update, scene synchronization, and completed Cycles image. Persistent data on. Memory queries and EXR writes excluded.",
+    }, indent=2) + "\n")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("pose", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--samples", type=int, default=512)
+    parser.add_argument("--seed", type=int, default=17)
+    parser.add_argument("--trajectory", type=Path, help="Replay the exported game transforms and time each completed image")
+    parser.add_argument("--no-media", action="store_true", help="Omit both dielectric bodies for the counter control")
+    parser.add_argument("--device", choices=["METAL", "CPU"], default="METAL")
+    args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
+    if not bpy.app.background:
+        raise RuntimeError("Launch Blender with --background")
+    if args.output.exists():
+        raise FileExistsError(args.output)
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    data = json.loads(args.pose.read_text())
+    build(data, args.no_media)
+    scene = bpy.context.scene
+    cam = bpy.data.cameras.new("Matched camera")
+    camera = bpy.data.objects.new("Matched camera", cam)
+    scene.collection.objects.link(camera)
+    camera.matrix_world = Matrix(data["world_from_camera"]).transposed()
+    scene.camera = camera
+    cam.sensor_fit = "VERTICAL"
+    cam.lens = cam.sensor_height / (2 * math.tan(math.radians(data["vertical_fov"]) / 2))
+    cam.clip_start = 0.001
+    scene.render.engine = "CYCLES"
+    devices = ["CPU"]
+    if args.device == "METAL":
+        prefs = bpy.context.preferences.addons["cycles"].preferences
+        prefs.compute_device_type = "METAL"
+        prefs.refresh_devices()
+        devices = []
+        for dev in prefs.devices:
+            dev.use = dev.type == "METAL"
+            if dev.use:
+                devices.append(dev.name)
+        if not devices:
+            raise RuntimeError("Cycles has no Metal compute device")
+        scene.cycles.device = "GPU"
+    scene.render.resolution_x, scene.render.resolution_y = data["dimensions"]
+    scene.render.resolution_percentage = 100
+    scene.cycles.samples = args.samples
+    scene.cycles.seed = args.seed
+    scene.cycles.use_denoising = False
+    scene.cycles.use_adaptive_sampling = False
+    scene.cycles.max_bounces = 32
+    scene.cycles.transmission_bounces = 32
+    scene.cycles.glossy_bounces = 24
+    scene.cycles.transparent_max_bounces = 64
+    scene.cycles.pixel_filter_type = "BOX"
+    scene.render.image_settings.file_format = "OPEN_EXR"
+    scene.render.image_settings.color_depth = "32"
+    scene.render.image_settings.color_mode = "RGB"
+    scene.view_settings.view_transform = "Standard"
+    if args.trajectory:
+        if args.no_media:
+            raise ValueError("motion profiling needs both optical bodies")
+        render_motion(args, data, scene, devices)
+        return
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    scene.render.filepath = str(args.output.resolve())
+    start = time.perf_counter()
+    bpy.ops.render.render(write_still=True)
+    args.output.with_suffix(".json").write_text(json.dumps({
+        "renderer": "Blender Cycles", "version": bpy.app.version_string, "devices": devices,
+        "samples": args.samples, "seed": args.seed, "wall_seconds_including_setup_and_write": time.perf_counter() - start,
+        "pose": args.pose.name, "no_media": args.no_media, "volume_inset_m": 0.000020, "dimensions": data["dimensions"]
+    }, indent=2))
+
+
+if __name__ == "__main__":
+    main()

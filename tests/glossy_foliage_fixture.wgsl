@@ -1,3 +1,4 @@
+alias SceneHit = Ray;
 // Synthetic scene I/O for the renderer-owned query boundary.
 fn scene_hit_is_miss(ray: Ray) -> bool { return ray.kind == 0u; }
 fn scene_hit_material(ray: Ray) -> RawMaterial { return materials[material_ids[ray.instance_custom_data]]; }
@@ -50,7 +51,7 @@ fn resolve_ray_hit_full(ray: Ray) -> ResolvedRayHitFull {
 }
 fn resolve_material_alpha(m: RawMaterial, uv: vec2f) -> f32 { return 1.0; }
 fn sample_sky(wi: vec3f) -> vec3f { return vec3(f32(wi.z < 0.0 && config[0].w != 1.0 && config[0].w != 2.0)); }
-fn analytic_light_radiance(origin: vec3f, wi: vec3f, limit: f32, owned: bool, scatter: vec3f) -> vec3f { return vec3(0.0); }
+fn analytic_light_radiance(origin: vec3f, wi: vec3f, limit: f32, owned: bool, scatter: vec3f, extinction: vec3f) -> vec3f { return vec3(0.0); }
 fn get_cell_size(p: vec3f, eye: vec3f, rng: ptr<function,u32>) -> f32 { return 0.1; }
 fn query_world_cache(p: vec3f, n: vec3f, eye: vec3f, t: f32, life: u32, rng: ptr<function,u32>) -> vec3f { cache_queries += 1u; return vec3(0.0); }
 fn sample_random_light_transmitted(p: vec3f, n: vec3f, geo: vec3f, rng: ptr<function,u32>) -> ShadowSample {
@@ -84,4 +85,3 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
     output[id.x*2u] = vec4(result,f32(steps));
     output[id.x*2u+1u] = vec4(f32(bad_offset),f32(cache_queries),f32(replacements),0.0);
 }
-

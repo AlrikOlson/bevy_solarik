@@ -1,3 +1,5 @@
+alias SceneHit = Intersection;
+fn sample_sky(wi: vec3f) -> vec3f { return vec3f(0.0); }
 
 // Synthetic scene I/O for the renderer-owned query boundary.
 fn scene_hit_is_miss(ray: Intersection) -> bool { return ray.kind == 0u; }
@@ -47,5 +49,9 @@ fn probe() {
     materials[1].flags = 0u;
     material_ids[1] = 1u;
     var rng = 0u;
-    output = composite_primary_glass(vec2u(0u), vec3(0.0), vec3(0.0, 0.0, 1.0), inputs[1].y, vec3(1.0), &rng);
+    output = composite_primary_glass(vec2u(0u), vec3(0.0), vec3(0.0, 0.0, 1.0), inputs[1].y, vec3(1.0), AIR, &rng);
 }
+fn rand_f(rng: ptr<function, u32>) -> f32 { return 0.5; }
+fn analytic_light_radiance(o: vec3f, d: vec3f, limit: f32, owned: bool, scatter: vec3f, extinction: vec3f) -> vec3f { return vec3f(0.0); }
+fn reproject_opaque_radiance(hit: Hit, wo: vec3f) -> vec4f { return vec4f(0.0); }
+fn has_zero_scattering(m: ResolvedMaterial) -> bool { return false; }

@@ -1,3 +1,7 @@
+import bevy_solarik::scene::brdf::has_zero_scattering;
+import bevy_solarik::scene::solid_boundary::{medium_at, sample_solid};
+import bevy_solarik::scene::dielectric::medium_transmission;
+import bevy_solarik::scene::raytracing_scene_bindings::MATERIAL_FLAG_SOLID_DIELECTRIC;
 import bevy_solarik::filtered_canopy_scene::forest_set_seed;
 import bevy_solarik::scene::scene_hit::scene_hit_is_miss;
 import bevy_solarik::scene::raytracing_scene_bindings::scene_hit_material;
@@ -46,8 +50,12 @@ enable wgpu_ray_query;
 @group(1) @binding(2) var<uniform> view: View;
 @group(1) @binding(3) var<uniform> sampling: vec2u; // restart, seed offset
 
+var<workgroup> eye_medium: vec4f;
+
 @compute @workgroup_size(8, 8, 1)
-fn pathtrace(@builtin(global_invocation_id) global_id: vec3<u32>) {
+fn pathtrace(@builtin(global_invocation_id) global_id: vec3u, @builtin(local_invocation_index) local: u32) {
+    if local == 0u { eye_medium = medium_at(view.world_position); }
+    workgroupBarrier();
     if any(global_id.xy >= vec2u(view.viewport.zw)) {
         return;
     }
@@ -80,23 +88,42 @@ fn pathtrace(@builtin(global_invocation_id) global_id: vec3<u32>) {
     var throughput = vec3(1.0);
     var p_bounce = 0.0;
     var previous_scatter_position = ray_origin;
+    var medium = eye_medium;
     var glass_interactions = 0u;
     var scattering_bounces = 0u;
     var analytic_owned = false;
     loop {
         let ray = trace_glass_ray(ray_origin, ray_direction, ray_t_min, ray_max_distance());
         radiance += throughput * analytic_light_radiance(ray_origin, ray_direction,
-            select(ray.t, ray_max_distance(), scene_hit_is_miss(ray)), analytic_owned, previous_scatter_position);
+            select(ray.t, ray_max_distance(), scene_hit_is_miss(ray)), analytic_owned, previous_scatter_position, medium.xyz);
         if !scene_hit_is_miss(ray) {
+            throughput *= medium_transmission(medium, ray.t);
 @if(RAY_MATERIAL_FOOTPRINTS) {
             cone = advance_ray_cone(cone, ray.t);
+}
+            let material = scene_hit_material(ray);
+            if (material.flags & MATERIAL_FLAG_SOLID_DIELECTRIC) != 0u {
+                if glass_interactions >= 32u { break; }
+                glass_interactions += 1u;
+                let position = ray_origin + ray_direction * ray.t;
+                let next = sample_solid(ray, position, ray_direction, medium, rand_f(&rng));
+                throughput *= next.weight;
+                medium = next.medium;
+                ray_direction = next.direction;
+                ray_origin = next.origin;
+                ray_t_min = 0.0;
+                p_bounce = 0.0;
+                analytic_owned = true;
+                previous_scatter_position = position;
+                continue;
+            }
+@if(RAY_MATERIAL_FOOTPRINTS) {
             let ray_hit = resolve_ray_hit_filtered(ray, ray_direction, cone);
 }
 @if(!(RAY_MATERIAL_FOOTPRINTS)) {
             let ray_hit = resolve_ray_hit_full(ray);
 }
             let wo = -ray_direction;
-            let material = scene_hit_material(ray);
             if (material.flags & MATERIAL_FLAG_DIFFUSE_BLEND) != 0u {
                 let alpha = clamp(scene_hit_alpha(ray, ray_hit), 0.0, 1.0);
                 if rand_f(&rng) >= alpha {
@@ -153,6 +180,8 @@ fn pathtrace(@builtin(global_invocation_id) global_id: vec3<u32>) {
             }
             radiance += mis_weight * throughput * emitted_radiance(ray_hit.material, wo);
 
+            if has_zero_scattering(ray_hit.material) { break; }
+
             // Light sampling integrates the continuous part of the BSDF.
             if has_continuous_scattering(ray_hit.material) {
                 let shadow_sample = sample_random_light_transmitted(ray_hit.world_position,
@@ -189,7 +218,7 @@ fn pathtrace(@builtin(global_invocation_id) global_id: vec3<u32>) {
             // The ray left the scene: it sees the sky. The sky is not in the
             // light list, so BRDF sampling is the only way to it and the
             // contribution is taken whole (the camera ray draws the sky).
-            radiance += throughput * sample_sky(ray_direction);
+            radiance += throughput * medium_transmission(medium, ray_max_distance()) * sample_sky(ray_direction);
             break;
         }
     }

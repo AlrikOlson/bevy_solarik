@@ -71,6 +71,7 @@ struct Material {
     reflectance: f32,
     emission_cone: vec4<f32>,
     gaussian: vec4<f32>,
+    medium: vec4f, // extinction per metre (rgb), absolute IOR (w)
 }
 
 // Mirrored in binder.rs. Exactly one of OPAQUE / ALPHA_MASK / ALPHA_BLEND.
@@ -79,6 +80,7 @@ const MATERIAL_FLAG_ALPHA_MASK = 2u;
 const MATERIAL_FLAG_ALPHA_BLEND = 4u;
 const MATERIAL_FLAG_DIFFUSE_BLEND = 16u;
 const MATERIAL_FLAG_DOUBLE_SIDED = 8u;
+const MATERIAL_FLAG_SOLID_DIELECTRIC = 64u;
 
 const TEXTURE_MAP_NONE = 0xFFFFFFFFu;
 
@@ -134,6 +136,8 @@ struct SkyLight {
     // The air of the planet the scene stands on, which directional light
     // crosses on its way to a surface. No medium when its radius is zero.
     medium: LightMedium,
+    solid_min: vec4f,
+    solid_max: vec4f,
 }
 
 struct DirectionalLight {
@@ -259,6 +263,12 @@ fn trace_glass_ray(ray_origin: vec3<f32>, ray_direction: vec3<f32>, ray_t_min: f
     return trace_ray_impl(ray_origin, ray_direction, ray_t_min, ray_t_max, RAY_FLAG_NONE, true);
 }
 
+// Partial coverage needs ordered transport. A scene containing only cutouts,
+// opaque surfaces and closed media can terminate at its first shadow blocker.
+fn trace_shadow_blocker(origin: vec3f, direction: vec3f, minimum: f32, maximum: f32) -> SceneHit {
+    return trace_ray_impl(origin, direction, minimum, maximum, RAY_FLAG_TERMINATE_ON_FIRST_HIT, true);
+}
+
 fn scene_hit_from_triangle(hit: RayIntersection) -> SceneHit {
     if hit.kind == RAY_QUERY_INTERSECTION_NONE { return scene_miss(); }
     if hit.kind == RAY_QUERY_INTERSECTION_TRIANGLE {
@@ -283,9 +293,11 @@ fn trace_primary_conditioned(origin:vec3f,direction:vec3f,minimum:f32,maximum:f3
 }
 fn trace_ray_query(ray_origin:vec3f,ray_direction:vec3f,ray_t_min:f32,ray_t_max:f32,ray_flag:u32,include_glass:bool,primary:bool)->SceneHit {
     let triangle=scene_hit_from_triangle(trace_triangle_ray_impl(ray_origin, ray_direction, ray_t_min, ray_t_max, ray_flag, include_glass));
+@if(!FULL_COVERAGE_TRIANGLES) {
     let maximum=select(min(ray_t_max,ray_max_distance()),triangle.t,scene_hit_is_triangle(triangle));
     let event=forest_trace_scene_impl(ray_origin,ray_direction,ray_t_min,maximum,forest_next_seed(),primary);
     if event.event.normal_hit.w>0.0 {return scene_coarse(event);}
+}
     return triangle;
 }
 fn trace_triangle_ray_impl(ray_origin: vec3<f32>, ray_direction: vec3<f32>, ray_t_min: f32, ray_t_max: f32, ray_flag: u32, include_glass: bool) -> RayIntersection {
@@ -295,7 +307,18 @@ fn trace_triangle_ray_impl(ray_origin: vec3<f32>, ray_direction: vec3<f32>, ray_
         var miss: RayIntersection;
         return miss;
     }
-    let ray = RayDesc(ray_flag, RAY_NO_CULL, minimum, maximum, ray_origin, ray_direction);
+    // Closed interfaces have their own instance mask. Ordinary GI rays can
+    // skip them in hardware. With no cutouts or partial coverage, closest
+    // optical hits need no candidate shader either.
+@if(!FULL_COVERAGE_TRIANGLES) {
+    let flags = sky_light.material_transport_flags;
+    let needs_alpha = (flags & (MATERIAL_FLAG_ALPHA_MASK | MATERIAL_FLAG_ALPHA_BLEND | MATERIAL_FLAG_DIFFUSE_BLEND)) != 0u;
+    let query_flags = select(ray_flag | RAY_FLAG_FORCE_OPAQUE, ray_flag, needs_alpha);
+}
+@if(FULL_COVERAGE_TRIANGLES) {
+    let query_flags = ray_flag | RAY_FLAG_FORCE_OPAQUE;
+}
+    let ray = RayDesc(query_flags, select(1u, RAY_NO_CULL, include_glass), minimum, maximum, ray_origin, ray_direction);
     var rq: ray_query;
     rayQueryInitialize(&rq, tlas, ray);
     // Opaque geometry commits in hardware and never shows up here. Meshes
@@ -303,10 +326,12 @@ fn trace_triangle_ray_impl(ray_origin: vec3<f32>, ray_direction: vec3<f32>, ray_
     // of their hits is a candidate the shader confirms or drops. Glass is
     // committed only by the explicit glass-aware traversal.
     while rayQueryProceed(&rq) {
+@if(!FULL_COVERAGE_TRIANGLES) {
         let candidate = rayQueryGetCandidateIntersection(&rq);
         if candidate.kind == RAY_QUERY_INTERSECTION_TRIANGLE && candidate_is_solid(candidate, include_glass, ray_origin, ray_direction) {
             rayQueryConfirmIntersection(&rq);
         }
+}
     }
     return rayQueryGetCommittedIntersection(&rq);
 }
@@ -314,6 +339,7 @@ fn trace_triangle_ray_impl(ray_origin: vec3<f32>, ray_direction: vec3<f32>, ray_
 // Alpha test for a candidate hit on non-opaque geometry.
 fn candidate_is_solid(candidate: RayIntersection, include_glass: bool, origin: vec3f, direction: vec3f) -> bool {
     let material = materials[material_ids[candidate.instance_custom_data]];
+    if (material.flags & MATERIAL_FLAG_SOLID_DIELECTRIC) != 0u { return include_glass; }
     let glass = (material.flags & MATERIAL_FLAG_ALPHA_BLEND) != 0u;
     if glass && !include_glass { return false; }
     let diffuse = (material.flags & MATERIAL_FLAG_DIFFUSE_BLEND) != 0u;

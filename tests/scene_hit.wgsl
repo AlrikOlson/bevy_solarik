@@ -4,8 +4,11 @@ struct Output { a:vec4u,b:vec4u }
 @group(0) @binding(1) var<storage,read> requests:array<Request>;
 @group(0) @binding(2) var<storage,read_write> output:array<Output>;
 const RAY_NO_CULL=255u;
-const MATERIAL_FLAG_DOUBLE_SIDED=1u;
-const MATERIAL_FLAG_OPAQUE=2u;
+const MATERIAL_FLAG_OPAQUE=1u;
+const MATERIAL_FLAG_ALPHA_MASK=2u;
+const MATERIAL_FLAG_ALPHA_BLEND=4u;
+const MATERIAL_FLAG_DOUBLE_SIDED=8u;
+const MATERIAL_FLAG_DIFFUSE_BLEND=16u;
 struct ForestEvent {position_distance:vec4f,normal_hit:vec4f,color_coverage:vec4f,surface:vec4f,source:vec4u}
 struct ForestSceneEvent {event:ForestEvent,previous_position:vec3f}
 var<private> fixture_coarse:bool;
@@ -23,8 +26,8 @@ fn forest_trace_scene_impl(origin:vec3f,direction:vec3f,minimum:f32,maximum:f32,
     }
     return result;
 }
-struct Sky { relative_ray_min:f32 }
-const sky_light=Sky(0.000001);
+struct Sky { relative_ray_min:f32, material_transport_flags:u32 }
+const sky_light=Sky(0.000001, MATERIAL_FLAG_ALPHA_MASK | MATERIAL_FLAG_ALPHA_BLEND | MATERIAL_FLAG_OPAQUE);
 fn ray_max_distance()->f32 {return 6.0;}
 // Synthetic material acceptance isolates the unchanged hardware query from its adapter.
 fn candidate_is_solid(hit:RayIntersection,glass:bool,origin:vec3f,direction:vec3f)->bool {
@@ -33,8 +36,8 @@ fn candidate_is_solid(hit:RayIntersection,glass:bool,origin:vec3f,direction:vec3
     return true;
 }
 struct Material {flags:u32,alpha:f32,base_color:vec3f,base_color_alpha:f32,perceptual_roughness:f32,metallic:f32,reflectance:f32}
-const materials=array<Material,3>(Material(1u,0.25,vec3f(0.0),0.25,1.0,0.0,0.5),
-    Material(0u,0.5,vec3f(0.0),0.5,1.0,0.0,0.5),Material(1u,0.75,vec3f(0.0),0.75,1.0,0.0,0.5));
+const materials=array<Material,3>(Material(MATERIAL_FLAG_ALPHA_MASK,0.25,vec3f(0.0),0.25,1.0,0.0,0.5),
+    Material(MATERIAL_FLAG_ALPHA_BLEND,0.5,vec3f(0.0),0.5,1.0,0.0,0.5),Material(MATERIAL_FLAG_OPAQUE,0.75,vec3f(0.0),0.75,1.0,0.0,0.5));
 const material_ids=array<u32,3>(0u,1u,2u);
 fn resolve_material_alpha(material:Material,uv:vec2f)->f32 {return material.alpha;}
 struct ResolvedMaterial {base_color:vec3f,perceptual_roughness:f32,roughness:f32,metallic:f32,reflectance:f32}

@@ -22,7 +22,15 @@ fn glossy_glass_gpu() {
             .expect("device");
         for rr_guides in [false, true] {
             let transport = glossy_transport::source(rr_guides);
-            let source = format!("{transport}\n{}", include_str!("glossy_glass_fixture.wgsl"));
+            let emission = glossy_transport::functions(
+                include_str!("../src/scene/brdf.wesl"),
+                &[],
+                &["has_zero_scattering"],
+            );
+            let source = format!(
+                "{transport}\n{emission}\n{}",
+                include_str!("glossy_glass_fixture.wgsl")
+            );
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("production glossy transport"),
                 source: preprocess::wgsl(source.into()),

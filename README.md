@@ -231,7 +231,7 @@ The historical `v0.1.0` release uses Bevy 0.19.1. Its tagged dependency and feat
 
 - Realtime surface shading uses the deferred path. Primary ReSTIR receivers still lack two-sided leaf transmission. [Foliage coverage](docs/foliage.md).
 - Each emissive mesh supports up to 65,535 triangles. A scene supports up to 65,535 light sources total.
-- Smooth, thin panes support tint and reflection. Thick or rough refractive solids need different transport. [Pane model](docs/glass.md).
+- Smooth, closed glass and water refract and absorb light along the modeled path. Thin panes support straight-through tint and reflection. The moving kitchen exceeds its native frame budgets on the M5 Max. [Spoon and window examples](docs/glass.md).
 - The default traversal distance is 100,000 render units. `SolarikRaySettings::new(max_distance, relative_min_distance)` validates custom limits. A positive coordinate-relative floor can skip close occluders. Reset histories when changing it.
 
 ## Native graphics inspection

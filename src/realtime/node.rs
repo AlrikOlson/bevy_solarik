@@ -13,6 +13,7 @@ use bevy_core_pipeline::prepass::{
 };
 use bevy_diagnostic::FrameCount;
 use bevy_ecs::{prelude::*, resource::Resource, system::Commands};
+use bevy_pbr::Transmissive3d;
 use bevy_platform::collections::HashSet;
 use bevy_render::{
     diagnostic::RecordDiagnostics as _,
@@ -29,7 +30,7 @@ use bevy_render::{
     view::{ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms},
 };
 use bevy_render::{
-    render_phase::ViewSortedRenderPhases,
+    render_phase::{SortedPhaseItem, ViewSortedRenderPhases},
     view::{ExtractedView, RetainedViewEntity},
 };
 use bevy_shader::{Shader, ShaderDefVal};
@@ -95,22 +96,48 @@ type SolarikLightingViewQuery = (
 
 /// Views whose raster panes are owned by the primary compositor this frame.
 #[derive(Resource, Default)]
-pub struct PrimaryGlassViews(
-    HashSet<RetainedViewEntity>,
-    Vec<(RetainedViewEntity, Transparent3d)>,
-);
+pub struct PrimaryGlassViews {
+    ready: HashSet<RetainedViewEntity>,
+    transparent: Vec<(RetainedViewEntity, Transparent3d)>,
+    transmissive: Vec<(RetainedViewEntity, Transmissive3d)>,
+}
+
+fn take_glass<I: SortedPhaseItem>(
+    view: RetainedViewEntity,
+    phases: &mut ViewSortedRenderPhases<I>,
+    entities: &HashSet<bevy_render::sync_world::MainEntity>,
+    retained: &mut Vec<(RetainedViewEntity, I)>,
+) {
+    if let Some(phase) = phases.get_mut(&view) {
+        retained.extend(
+            phase
+                .items
+                .extract_if(.., |(_, entity), _| entities.contains(entity))
+                .map(|(_, item)| (view, item)),
+        );
+    }
+}
+
+fn restore_items<I: SortedPhaseItem>(
+    retained: &mut Vec<(RetainedViewEntity, I)>,
+    phases: &mut ViewSortedRenderPhases<I>,
+) {
+    for (view, item) in retained.drain(..) {
+        if let Some(phase) = phases.get_mut(&view) {
+            phase.add_retained(item);
+        }
+    }
+}
 
 /// Restore retained entries before Bevy updates visibility and materials.
 /// Pipeline reloads and disabled cameras must regain their raster fallback.
 pub fn restore_primary_glass(
     mut state: ResMut<PrimaryGlassViews>,
     mut phases: ResMut<ViewSortedRenderPhases<Transparent3d>>,
+    mut transmissive: ResMut<ViewSortedRenderPhases<Transmissive3d>>,
 ) {
-    for (view, item) in state.1.drain(..) {
-        if let Some(phase) = phases.get_mut(&view) {
-            phase.add_retained(item);
-        }
-    }
+    restore_items(&mut state.transparent, &mut phases);
+    restore_items(&mut state.transmissive, &mut transmissive);
 }
 
 /// Runs after resource preparation and before phase batching, so a glass item
@@ -124,9 +151,10 @@ pub fn prepare_primary_glass(
     view_uniforms: Res<ViewUniforms>,
     previous_uniforms: Res<PreviousViewUniforms>,
     mut phases: ResMut<ViewSortedRenderPhases<Transparent3d>>,
+    mut transmissive: ResMut<ViewSortedRenderPhases<Transmissive3d>>,
     mut ready_views: ResMut<PrimaryGlassViews>,
 ) {
-    ready_views.0.clear();
+    ready_views.ready.clear();
     let Some(p) = pipelines else {
         return;
     };
@@ -177,7 +205,11 @@ pub fn prepare_primary_glass(
         let mode = ViewLightingMode::Standard;
         #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
         let mode = ViewLightingMode::from_view(rr_textures);
-        if !p.view_pipelines.for_view(mode).glass_ready(&cache) {
+        if !p
+            .view_pipelines
+            .for_view(mode)
+            .glass_ready(&cache, scene.has_only_full_coverage_triangles())
+        {
             continue;
         }
         if textures.deferred_view().is_none()
@@ -186,21 +218,20 @@ pub fn prepare_primary_glass(
         {
             continue;
         }
-        let Some(phase) = phases.get_mut(&extracted.retained_view_entity) else {
-            continue;
-        };
-        let keys: Vec<_> = phase
-            .items
-            .keys()
-            .filter(|(_, main_entity)| glass_main_entities.contains(main_entity))
-            .copied()
-            .collect();
-        for key in keys {
-            if let Some(item) = phase.items.shift_remove(&key) {
-                ready_views.1.push((extracted.retained_view_entity, item));
-            }
-        }
-        ready_views.0.insert(extracted.retained_view_entity);
+        let id = extracted.retained_view_entity;
+        take_glass(
+            id,
+            &mut phases,
+            &glass_main_entities,
+            &mut ready_views.transparent,
+        );
+        take_glass(
+            id,
+            &mut transmissive,
+            &glass_main_entities,
+            &mut ready_views.transmissive,
+        );
+        ready_views.ready.insert(id);
     }
 }
 pub fn solarik_lighting<const PRIMARY: bool>(
@@ -268,13 +299,13 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     ) = view.into_inner();
 
     let owns_glass = primary_views
-        .0
+        .ready
         .contains(&extracted_view.retained_view_entity);
     if PRIMARY
         && !scene_bindings.has_foliage
         && !scene_bindings.has_canopy
         && !primary_views
-            .0
+            .ready
             .contains(&extracted_view.retained_view_entity)
     {
         return;
@@ -373,7 +404,12 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     };
 
     let primary_pipeline = (PRIMARY && owns_glass)
-        .then(|| view_pipelines.glass.id(&pipeline_cache))
+        .then(|| {
+            view_pipelines
+                .glass
+                .select(scene_bindings.has_only_full_coverage_triangles())
+                .id(&pipeline_cache)
+        })
         .and_then(&mut selected_pipeline);
     if PRIMARY && owns_glass && primary_pipeline.is_none() {
         return;
@@ -1128,14 +1164,14 @@ pub fn init_solari_lighting_pipelines(
                     None,
                     vec!["FOLIAGE_TRANSMISSION".into()],
                 ),
-                glass: deferred_pipeline(
+                glass: super::view_pipelines::GlassPipelines::new(deferred_pipeline(
                     &primary_layout,
                     "solarik_primary_glass",
                     "primary_glass",
                     load_embedded_asset!(asset_server.as_ref(), "primary_glass.wesl"),
                     None,
                     vec!["FOLIAGE_TRANSMISSION".into()],
-                ),
+                )),
                 specular: deferred_pipeline(
                     &indirect_layout,
                     "solarik_lighting_specular_gi_pipeline",
@@ -1159,7 +1195,7 @@ pub fn init_solari_lighting_pipelines(
                         "DLSS_RR_GUIDE_BUFFERS".into(),
                     ],
                 ),
-                glass: deferred_pipeline(
+                glass: super::view_pipelines::GlassPipelines::new(deferred_pipeline(
                     &primary_layout,
                     "solarik_primary_glass_rr",
                     "primary_glass",
@@ -1169,7 +1205,7 @@ pub fn init_solari_lighting_pipelines(
                         "FOLIAGE_TRANSMISSION".into(),
                         "DLSS_RR_GUIDE_BUFFERS".into(),
                     ],
-                ),
+                )),
                 specular: deferred_pipeline(
                     &indirect_layout,
                     "solarik_lighting_specular_gi_with_psr_pipeline",

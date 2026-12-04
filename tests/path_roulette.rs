@@ -24,7 +24,12 @@ fn shader() -> String {
     reference.global_directives.clear();
     let glossy = glossy_transport::source(false);
     let fixture = include_str!("path_roulette_fixture.wgsl");
-    format!("{reference}\n{glossy}\n{fixture}")
+    let emission = glossy_transport::functions(
+        include_str!("../src/scene/brdf.wesl"),
+        &[],
+        &["has_zero_scattering"],
+    );
+    format!("{reference}\n{glossy}\n{emission}\n{fixture}")
 }
 
 #[test]

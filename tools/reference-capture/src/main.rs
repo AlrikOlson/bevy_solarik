@@ -22,9 +22,9 @@ use std::{
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const USAGE: &str = concat!(
-    "solarik-reference --out DIRECTORY [--scene calibration|desk|vanity|all] ",
-    "[--mode reference|realtime|both] [--coverage fixed|grid|taa|spatial] [--size WIDTHxHEIGHT] [--samples N | --gpu-ms N] ",
-    "[--seeds 17,811,...]\nDefaults: calibration and desk, both renderers, 256x160, ",
+    "solarik-reference --out DIRECTORY [--scene calibration|desk|vanity|kitchen|kitchen-panes|kitchen-counter|all] ",
+    "[--mode reference|realtime|both|geometry] [--coverage fixed|grid|taa|spatial] [--size WIDTHxHEIGHT] [--samples N | --gpu-ms N] ",
+    "[--seeds 17,811,...] [--replay]\nDefaults: calibration and desk, both renderers, 256x160, ",
     "16 samples, two seeds (17,811). Output must be a new directory."
 );
 
@@ -37,6 +37,7 @@ enum SamplingBudget {
 struct Options {
     out: PathBuf,
     scenes: Vec<Subject>,
+    replay: bool,
     modes: Vec<Mode>,
     coverage: Coverage,
     size: UVec2,
@@ -47,6 +48,7 @@ impl Options {
     fn parse() -> Result<Option<Self>> {
         let mut args = env::args().skip(1);
         let mut out = None;
+        let mut replay = false;
         let mut scenes = vec![Subject::Calibration, Subject::Desk];
         let mut modes = vec![Mode::Reference, Mode::Realtime];
         let mut size = UVec2::new(256, 160);
@@ -58,6 +60,10 @@ impl Options {
                 println!("{USAGE}");
                 return Ok(None);
             }
+            if key == "--replay" {
+                replay = true;
+                continue;
+            }
             let value = args
                 .next()
                 .ok_or_else(|| format!("missing value for {key}\n{USAGE}"))?;
@@ -68,7 +74,15 @@ impl Options {
                         "calibration" => vec![Subject::Calibration],
                         "desk" => vec![Subject::Desk],
                         "vanity" => vec![Subject::Vanity],
-                        "all" => vec![Subject::Calibration, Subject::Desk, Subject::Vanity],
+                        "kitchen" => vec![Subject::Kitchen],
+                        "kitchen-panes" => vec![Subject::KitchenPanes],
+                        "kitchen-counter" => vec![Subject::KitchenCounter],
+                        "all" => vec![
+                            Subject::Calibration,
+                            Subject::Desk,
+                            Subject::Vanity,
+                            Subject::Kitchen,
+                        ],
                         _ => return Err("unknown scene".into()),
                     }
                 }
@@ -77,6 +91,7 @@ impl Options {
                         "reference" => vec![Mode::Reference],
                         "realtime" => vec![Mode::Realtime],
                         "both" => vec![Mode::Reference, Mode::Realtime],
+                        "geometry" => Vec::new(),
                         _ => return Err("unknown renderer".into()),
                     }
                 }
@@ -120,7 +135,11 @@ impl Options {
             }
         }
         let out = out.ok_or(USAGE)?;
+        if (replay || modes.is_empty()) && scenes != [Subject::Kitchen] {
+            return Err("replay and geometry export require --scene kitchen".into());
+        }
         Ok(Some(Self {
+            replay,
             out,
             scenes,
             modes,
@@ -156,7 +175,6 @@ fn main() -> Result<()> {
     if options.out.exists() {
         return Err(format!("output already exists: {}", options.out.display()).into());
     }
-    let mut renderer = Renderer::new(&options.modes)?;
     let parent = options
         .out
         .parent()
@@ -166,6 +184,12 @@ fn main() -> Result<()> {
     let staging = tempfile::Builder::new()
         .prefix(".solarik-capture-")
         .tempdir_in(parent)?;
+    if options.modes.is_empty() {
+        capture::export_poses(options.size, staging.path())?;
+        fs::rename(staging.path(), &options.out)?;
+        return Ok(());
+    }
+    let mut renderer = Renderer::new(&options.modes)?;
     let mut images = Vec::new();
     let mut uncertainty = Vec::new();
     let revision = checkout_revision();
@@ -174,6 +198,17 @@ fn main() -> Result<()> {
             // Changing away from the warm-up seed resets history on the first measured frame.
             let warm_seed = !options.seeds[0];
             let run = renderer.start(subject, mode, options.size, warm_seed, options.coverage)?;
+            if options.replay {
+                renderer.kitchen_replay(
+                    &run,
+                    options.size,
+                    &options.seeds,
+                    options.budget,
+                    staging.path(),
+                )?;
+                renderer.finish(run)?;
+                continue;
+            }
             let mut replicates = Replicates::default();
             for &seed in &options.seeds {
                 let film = renderer.measure(&run, seed, options.budget)?;
@@ -226,6 +261,8 @@ fn main() -> Result<()> {
         "schema": 1,
         "budget": budget,
         "adapter": renderer.adapter,
+        "replay": options.replay,
+        "scenes": options.scenes.iter().map(|subject| subject.name()).collect::<Vec<_>>(),
         "source_checkout": revision,
         "dimensions": options.size.to_array(),
         "ev100": EXPOSURE.ev100,

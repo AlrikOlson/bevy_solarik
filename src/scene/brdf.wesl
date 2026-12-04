@@ -44,6 +44,13 @@ fn view_facing_normal(shading_normal: vec3<f32>, wo: vec3<f32>) -> vec3<f32> {
     return shading_normal - 2.0 * min(cosine, 0.0) * wo;
 }
 
+// A black dielectric with zero interface reflectance has no scattering lobes.
+// Its emitted radiance is handled separately at the hit.
+fn has_zero_scattering(material: ResolvedMaterial) -> bool {
+    return all(material.base_color == vec3f(0.0))
+        && material.reflectance == 0.0 && material.metallic == 0.0;
+}
+
 fn has_continuous_scattering(material: ResolvedMaterial) -> bool {
     return material.lommel || material.roughness > MIRROR_ROUGHNESS_THRESHOLD || material.metallic < 1.0;
 }

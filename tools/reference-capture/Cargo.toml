@@ -5,8 +5,8 @@ edition = "2024"
 publish = false
 
 [features]
-playback = ["bevy/bevy_winit", "bevy/multi_threaded", "bevy/x11", "bevy/tonemapping_luts", "dep:objc2-metal"]
-showcase = ["bevy/bevy_gltf", "bevy/bevy_post_process", "bevy/jpeg", "bevy/png", "bevy/reflect_auto_register", "bevy/tonemapping_luts", "dep:objc2-metal"]
+playback = ["bevy/bevy_winit", "bevy/multi_threaded", "bevy/x11", "bevy/tonemapping_luts"]
+showcase = ["bevy/bevy_gltf", "bevy/bevy_post_process", "bevy/jpeg", "bevy/png", "bevy/reflect_auto_register", "bevy/tonemapping_luts"]
 
 [dependencies]
 bevy = { version = "=0.20.0", default-features = false, features = ["std", "async_executor", "bevy_asset", "bevy_window", "bevy_pbr", "bevy_anti_alias", "bevy_render", "bevy_core_pipeline", "bevy_mikktspace", "bevy_log"] }
@@ -21,10 +21,14 @@ png = "0.18"
 tempfile = "3"
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
-objc2-metal = { version = "0.3.2", default-features = false, features = ["MTLDevice"], optional = true }
+objc2-metal = { version = "0.3.2", default-features = false, features = ["MTLDevice"] }
 
 [[example]]
 name = "lamp_game"
+required-features = ["playback"]
+
+[[example]]
+name = "kitchen_glass"
 required-features = ["playback"]
 
 [[example]]

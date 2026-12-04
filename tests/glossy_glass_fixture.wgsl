@@ -1,3 +1,5 @@
+alias ResolvedMaterial = Material;
+alias SceneHit = Ray;
 // Synthetic scene I/O for the renderer-owned query boundary.
 fn scene_hit_is_miss(ray: Ray) -> bool { return ray.kind == 0u; }
 fn scene_hit_material(ray: Ray) -> RawMaterial {
@@ -11,7 +13,7 @@ fn emitted_radiance(m: Material, outgoing: vec3f) -> vec3f { return m.emissive; 
 struct Material { base_color: vec3f, emissive: vec3f, roughness: f32, metallic: f32, reflectance: f32, diffuse_transmission: f32, lommel: bool }
 struct ResolvedGPixel { world_position: vec3f, world_normal: vec3f, material: Material }
 struct ResolvedRayHitFull { world_position: vec3f, world_normal: vec3f, geometric_world_normal: vec3f, material: Material, uv: vec2f }
-struct Ray { kind: u32, instance_custom_data: u32, t: f32 }
+struct Ray { kind: u32, instance_custom_data: u32, t: f32, incident_z: f32, position: vec3f }
 struct RawMaterial { flags: u32 }
 struct View { world_position: vec3f }
 struct ShadowSample { light: Light, continuation_probability: f32 }
@@ -37,30 +39,33 @@ fn reflection_matrix(n: vec3f) -> mat3x3f {
 fn replace_primary_surface(pixel: vec2u, hit: ResolvedRayHitFull, rotations: mat3x3f, primary: vec3f) {
     replacements += 1u;
 }
-var<private> direction: vec3f;
 @group(0) @binding(0) var<storage> config: array<vec4f>;
 @group(0) @binding(1) var<storage, read_write> output: array<vec4f>;
-// Synthetic intersection stream; all transport and branch handling under test
-// comes from the production trace_glossy_path, not a reimplementation.
-fn trace_ray(origin: vec3f, wi: vec3f, lo: f32, hi: f32, flags: u32) -> Ray {
-    direction = wi;
-    return Ray(1u, 1u, 1.0); // legacy traversal skips every pane
-}
+// Parallel panes are one metre apart along -Z, with a white emitter behind
+// them and a red emitter on the reflection side. The visit counter is only an observation.
 fn trace_glass_ray(origin: vec3f, wi: vec3f, lo: f32, hi: f32) -> Ray {
-    direction = wi;
     steps += 1u;
-    if wi.z > 0.0 || steps > u32(config[1].z) { return Ray(1u, 1u, 1.0); }
-    return Ray(1u, 0u, 1.0);
+    let next = max(1.0, floor(-origin.z) + 1.0);
+    let pane = wi.z < 0.0 && next <= config[1].z;
+    let z = select(-next, 1.0, wi.z > 0.0);
+    let t = (z - origin.z) / wi.z;
+    return Ray(1u, select(1u, 0u, pane), t, wi.z, origin + t * wi);
 }
 fn resolve_ray_hit_full(ray: Ray) -> ResolvedRayHitFull {
-    var m = Material(vec3(0.0), select(vec3(1.0), vec3(1.0, 0.0, 0.0), direction.z > 0.0), 1.0, 0.0, 0.5, 0.0, false);
-    if config[2].y > 0.0 { m.emissive = vec3(0.0); }
-    if ray.instance_custom_data == 0u { m = Material(config[0].rgb, vec3(0.0), 1.0, 0.0, config[1].x, 0.0, false); }
-    return ResolvedRayHitFull(vec3(0.0, 0.0, -f32(steps)), vec3(0.0, 0.0, 1.0), vec3(0.0, 0.0, 1.0), m, vec2(0.0));
+    var m: Material;
+    m.roughness = 1.0;
+    m.reflectance = 0.5;
+    if ray.instance_custom_data == 0u {
+        m.base_color = config[0].rgb;
+        m.reflectance = config[1].x;
+    } else if config[2].y == 0.0 {
+        m.emissive = select(vec3f(1.0), vec3f(1.0, 0.0, 0.0), ray.incident_z > 0.0);
+    }
+    return ResolvedRayHitFull(ray.position, vec3(0.0, 0.0, 1.0), vec3(0.0, 0.0, 1.0), m, vec2(0.0));
 }
 fn rand_f(rng: ptr<function, u32>) -> f32 { return config[1].y; }
 fn sample_sky(wi: vec3f) -> vec3f { return vec3(0.0); }
-fn analytic_light_radiance(origin: vec3f, wi: vec3f, limit: f32, owned: bool, scatter: vec3f) -> vec3f {
+fn analytic_light_radiance(origin: vec3f, wi: vec3f, limit: f32, owned: bool, scatter: vec3f, extinction: vec3f) -> vec3f {
     return select(vec3(0.0), vec3(2.0), config[2].y > 0.0 && owned);
 }
 // These controls prescribe a scattering weight or an absorbing endpoint.

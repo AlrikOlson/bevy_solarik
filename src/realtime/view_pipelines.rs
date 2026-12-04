@@ -51,9 +51,37 @@ impl DeferredPipeline {
     }
 }
 
+// A full-coverage triangle scene needs only hardware closest hits. Keep the
+// larger variant available for thin panes, cutouts and filtered geometry.
+pub(super) struct GlassPipelines {
+    general: DeferredPipeline,
+    triangles: DeferredPipeline,
+}
+
+impl GlassPipelines {
+    pub fn new(general: DeferredPipeline) -> Self {
+        let mut descriptor = general.descriptor.clone();
+        descriptor
+            .shader_defs
+            .push("FULL_COVERAGE_TRIANGLES".into());
+        Self {
+            general,
+            triangles: DeferredPipeline::new(descriptor),
+        }
+    }
+
+    pub fn select(&self, full_coverage_triangles: bool) -> &DeferredPipeline {
+        if full_coverage_triangles {
+            &self.triangles
+        } else {
+            &self.general
+        }
+    }
+}
+
 pub(super) struct ViewPipelineSet {
     pub foliage: DeferredPipeline,
-    pub glass: DeferredPipeline,
+    pub glass: GlassPipelines,
     pub specular: DeferredPipeline,
     pub guides: Option<DeferredPipeline>,
 }
@@ -69,8 +97,9 @@ impl ViewPipelineSet {
         )
     }
 
-    pub fn glass_ready(&self, cache: &PipelineCache) -> bool {
+    pub fn glass_ready(&self, cache: &PipelineCache, full_coverage_triangles: bool) -> bool {
         self.glass_ready_with(
+            full_coverage_triangles,
             |descriptor| cache.queue_compute_pipeline(descriptor),
             |id| cache.get_compute_pipeline(id).is_some(),
         )
@@ -78,12 +107,17 @@ impl ViewPipelineSet {
 
     fn glass_ready_with(
         &self,
+        full_coverage_triangles: bool,
         mut queue: impl FnMut(ComputePipelineDescriptor) -> CachedComputePipelineId,
         mut ready: impl FnMut(CachedComputePipelineId) -> bool,
     ) -> bool {
         let ids = [
             Some(self.specular.queue_with(&mut queue)),
-            Some(self.glass.queue_with(&mut queue)),
+            Some(
+                self.glass
+                    .select(full_coverage_triangles)
+                    .queue_with(&mut queue),
+            ),
             self.guides
                 .as_ref()
                 .map(|pipeline| pipeline.queue_with(&mut queue)),

@@ -33,12 +33,11 @@ pub fn require_isolated_display(confirmed: bool) -> std::result::Result<(), Stri
 }
 
 /// Read the current allocation on this renderer's device, in bytes.
-#[cfg(any(feature = "playback", feature = "showcase"))]
 pub fn device_allocation(gpu: &wgpu::Device) -> Option<(u64, &'static str)> {
     #[cfg(target_vendor = "apple")]
     {
         use objc2_metal::MTLDevice;
-        // The HAL guard keeps the live Metal device valid during this read-only query.
+        // SAFETY: The HAL guard keeps the live Metal device valid during this read-only query.
         if let Some(metal) = unsafe { gpu.as_hal::<wgpu::hal::api::Metal>() } {
             return Some((
                 metal.raw_device().currentAllocatedSize() as u64,

@@ -44,8 +44,7 @@ struct Delta {
     transport: TransportCounts,
 }
 fn simple_material(material: &GpuMaterial) -> bool {
-    material.emissive == Vec3::ZERO
-        && material.flags & (MATERIAL_FLAG_ALPHA_BLEND | MATERIAL_FLAG_DIFFUSE_BLEND) == 0
+    material.emissive == Vec3::ZERO && material.flags & COMPOSITED_MATERIALS == 0
 }
 /// Complete validation precedes any TLAS, storage, membership or binding mutation.
 fn preflight(
@@ -237,13 +236,21 @@ pub(super) fn try_publish(
             if slot.index != index {
                 return None;
             }
+            // A displaced survivor retains its published per-instance material,
+            // including the thin variant of a vertex-painted Blend mesh.
+            let material = if dirty_set.contains(index) {
+                *cache.prepared.materials.get(&input.material)?
+            } else {
+                *cache.storage.material_ids.get().get(index as usize)?
+            };
+            let flags = cache.storage.materials.get().get(material as usize)?.flags;
             Some((
                 address,
                 TlasInstance::new(
                     blas.get(&input.mesh)?,
                     tlas_transform(&Mat4::from(input.transform)),
                     index,
-                    0xFF,
+                    instance_mask(flags),
                 ),
             ))
         })
@@ -460,6 +467,7 @@ mod tests {
             reflectance: 0.5,
             emission_cone: Vec4::ZERO,
             gaussian: Vec4::ZERO,
+            medium: Vec4::W,
         });
         cache
             .storage

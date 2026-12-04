@@ -4,17 +4,15 @@ mod preprocess;
 use wgpu::util::DeviceExt;
 
 #[test]
-#[ignore = "requires a Vulkan GPU; run separately from builds and scene captures"]
+#[ignore = "requires a compute adapter; run separately from builds and scene captures"]
 fn thin_glass_gpu() {
     futures_lite::future::block_on(async {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::VULKAN,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let adapter = instance
             .request_adapter(&Default::default())
             .await
-            .expect("Vulkan adapter");
+            .expect("compute adapter");
         let (device, queue) = adapter
             .request_device(&Default::default())
             .await

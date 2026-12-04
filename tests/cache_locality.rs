@@ -38,11 +38,11 @@ fn function(source: &str, name: &str) -> String {
 }
 
 #[test]
-#[ignore = "requires Vulkan ray queries; run separately from builds and captures"]
+#[ignore = "requires a headless ray-query adapter; run separately from builds and captures"]
 fn cache_support_rejects_moving_distant_blockers_and_preserves_bounded_unaffected_cells() {
     bevy_platform::future::block_on(async {
         let resources = initialize_headless_renderer(&WgpuSettings {
-            backends: Some(wgpu::Backends::VULKAN),
+            disabled_features: Some(wgpu::Features::EXPERIMENTAL_COOPERATIVE_MATRIX),
             features: wgpu::Features::EXPERIMENTAL_RAY_QUERY,
             ..Default::default()
         })

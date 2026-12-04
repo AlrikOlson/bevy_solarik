@@ -1,3 +1,6 @@
+import bevy_solarik::scene::solid_boundary::{medium_at, scene_has_solid_media, may_hit_primary_glass};
+import bevy_solarik::scene::dielectric::medium_transmission;
+import bevy_solarik::scene::raytracing_scene_bindings::trace_shadow_blocker;
 import bevy_solarik::scene::scene_hit::scene_hit_is_miss;
 import bevy_solarik::scene::raytracing_scene_bindings::scene_hit_material;
 import bevy_solarik::scene::raytracing_scene_bindings::scene_hit_alpha;
@@ -354,7 +357,7 @@ fn local_light_attenuation(sample: ResolvedLightSample, wi: vec3<f32>, light_dis
 // Virtual emitters are additive and do not occlude geometry or one another.
 // Only an estimator excluded from NEE may collect these hits. Ordinary NEE
 // keeps full weight; straight panes retain ownership until a scattering event.
-fn analytic_light_radiance(origin: vec3<f32>, wi: vec3<f32>, limit: f32, owned: bool, scatter_position: vec3<f32>) -> vec3<f32> {
+fn analytic_light_radiance(origin: vec3<f32>, wi: vec3<f32>, limit: f32, owned: bool, scatter_position: vec3<f32>, extinction: vec3f) -> vec3<f32> {
     if !owned || limit <= RAY_T_MIN { return vec3(0.0); }
     var radiance = vec3(0.0);
     for (var i = 0u; i < arrayLength(&local_lights); i += 1u) {
@@ -374,7 +377,7 @@ fn analytic_light_radiance(origin: vec3<f32>, wi: vec3<f32>, limit: f32, owned: 
         let light_ray = sample.world_position.xyz - scatter_position;
         let distance_squared = dot(light_ray, light_ray);
         if distance_squared > 0.0 {
-            radiance += light.radiance * local_light_attenuation(sample,
+            radiance += exp(-extinction * t) * light.radiance * local_light_attenuation(sample,
                 light_ray / sqrt(distance_squared), distance_squared);
         }
     }
@@ -382,7 +385,7 @@ fn analytic_light_radiance(origin: vec3<f32>, wi: vec3<f32>, limit: f32, owned: 
         for (var i = 0u; i < arrayLength(&directional_lights); i += 1u) {
             let light = directional_lights[i];
             if light.cos_theta_max < 1.0 && dot(wi, light.direction_to_light) >= light.cos_theta_max {
-                radiance += light.luminance;
+                radiance += exp(-extinction * limit) * light.luminance;
             }
         }
     }
@@ -433,11 +436,12 @@ fn sample_random_light_transmitted(ray_origin: vec3<f32>, world_normal: vec3<f32
 fn shade_gi_connection(world_position: vec3<f32>, world_normal: vec3<f32>, endpoint: vec3<f32>, radiance: vec3<f32>, weight: f32) -> vec3<f32> {
     if weight <= 0.0 || all(radiance <= vec3(0.0)) { return vec3(0.0); }
     let origin = world_position + world_normal * RAY_T_MIN;
-    if trace_point_visibility(origin, endpoint) == 0.0 { return vec3(0.0); }
+    let ordered = scene_requires_ordered_transport();
+    if ordered && trace_point_visibility(origin, endpoint) == 0.0 { return vec3(0.0); }
     let delta = endpoint - origin;
     let distance = length(delta);
     if distance <= RAY_T_MIN { return vec3(0.0); }
-    let transmission = trace_shadow_transmission_impl(origin, delta / distance, distance - RAY_T_MIN, false);
+    let transmission = trace_shadow_transmission_impl(origin, delta / distance, distance - RAY_T_MIN, !ordered);
     return radiance * weight * transmission.rgb;
 }
 
@@ -480,13 +484,16 @@ fn trace_shadow_transmission_with_support(origin: vec3<f32>, direction: vec3<f32
     // Only actual admitted TLAS materials decide this shortcut. Mixed panes
     // and diffuse coverage retain the complete ordered transport below.
     if !scene_requires_ordered_transport() {
-        // Both false callers have already traced visibility/the GI endpoint.
-        if !include_coverage || ray_t_max < RAY_T_MIN { return ShadowTransmission(vec4(1.0), max(ray_t_max, 0.0)); }
-        let hit = trace_ray(origin, direction, RAY_T_MIN, ray_t_max, RAY_FLAG_TERMINATE_ON_FIRST_HIT);
-        return ShadowTransmission(vec4(select(0.0, 1.0, scene_hit_is_miss(hit))),
-            select(hit.t, ray_t_max, scene_hit_is_miss(hit)));
+        // GI endpoints already have ordinary coverage. A closed boundary can
+        // still block the sampled straight connection.
+        if ray_t_max < RAY_T_MIN || (!include_coverage && (!scene_has_solid_media() || !may_hit_primary_glass(origin, direction, ray_t_max))) {
+            return ShadowTransmission(vec4(1.0), max(ray_t_max, 0.0));
+        }
+        let hit = trace_shadow_blocker(origin, direction, RAY_T_MIN, ray_t_max);
+        if !scene_hit_is_miss(hit) { return ShadowTransmission(vec4(0.0), hit.t); }
+        return ShadowTransmission(vec4(medium_transmission(medium_at(origin), ray_t_max), 1.0), ray_t_max);
     }
-    var transmission = vec4(1.0);
+    var transmission = vec4(medium_transmission(medium_at(origin), ray_t_max), 1.0);
     var ray_t_min = RAY_T_MIN;
     for (var panes = 0u; panes <= 32u; panes += 1u) {
         if ray_t_max < ray_t_min { return ShadowTransmission(transmission, max(ray_t_max, 0.0)); }
@@ -494,6 +501,9 @@ fn trace_shadow_transmission_with_support(origin: vec3<f32>, direction: vec3<f32
         if scene_hit_is_miss(ray) { return ShadowTransmission(transmission, ray_t_max); }
         if panes == 32u { return ShadowTransmission(vec4(0.0), ray.t); }
         let raw_material = scene_hit_material(ray);
+        if (raw_material.flags & (MATERIAL_FLAG_ALPHA_BLEND | MATERIAL_FLAG_DIFFUSE_BLEND)) == 0u {
+            return ShadowTransmission(vec4(0.0), ray.t);
+        }
         let hit = resolve_ray_hit_full(ray);
         let alpha = clamp(scene_hit_alpha(ray, hit), 0.0, 1.0);
         if (raw_material.flags & MATERIAL_FLAG_ALPHA_BLEND) != 0u {

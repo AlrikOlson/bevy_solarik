@@ -1,20 +1,20 @@
 //! Numerical primary-pane compositing with production WGSL and synthetic scene I/O.
 #[path = "support/preprocess.rs"]
 mod preprocess;
+#[path = "support/solid_scene.rs"]
+mod solid_scene;
 use wgpu::util::DeviceExt;
 
 #[test]
-#[ignore = "requires Vulkan; run separately from builds and captures"]
+#[ignore = "requires a compute adapter; run separately from builds and captures"]
 fn primary_glass_gpu() {
     futures_lite::future::block_on(async {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::VULKAN,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let adapter = instance
             .request_adapter(&Default::default())
             .await
-            .expect("Vulkan");
+            .expect("compute adapter");
         let (device, queue) = adapter
             .request_device(&Default::default())
             .await
@@ -36,7 +36,8 @@ fn primary_glass_gpu() {
             label: Some("primary glass transport"),
             source: preprocess::wgsl(
                 format!(
-                    "{glass}\n{}\n{}",
+                    "{glass}\n{}\n{}\n{}",
+                    solid_scene::solid_scene_fixture(),
                     preprocess::select(&production[start..], &[]),
                     include_str!("primary_glass_fixture.wgsl")
                 )

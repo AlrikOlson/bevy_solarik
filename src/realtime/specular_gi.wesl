@@ -1,3 +1,9 @@
+import bevy_solarik::realtime::gbuffer_utils::retain_opaque_radiance;
+import bevy_solarik::scene::solid_boundary::scene_has_solid_media;
+import bevy_solarik::scene::brdf::has_zero_scattering;
+import bevy_solarik::scene::solid_boundary::{medium_at, sample_solid};
+import bevy_solarik::scene::dielectric::medium_transmission;
+import bevy_solarik::scene::raytracing_scene_bindings::MATERIAL_FLAG_SOLID_DIELECTRIC;
 import bevy_solarik::filtered_canopy_scene::forest_set_seed;
 import bevy_solarik::scene::scene_hit::scene_hit_is_miss;
 @if((DLSS_RR_GUIDE_BUFFERS)) import bevy_solarik::scene::motion_vectors::surface_motion_vector;
@@ -91,6 +97,7 @@ fn specular_gi(@builtin(global_invocation_id) global_id: vec3<u32>) {
     }
     let surface = gpixel_resolve(textureLoad(gbuffer, attachment_pixel(global_id.xy), 0), depth, global_id.xy, view.main_pass_viewport.zw, view.world_from_clip);
 
+    if has_zero_scattering(surface.material) { return; }
     let wo_unnormalized = view.world_position - surface.world_position;
     let wo_length = length(wo_unnormalized);
     let wo = wo_unnormalized / wo_length;
@@ -113,6 +120,7 @@ fn specular_gi(@builtin(global_invocation_id) global_id: vec3<u32>) {
     var pixel_color = textureLoad(view_output, attachment_pixel(global_id.xy));
     pixel_color += vec4(radiance, 0.0);
     textureStore(view_output, attachment_pixel(global_id.xy), pixel_color);
+    if scene_has_solid_media() { retain_opaque_radiance(global_id.xy, pixel_color.rgb / view.exposure); }
 
 @if(VISUALIZE_WORLD_CACHE) {
     textureStore(view_output, attachment_pixel(global_id.xy), vec4(query_world_cache(surface.world_position, surface.world_normal, view.world_position, ray_max_distance(), WORLD_CACHE_CELL_LIFETIME, &rng) * view.exposure, 1.0));
@@ -153,7 +161,7 @@ fn sample_reflection_footprint(pixel: vec2u, depth: f32, center: ResolvedGPixel,
 }
             let plane_gap = abs(dot(hit.world_position - center.world_position, center.world_normal));
             let flags = scene_hit_material(ray).flags;
-            if (flags & (MATERIAL_FLAG_ALPHA_BLEND | MATERIAL_FLAG_DIFFUSE_BLEND)) == 0u
+            if (flags & (MATERIAL_FLAG_ALPHA_BLEND | MATERIAL_FLAG_DIFFUSE_BLEND | MATERIAL_FLAG_SOLID_DIELECTRIC)) == 0u
                 && hit.material.roughness <= MIRROR_ROUGHNESS_THRESHOLD
                 && abs(hit.material.metallic - center.material.metallic) < 0.01
                 && dot(hit.world_normal, center.world_normal) > 0.95
@@ -181,6 +189,8 @@ fn trace_glossy_path(pixel_id: vec2<u32>, primary_surface: ResolvedGPixel, initi
 
     var ray_origin = primary_surface.world_position + (primary_surface.world_normal * RAY_T_MIN);
     var wi = initial_wi;
+    var medium = medium_at(ray_origin);
+    var minimum = RAY_T_MIN;
     var p_bounce = initial_p_bounce;
     var previous_scatter_position = primary_surface.world_position;
     var path_roughness = primary_surface.material.roughness;
@@ -210,24 +220,47 @@ fn trace_glossy_path(pixel_id: vec2<u32>, primary_surface: ResolvedGPixel, initi
     var cache_diffuse = false;
     for (var i = 0u; i < max_mirror_hits && segments < max_segments;) {
         segments += 1u;
-        let ray = trace_glass_ray(ray_origin, wi, RAY_T_MIN, ray_max_distance());
+        let ray = trace_glass_ray(ray_origin, wi, minimum, ray_max_distance());
+        minimum = RAY_T_MIN;
         radiance += throughput * analytic_light_radiance(ray_origin, wi,
-            select(ray.t, ray_max_distance(), scene_hit_is_miss(ray)), analytic_owned, previous_scatter_position);
+            select(ray.t, ray_max_distance(), scene_hit_is_miss(ray)), analytic_owned, previous_scatter_position, medium.xyz);
         if scene_hit_is_miss(ray) {
             // The ray left the scene: it sees the sky. Nothing else samples
             // the sky for this lobe (the sky is not in the light list), so
             // the whole contribution belongs here.
-            radiance += throughput * sample_sky(wi);
+            radiance += throughput * medium_transmission(medium, ray_max_distance()) * sample_sky(wi);
             break;
         }
 @if(RAY_MATERIAL_FOOTPRINTS) {
         cone = advance_ray_cone(cone, ray.t);
+}
+        throughput *= medium_transmission(medium, ray.t);
+        let material = scene_hit_material(ray);
+        if (material.flags & MATERIAL_FLAG_SOLID_DIELECTRIC) != 0u {
+            if glass_interactions >= 32u { break; }
+            glass_interactions += 1u;
+            let position = ray_origin + wi * ray.t;
+            let next = sample_solid(ray, position, wi, medium, rand_f(rng));
+            throughput *= next.weight;
+            medium = next.medium;
+            wi = next.direction;
+            ray_origin = next.origin;
+            minimum = 0.0;
+            delta_reflection = true;
+            analytic_owned = true;
+            p_bounce = 0.0;
+            previous_scatter_position = position;
+@if(DLSS_RR_GUIDE_BUFFERS) {
+            psr_finished = true;
+}
+            continue;
+        }
+@if(RAY_MATERIAL_FOOTPRINTS) {
         let ray_hit = resolve_ray_hit_filtered(ray, wi, cone);
 }
 @if(!(RAY_MATERIAL_FOOTPRINTS)) {
         let ray_hit = resolve_ray_hit_full(ray);
 }
-        let material = scene_hit_material(ray);
         if (material.flags & MATERIAL_FLAG_DIFFUSE_BLEND) != 0u {
 @if(DLSS_RR_GUIDE_BUFFERS) {
             psr_finished = true;
@@ -294,6 +327,8 @@ fn trace_glossy_path(pixel_id: vec2<u32>, primary_surface: ResolvedGPixel, initi
             }
         }
 }
+
+        if has_zero_scattering(ray_hit.material) { break; }
 
         // Two-sided leaf radiance cannot terminate in the one-sided cache.
         // The incoming emission/MIS and PSR above remain owned by this path;
@@ -423,4 +458,3 @@ fn replace_primary_surface(pixel_id: vec2<u32>, ray_hit: ResolvedRayHitFull, mir
     textureStore(specular_albedo, pixel_id, vec4(env_brdf_approx2(F0, ray_hit.material.roughness, virtual_normal, wo), 0.0));
     textureStore(normal_roughness, pixel_id, vec4(virtual_normal, ray_hit.material.perceptual_roughness));
 }
-

@@ -1,3 +1,4 @@
+pub mod kitchen;
 mod vanity;
 
 use super::Result;
@@ -18,6 +19,9 @@ pub enum Subject {
     Calibration,
     Desk,
     Vanity,
+    Kitchen,
+    KitchenPanes,
+    KitchenCounter,
 }
 
 impl Subject {
@@ -26,12 +30,16 @@ impl Subject {
             Self::Calibration => "calibration",
             Self::Desk => "desk",
             Self::Vanity => "vanity",
+            Self::Kitchen => "kitchen",
+            Self::KitchenPanes => "kitchen-panes",
+            Self::KitchenCounter => "kitchen-counter",
         }
     }
 
     pub fn camera(self) -> (Vec3, Vec3, f32) {
         match self {
             Self::Calibration => (Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO, 45.0),
+            Self::Kitchen | Self::KitchenPanes | Self::KitchenCounter => kitchen::camera(0.0),
             Self::Desk => (Vec3::new(1.85, 1.55, 3.25), Vec3::new(0.0, 0.74, 0.0), 35.0),
             Self::Vanity => (Vec3::new(0.32, 1.27, 2.40), Vec3::new(0.0, 1.02, 0.0), 48.0),
         }
@@ -114,6 +122,12 @@ pub fn setup(world: &mut World, subject: Subject) -> Result<usize> {
         }
         Subject::Desk => desk(world)?,
         Subject::Vanity => vanity::setup(world)?,
+        Subject::Kitchen | Subject::KitchenPanes | Subject::KitchenCounter => {
+            kitchen::setup(world, subject)?;
+            if subject == Subject::KitchenPanes {
+                kitchen::use_thin_panes(world, true);
+            }
+        }
     }
     Ok(world
         .query_filtered::<Entity, (With<SceneObject>, With<RaytracingMesh3d>)>()

@@ -37,5 +37,5 @@ fn probe(@builtin(local_invocation_index) i: u32) {
     if i == 13u { directional_lights[0].cos_theta_max = 1.0; }
     if i == 14u { origin.z = 3.0*s; }
     output[i] = vec4(analytic_light_radiance(origin, wi, limit, i != 11u && i != 15u,
-        select(origin, vec3(0.0), i == 14u)), 1.0);
+        select(origin, vec3(0.0), i == 14u), vec3f(0.0)), 1.0);
 }

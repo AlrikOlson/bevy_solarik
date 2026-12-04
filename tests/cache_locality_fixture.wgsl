@@ -41,3 +41,10 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {
     if !valid { cached[id.x]=vec4(shadow.energy.x,shadow.distance+0.01,1.0,0.0); }
     output[id.x]=vec4(f32(valid),cached[id.x].x,shadow.energy.x,shadow.distance);
 }
+fn scene_has_solid_media() -> bool { return false; }
+fn may_hit_primary_glass(o: vec3f, d: vec3f, hi: f32) -> bool { return false; }
+fn medium_at(o: vec3f) -> vec4f { return vec4f(0, 0, 0, 1); }
+fn medium_transmission(m: vec4f, t: f32) -> vec3f { return exp(-m.xyz * t); }
+fn trace_shadow_blocker(o: vec3f, d: vec3f, lo: f32, hi: f32) -> RayIntersection {
+    return trace_ray(o,d,lo,hi,RAY_FLAG_TERMINATE_ON_FIRST_HIT);
+}

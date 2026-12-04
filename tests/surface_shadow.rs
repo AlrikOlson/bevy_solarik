@@ -1,6 +1,8 @@
 //! Production bounded surface paths: complementary BSDF/NEE through thin panes.
 #[path = "support/preprocess.rs"]
 mod preprocess;
+#[path = "support/solid_scene.rs"]
+mod solid_scene;
 use wgpu::util::DeviceExt;
 
 fn function(source: &str, name: &str) -> String {
@@ -25,13 +27,11 @@ fn function(source: &str, name: &str) -> String {
 }
 
 #[test]
-#[ignore = "requires Vulkan; run separately from builds and captures"]
+#[ignore = "requires a compute adapter; run separately from builds and captures"]
 fn surface_shadow_gpu() {
     futures_lite::future::block_on(async {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::VULKAN,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let adapter = instance
             .request_adapter(&Default::default())
             .await
@@ -47,7 +47,15 @@ fn surface_shadow_gpu() {
             .filter(|line| !line.starts_with('#'))
             .collect::<Vec<_>>()
             .join("\n");
-        let mut source = format!("{glass}\n{}", include_str!("surface_shadow_fixture.wgsl"));
+        let mut source = format!(
+            "{glass}\n{}\n{}",
+            solid_scene::solid_scene_fixture(),
+            include_str!("surface_shadow_fixture.wgsl")
+        );
+        source.push_str(&function(
+            include_str!("../src/scene/brdf.wesl"),
+            "has_zero_scattering",
+        ));
         for name in ["shade_surface_path", "shade_surface_scattering"] {
             source.push_str(
                 &function(surface, name)
