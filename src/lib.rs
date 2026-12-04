@@ -23,6 +23,10 @@ pub(crate) fn load_cloud_field(app: &mut bevy_app::App) {
 }
 
 pub mod atmosphere;
+mod camera_status;
+pub use camera_status::{
+    SolarikCameraFrame, SolarikCameraStatus, SolarikCameraTarget, SolarikViewState,
+};
 pub mod coarse_appearance;
 pub mod coarse_cache;
 pub mod coarse_region;
@@ -53,7 +57,8 @@ pub mod thin_volume;
 /// Plugins and components for adding a Solarik camera and ray-traced meshes to a Bevy app.
 pub mod prelude {
     pub use super::{
-        SolarikAvailability, SolarikDeviceStatus, SolarikPlugins, SolarikSamplingSeed,
+        SolarikAvailability, SolarikCameraFrame, SolarikCameraStatus, SolarikCameraTarget,
+        SolarikDeviceStatus, SolarikPlugins, SolarikSamplingSeed, SolarikViewState,
     };
     pub use crate::realtime::{SolarikLighting, SolarikReflectionAntialiasing};
     pub use crate::scene::{

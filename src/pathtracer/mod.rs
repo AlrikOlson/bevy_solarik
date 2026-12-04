@@ -41,6 +41,9 @@ pub struct PathtracingPlugin;
 
 impl Plugin for PathtracingPlugin {
     fn build(&self, app: &mut App) {
+        if !app.is_plugin_added::<crate::camera_status::CameraStatusPlugin>() {
+            app.add_plugins(crate::camera_status::CameraStatusPlugin);
+        }
         app.init_resource::<crate::SolarikDeviceStatus>();
         embedded_asset!(app, "pathtracer.wesl");
         app.add_plugins(ExtractComponentPlugin::<Pathtracer>::default());
@@ -71,7 +74,7 @@ impl Plugin for PathtracingPlugin {
 
 #[derive(Component, Reflect, Default, Clone)]
 #[reflect(Component, Default, Clone)]
-#[require(Hdr)]
+#[require(Hdr, crate::SolarikCameraStatus)]
 pub struct Pathtracer {
     /// Start a new estimate on the next dispatch. Set this after changing the scene.
     pub reset: bool,

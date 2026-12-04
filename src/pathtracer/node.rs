@@ -78,6 +78,7 @@ pub fn pathtracer(
     scene_bindings: Res<RaytracingSceneBindings>,
     view_uniforms: Res<ViewUniforms>,
     render_device: Res<RenderDevice>,
+    mut reports: Query<&mut crate::camera_status::ExtractedCameraStatus>,
     mut reset_stats: Local<(u32, u32)>,
     #[cfg(feature = "graphics_debug")] timestamps: Query<&crate::SolarikPassTimestamps>,
     mut ctx: RenderContext,
@@ -89,6 +90,7 @@ pub fn pathtracer(
         .map(crate::SolarikPassTimestamps::writes);
     #[cfg(not(feature = "graphics_debug"))]
     let timestamp_writes = None;
+    let mut report = reports.get_mut(view.entity()).ok();
     let (mut history, view_target, view_uniform_offset) = view.into_inner();
 
     let Some(pathtracer_pipelines) = pathtracer_pipelines else {
@@ -96,7 +98,11 @@ pub fn pathtracer(
     };
 
     let (Some(pipeline), Some(scene_bind_group), Some(view_uniforms_binding)) = (
-        pipeline_cache.get_compute_pipeline(pathtracer_pipelines.pipeline),
+        crate::camera_status::pipeline(
+            &pipeline_cache,
+            pathtracer_pipelines.pipeline,
+            report.as_deref_mut().and_then(|s| s.reference_mut()),
+        ),
         &scene_bindings.bind_group,
         view_uniforms.uniforms.binding(),
     ) else {
@@ -128,6 +134,9 @@ pub fn pathtracer(
     pass.set_bind_group(1, &bind_group, &[view_uniform_offset.offset]);
     let restarted = history.reset_pending;
     history.dispatch(&mut pass);
+    if let Some(state) = report.as_deref_mut().and_then(|s| s.reference_mut()) {
+        *state = crate::SolarikViewState::Dispatched;
+    }
     span.end(&mut pass);
 
     reset_stats.0 += 1;

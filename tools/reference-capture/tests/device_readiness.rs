@@ -1,6 +1,6 @@
 //! Compare the same ordinary Bevy camera with hardware rays enabled and disabled on its device.
 use bevy::{
-    camera::{CameraMainTextureUsages, Exposure, RenderTarget, ShadowLodOrigin},
+    camera::{Exposure, RenderTarget, ShadowLodOrigin},
     core_pipeline::tonemapping::DebandDither,
     prelude::*,
     render::{
@@ -16,8 +16,11 @@ use bevy::{
     window::ExitCondition,
 };
 use bevy_solarik::{
-    SolarikAvailability, SolarikDeviceStatus, SolarikPlugins, pathtracer::PathtracingPlugin,
-    realtime::SolarikLighting, scene::RaytracingSceneBindings,
+    SolarikAvailability, SolarikCameraFrame, SolarikCameraStatus, SolarikCameraTarget,
+    SolarikDeviceStatus, SolarikPlugins, SolarikViewState,
+    pathtracer::{Pathtracer, PathtracingPlugin},
+    realtime::SolarikLighting,
+    scene::RaytracingSceneBindings,
 };
 use solarik_reference::scene::{self, DeskSheet, Subject};
 use std::{error::Error, fs::File, path::Path, sync::mpsc};
@@ -54,10 +57,89 @@ fn write_image(path: &Path, image: &Image) -> Result<()> {
     Ok(())
 }
 
-fn game(ray_queries: bool, out: Option<&Path>) -> Result<serde_json::Value> {
+fn camera_frame(app: &App, camera: Entity) -> Result<SolarikCameraFrame> {
+    app.world()
+        .get::<SolarikCameraStatus>(camera)
+        .and_then(SolarikCameraStatus::latest)
+        .ok_or_else(|| "camera has no completed render frame".into())
+}
+
+fn advance(app: &mut App, device: &RenderDevice, count: u32) -> Result<()> {
+    for _ in 0..count {
+        app.update();
+        device.poll(wgpu::PollType::wait_indefinitely())?;
+    }
+    Ok(())
+}
+
+/// Exercise ordinary asset loading, a shader edit with a syntax error, and its repair.
+fn edit_reference_shader(
+    app: &mut App,
+    device: &RenderDevice,
+    camera: Entity,
+    target: &Handle<Image>,
+    out: Option<&Path>,
+) -> Result<serde_json::Value> {
+    let save = |app: &mut App, name: &str| -> Result<()> {
+        if let Some(out) = out {
+            write_image(&out.join(name), &capture(app, device, target)?)?;
+        }
+        Ok(())
+    };
+    let mut assets = app.world_mut().resource_mut::<Assets<Shader>>();
+    let id = assets
+        .iter()
+        .find_map(|(id, s)| s.path.ends_with("/pathtracer.wesl").then_some(id))
+        .ok_or("the progressive camera's shader did not load")?;
+    let original = assets.remove(id).ok_or("the loaded shader was missing")?;
+    advance(app, device, 4)?;
+    let waiting = camera_frame(app, camera)?;
+    assert_eq!(waiting.reference, SolarikViewState::WaitingForPipeline);
+    save(app, "reference-waiting.png")?;
+    let edit = Shader::from_wesl(
+        "fn unfinished_colour() -> f32 { return 1.0 + ; }",
+        original.path.clone(),
+    );
+    app.world_mut()
+        .resource_mut::<Assets<Shader>>()
+        .insert(id, edit)?;
+    advance(app, device, 4)?;
+    let failed = camera_frame(app, camera)?;
+    let SolarikViewState::PipelineFailed { label, reason } = &failed.reference else {
+        return Err(format!(
+            "expected the edited shader's error on {camera:?}, got {:?}",
+            failed.reference
+        )
+        .into());
+    };
+    assert_eq!(label, "pathtracer_pipeline");
+    save(app, "reference-shader-error.png")?;
+    assert!(reason.contains("pathtracer.wesl"), "{reason}");
+    app.world_mut()
+        .resource_mut::<Assets<Shader>>()
+        .insert(id, original)?;
+    advance(app, device, 8)?;
+    let repaired = camera_frame(app, camera)?;
+    assert_eq!(repaired.reference, SolarikViewState::Dispatched);
+    save(app, "reference-repaired.png")?;
+    Ok(
+        serde_json::json!({"removed_shader":waiting.reference.to_string(), "failed_pipeline":label,
+        "shader_error":reason, "repaired_shader":repaired.reference.to_string()}),
+    )
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum DeviceCase {
+    Enabled,
+    DisabledInGame,
+    MissingOnAdapter,
+}
+
+fn game(case: DeviceCase, out: Option<&Path>) -> Result<serde_json::Value> {
+    let ray_queries = case == DeviceCase::Enabled;
     let ray = wgpu::Features::EXPERIMENTAL_RAY_QUERY;
     let mut disabled = wgpu::Features::EXPERIMENTAL_COOPERATIVE_MATRIX;
-    if !ray_queries {
+    if case == DeviceCase::DisabledInGame {
         disabled |= ray;
     }
     let gpu = futures_lite::future::block_on(try_initialize_headless_renderer(&WgpuSettings {
@@ -67,9 +149,11 @@ fn game(ray_queries: bool, out: Option<&Path>) -> Result<serde_json::Value> {
     let device = gpu.0.clone();
     let name = gpu.2.name.clone();
     let backend = format!("{:?}", gpu.2.backend);
-    assert!(
-        gpu.3.features().contains(ray),
-        "this comparison requires a physical ray-query adapter"
+    let adapter_has_rays = gpu.3.features().contains(ray);
+    assert_eq!(
+        adapter_has_rays,
+        case != DeviceCase::MissingOnAdapter,
+        "unexpected ray-query support on {name} ({backend})"
     );
     assert_eq!(device.features().contains(ray), ray_queries);
     let mut app = App::new();
@@ -101,13 +185,21 @@ fn game(ray_queries: bool, out: Option<&Path>) -> Result<serde_json::Value> {
         assert_eq!(state.realtime, SolarikAvailability::Available, "{state:?}");
         assert_eq!(state.reference, SolarikAvailability::Available, "{state:?}");
     } else {
-        assert_eq!(
-            state.realtime,
-            SolarikAvailability::MissingFeatures {
-                unsupported: wgpu::Features::empty(),
-                disabled: ray
-            }
-        );
+        if case == DeviceCase::MissingOnAdapter {
+            assert!(
+                matches!(state.realtime, SolarikAvailability::MissingFeatures { unsupported, disabled }
+                if unsupported.contains(ray) && !disabled.contains(ray)),
+                "{state:?}"
+            );
+        } else {
+            assert_eq!(
+                state.realtime,
+                SolarikAvailability::MissingFeatures {
+                    unsupported: wgpu::Features::empty(),
+                    disabled: ray
+                }
+            );
+        }
         assert_eq!(state.reference, state.realtime);
         assert!(
             !app.sub_app(RenderApp)
@@ -127,8 +219,6 @@ fn game(ray_queries: bool, out: Option<&Path>) -> Result<serde_json::Value> {
             Camera3d::default(),
             ShadowLodOrigin,
             SolarikLighting::default(),
-            Msaa::Off,
-            CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING),
             RenderTarget::Image(target.clone().into()),
             Exposure { ev100: 1.0 },
             Tonemapping::Reinhard,
@@ -140,6 +230,40 @@ fn game(ray_queries: bool, out: Option<&Path>) -> Result<serde_json::Value> {
             Transform::from_translation(eye).looking_at(focus, Vec3::Y),
         ))
         .id();
+    assert!(
+        world
+            .get::<SolarikCameraStatus>(camera)
+            .unwrap()
+            .latest()
+            .is_none()
+    );
+    advance(&mut app, &device, 4)?;
+    let empty = camera_frame(&app, camera)?;
+    assert_eq!(empty.camera, camera);
+    assert_eq!(empty.output, SolarikCameraTarget::Ready);
+    assert_eq!(
+        *app.world().get::<Msaa>(camera).unwrap(),
+        if ray_queries {
+            Msaa::Off
+        } else {
+            Msaa::default()
+        }
+    );
+    assert_eq!(
+        app.world()
+            .entity(camera)
+            .contains::<bevy::core_pipeline::prepass::DeferredPrepass>(),
+        ray_queries
+    );
+    if ray_queries {
+        assert_eq!(empty.realtime, SolarikViewState::WaitingForScene);
+    } else {
+        assert_eq!(
+            empty.realtime,
+            SolarikViewState::DeviceUnavailable(state.realtime)
+        );
+    }
+    let world = app.world_mut();
     scene::setup(world, Subject::Desk)?;
     // A regular Bevy light illuminates the sheet on both paths.
     world.spawn((
@@ -151,10 +275,7 @@ fn game(ray_queries: bool, out: Option<&Path>) -> Result<serde_json::Value> {
         },
         Transform::from_xyz(0.6, 1.15, 0.6),
     ));
-    for _ in 0..36 {
-        app.update();
-        device.poll(wgpu::PollType::wait_indefinitely())?;
-    }
+    advance(&mut app, &device, 36)?;
     let before = capture(&mut app, &device, &target)?;
     let world = app.world_mut();
     let (sheet, pose) = world
@@ -177,11 +298,20 @@ fn game(ray_queries: bool, out: Option<&Path>) -> Result<serde_json::Value> {
             ..default()
         });
     world.entity_mut(sheet).insert(MeshMaterial3d(paint));
-    for _ in 0..24 {
-        app.update();
-        device.poll(wgpu::PollType::wait_indefinitely())?;
-    }
+    advance(&mut app, &device, 24)?;
     let after = capture(&mut app, &device, &target)?;
+    let lit = camera_frame(&app, camera)?;
+    assert!(lit.frame > empty.frame);
+    assert_eq!(lit.output, SolarikCameraTarget::Ready);
+    assert_eq!(lit.reference, SolarikViewState::NotRequested);
+    assert_eq!(
+        lit.realtime,
+        if ray_queries {
+            SolarikViewState::Dispatched
+        } else {
+            SolarikViewState::DeviceUnavailable(state.realtime)
+        }
+    );
     let rgb = |im: &Image| -> Result<[i32; 3]> {
         let data = im.data.as_deref().ok_or("empty display")?;
         let x = probe.x.round() as usize;
@@ -209,24 +339,55 @@ fn game(ray_queries: bool, out: Option<&Path>) -> Result<serde_json::Value> {
         first[0] - edited[0] > 10 && edited[1] > edited[0] + 8,
         "the sheet edit did not appear on {name}: {first:?} to {edited:?} at {probe:?}"
     );
+    app.world_mut().get_mut::<Camera>(camera).unwrap().is_active = false;
+    advance(&mut app, &device, 2)?;
+    let inactive = camera_frame(&app, camera)?;
+    assert!(inactive.frame > lit.frame);
+    assert_eq!(inactive.output, SolarikCameraTarget::Inactive);
+    app.world_mut().get_mut::<Camera>(camera).unwrap().is_active = true;
+    app.world_mut()
+        .entity_mut(camera)
+        .remove::<SolarikLighting>()
+        .insert(Pathtracer::default());
+    advance(&mut app, &device, 8)?;
+    let progressive = camera_frame(&app, camera)?;
+    assert_eq!(progressive.output, SolarikCameraTarget::Ready);
+    assert_eq!(progressive.realtime, SolarikViewState::NotRequested);
+    assert_eq!(
+        progressive.reference,
+        if ray_queries {
+            SolarikViewState::Dispatched
+        } else {
+            SolarikViewState::DeviceUnavailable(state.reference)
+        }
+    );
+    let shader_edit = ray_queries
+        .then(|| edit_reference_shader(&mut app, &device, camera, &target, out))
+        .transpose()?;
     Ok(
         serde_json::json!({"adapter":name,"backend":backend,"path":path,"device":state.realtime.to_string(),
-        "feature_supported_by_adapter":true,"ray_query_enabled":ray_queries,"sample_pixel":[probe.x,probe.y],
-        "paper_rgb":first,"turquoise_rgb":edited,"size":[WIDTH,HEIGHT]}),
+        "feature_supported_by_adapter":adapter_has_rays,"ray_query_enabled":ray_queries,"sample_pixel":[probe.x,probe.y],
+        "paper_rgb":first,"turquoise_rgb":edited,"size":[WIDTH,HEIGHT],
+        "shader_edit":shader_edit,"scene_start":empty.realtime.to_string(),"realtime":lit.realtime.to_string(),
+        "inactive_output":format!("{:?}",inactive.output),"reference":progressive.reference.to_string()}),
     )
 }
 
 #[test]
-#[ignore = "requires a physical ray-query GPU, display textures and Bevy's native renderer"]
+#[ignore = "compares native adapter features, game device settings and real camera frames"]
 fn same_scene_and_edit_on_ray_and_raster_devices() -> Result<()> {
     let output = std::env::var_os("SOLARIK_DEVICE_EVIDENCE").map(std::path::PathBuf::from);
     if let Some(dir) = &output {
         std::fs::create_dir_all(dir)?;
     }
-    let results = [
-        game(false, output.as_deref())?,
-        game(true, output.as_deref())?,
-    ];
+    let results = if std::env::var_os("SOLARIK_EXPECT_NO_RAY_ADAPTER").is_some() {
+        vec![game(DeviceCase::MissingOnAdapter, output.as_deref())?]
+    } else {
+        vec![
+            game(DeviceCase::DisabledInGame, output.as_deref())?,
+            game(DeviceCase::Enabled, output.as_deref())?,
+        ]
+    };
     if let Some(dir) = output {
         std::fs::write(
             dir.join("devices.json"),

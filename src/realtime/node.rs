@@ -207,6 +207,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     view: ViewQuery<SolarikLightingViewQuery>,
     solarik_pipelines: Option<Res<SolarikLightingPipelines>>,
     primary_views: Res<PrimaryGlassViews>,
+    mut reports: Query<&mut crate::camera_status::ExtractedCameraStatus>,
     pipeline_cache: Res<PipelineCache>,
     scene_bindings: Res<RaytracingSceneBindings>,
     view_uniforms: Res<ViewUniforms>,
@@ -226,6 +227,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     >,
     mut ctx: RenderContext,
 ) {
+    let mut report = reports.get_mut(view.entity()).ok();
     let reflection_samples = if spatial_reflections.contains(view.entity()) {
         4u32
     } else {
@@ -291,6 +293,17 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     #[cfg(any(not(feature = "dlss"), feature = "force_disable_dlss"))]
     let _ = guide_pipeline_id;
 
+    let mut selected_pipeline = |id| {
+        crate::camera_status::pipeline(
+            &pipeline_cache,
+            id,
+            if PRIMARY {
+                None
+            } else {
+                report.as_deref_mut().and_then(|s| s.realtime_mut())
+            },
+        )
+    };
     let (
         Some(build_sky_rows_pipeline),
         Some(build_sky_marginal_pipeline),
@@ -318,26 +331,25 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         Some(view_uniforms_binding),
         Some(previous_view_uniforms_binding),
     ) = (
-        pipeline_cache.get_compute_pipeline(pipelines.build_sky_rows_pipeline),
-        pipeline_cache.get_compute_pipeline(pipelines.build_sky_marginal_pipeline),
-        pipeline_cache.get_compute_pipeline(pipelines.decay_world_cache_pipeline),
-        pipeline_cache.get_compute_pipeline(pipelines.compact_world_cache_single_block_pipeline),
-        pipeline_cache.get_compute_pipeline(pipelines.compact_world_cache_blocks_pipeline),
-        pipeline_cache
-            .get_compute_pipeline(pipelines.compact_world_cache_write_active_cells_pipeline),
-        pipeline_cache.get_compute_pipeline(pipelines.clear_world_cache_priority_pipeline),
-        pipeline_cache.get_compute_pipeline(pipelines.histogram_world_cache_priority_pipeline),
-        pipeline_cache.get_compute_pipeline(pipelines.budget_world_cache_priority_pipeline),
-        pipeline_cache.get_compute_pipeline(pipelines.select_world_cache_priority_pipeline),
-        pipeline_cache.get_compute_pipeline(pipelines.sample_di_for_world_cache_pipeline),
-        pipeline_cache.get_compute_pipeline(pipelines.sample_gi_for_world_cache_pipeline),
-        pipeline_cache.get_compute_pipeline(pipelines.blend_new_world_cache_samples_pipeline),
-        pipeline_cache.get_compute_pipeline(pipelines.presample_light_tiles_pipeline),
-        pipeline_cache.get_compute_pipeline(pipelines.di_initial_and_temporal_pipeline),
-        pipeline_cache.get_compute_pipeline(pipelines.di_spatial_and_shade_pipeline),
-        pipeline_cache.get_compute_pipeline(pipelines.gi_initial_and_temporal_pipeline),
-        pipeline_cache.get_compute_pipeline(pipelines.gi_spatial_and_shade_pipeline),
-        pipeline_cache.get_compute_pipeline(specular_gi_pipeline),
+        selected_pipeline(pipelines.build_sky_rows_pipeline),
+        selected_pipeline(pipelines.build_sky_marginal_pipeline),
+        selected_pipeline(pipelines.decay_world_cache_pipeline),
+        selected_pipeline(pipelines.compact_world_cache_single_block_pipeline),
+        selected_pipeline(pipelines.compact_world_cache_blocks_pipeline),
+        selected_pipeline(pipelines.compact_world_cache_write_active_cells_pipeline),
+        selected_pipeline(pipelines.clear_world_cache_priority_pipeline),
+        selected_pipeline(pipelines.histogram_world_cache_priority_pipeline),
+        selected_pipeline(pipelines.budget_world_cache_priority_pipeline),
+        selected_pipeline(pipelines.select_world_cache_priority_pipeline),
+        selected_pipeline(pipelines.sample_di_for_world_cache_pipeline),
+        selected_pipeline(pipelines.sample_gi_for_world_cache_pipeline),
+        selected_pipeline(pipelines.blend_new_world_cache_samples_pipeline),
+        selected_pipeline(pipelines.presample_light_tiles_pipeline),
+        selected_pipeline(pipelines.di_initial_and_temporal_pipeline),
+        selected_pipeline(pipelines.di_spatial_and_shade_pipeline),
+        selected_pipeline(pipelines.gi_initial_and_temporal_pipeline),
+        selected_pipeline(pipelines.gi_spatial_and_shade_pipeline),
+        selected_pipeline(specular_gi_pipeline),
         &scene_bindings.bind_group,
         view_prepass_textures.deferred_view(),
         view_prepass_textures.depth_only_view(),
@@ -352,7 +364,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
     let resolve_dlss_rr_textures_pipeline = match guide_pipeline_id {
         Some(id) => {
-            let Some(pipeline) = pipeline_cache.get_compute_pipeline(id) else {
+            let Some(pipeline) = selected_pipeline(id) else {
                 return;
             };
             Some(pipeline)
@@ -362,14 +374,14 @@ pub fn solarik_lighting<const PRIMARY: bool>(
 
     let primary_pipeline = (PRIMARY && owns_glass)
         .then(|| view_pipelines.glass.id(&pipeline_cache))
-        .and_then(|id| pipeline_cache.get_compute_pipeline(id));
+        .and_then(&mut selected_pipeline);
     if PRIMARY && owns_glass && primary_pipeline.is_none() {
         return;
     }
 
     let foliage_pipeline = (PRIMARY && (scene_bindings.has_foliage || scene_bindings.has_canopy))
         .then(|| view_pipelines.foliage.id(&pipeline_cache))
-        .and_then(|id| pipeline_cache.get_compute_pipeline(id));
+        .and_then(selected_pipeline);
 
     let view_target_attachment = view_target.get_unsampled_color_attachment();
 
@@ -728,6 +740,9 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     // Earlier returns (missing scene/pipelines and the primary compositor)
     // leave both scene events and explicit full resets pending for this view.
     s.history.rendered(scene_bindings.history_generation);
+    if let Some(state) = report.as_deref_mut().and_then(|s| s.realtime_mut()) {
+        *state = crate::SolarikViewState::Dispatched;
+    }
     if s.seed.is_some() || cfg!(feature = "graphics_debug") {
         s.completed_frames
             .fetch_add(1, core::sync::atomic::Ordering::Relaxed);

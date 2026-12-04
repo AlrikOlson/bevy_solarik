@@ -10,15 +10,15 @@ pub(crate) const CACHE_WORKGROUP_SIZE: u32 = prepare::LIGHT_TILE_SAMPLES_PER_BLO
 pub mod query_capture;
 mod view_pipelines;
 
-use bevy_app::{App, Plugin};
+use bevy_app::{App, Plugin, PostUpdate};
 use bevy_asset::embedded_asset;
-use bevy_camera::Hdr;
+use bevy_camera::{Camera, Hdr};
 use bevy_core_pipeline::{
     core_3d::{main_opaque_pass_3d, main_transparent_pass_3d},
     prepass::{DeferredPrepass, DepthPrepass, MotionVectorPrepass},
     schedule::{Core3d, Core3dSystems},
 };
-use bevy_ecs::{component::Component, reflect::ReflectComponent, schedule::IntoScheduleConfigs};
+use bevy_ecs::{prelude::*, reflect::ReflectComponent};
 use bevy_pbr::DefaultOpaqueRendererMethod;
 use bevy_reflect::{Reflect, std_traits::ReflectDefault};
 use bevy_render::{ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems};
@@ -62,6 +62,26 @@ impl OpaqueChoiceAtInstall {
     }
 }
 
+fn configure_game_cameras(
+    mut commands: Commands,
+    cameras: Query<
+        Entity,
+        (
+            With<Camera>,
+            With<SolarikLighting>,
+            Or<(Added<Camera>, Added<SolarikLighting>)>,
+        ),
+    >,
+) {
+    for camera in &cameras {
+        // Bevy requires single-sample visibility for its deferred prepass.
+        commands
+            .entity(camera)
+            .insert_if_new((Hdr, DeferredPrepass, DepthPrepass, MotionVectorPrepass))
+            .insert(bevy_render::view::Msaa::Off);
+    }
+}
+
 impl Plugin for SolarikLightingPlugin {
     fn build(&self, app: &mut App) {
         load_shader_library!(app, "gbuffer_utils.wesl");
@@ -86,6 +106,9 @@ impl Plugin for SolarikLightingPlugin {
         app.add_plugins(bevy_render::extract_component::ExtractComponentPlugin::<
             SolarikReflectionAntialiasing,
         >::default());
+        if !app.is_plugin_added::<crate::camera_status::CameraStatusPlugin>() {
+            app.add_plugins(crate::camera_status::CameraStatusPlugin);
+        }
         app.init_resource::<crate::SolarikDeviceStatus>();
         OpaqueChoiceAtInstall::remember(app);
     }
@@ -96,6 +119,10 @@ impl Plugin for SolarikLightingPlugin {
         if !supported {
             return;
         }
+        app.add_systems(
+            PostUpdate,
+            configure_game_cameras.before(bevy_core_pipeline::core_3d::check_msaa),
+        );
 
         app.sub_app_mut(RenderApp)
             .init_resource::<PrimaryGlassViews>()
@@ -115,7 +142,12 @@ impl Plugin for SolarikLightingPlugin {
             .add_systems(ExtractSchedule, extract_solari_lighting)
             .add_systems(
                 Render,
-                extract::reset_reconstruction.in_set(RenderSystems::CreateViews),
+                (
+                    extract::reset_reconstruction,
+                    prepare::prepare_camera_target
+                        .before(bevy_render::view::ResolveCompositingSpaces),
+                )
+                    .in_set(RenderSystems::CreateViews),
             )
             .add_systems(
                 Render,
@@ -149,9 +181,9 @@ pub struct SolarikReflectionAntialiasing;
 
 /// Enables ray-traced lighting on a 3D camera.
 ///
-/// The lighting pass writes to the camera’s main texture. Turn off MSAA and
-/// allow storage writes when you add the camera. Solarik supplies HDR, depth,
-/// motion vectors and the deferred prepass.
+/// On an admitted device Solarik prepares a single-sample HDR target, depth,
+/// motion vectors and the deferred prepass. Read [`crate::SolarikCameraStatus`]
+/// on this entity to see what its latest render graph submitted.
 ///
 /// **1. Place a point light to the left of a block.** Its shadow falls to the right.
 ///
@@ -163,21 +195,15 @@ pub struct SolarikReflectionAntialiasing;
 /// ![The same block with its shadow on the left](https://raw.githubusercontent.com/AlrikOlson/bevy_solarik/0eb64911be6f72aabde61d6b8a097d4cb4dfcd91/docs/images/guide-lamp-right.png)
 ///
 /// ```
-/// use bevy_camera::{Camera3d, CameraMainTextureUsages};
-/// use bevy_render::{render_resource::TextureUsages, view::Msaa};
+/// use bevy_camera::Camera3d;
 /// use bevy_solarik::prelude::SolarikLighting;
 ///
 /// # let mut world = bevy_ecs::world::World::new();
-/// world.spawn((
-///     Camera3d::default(),
-///     SolarikLighting::default(),
-///     Msaa::Off,
-///     CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING),
-/// ));
+/// world.spawn((Camera3d::default(), SolarikLighting::default()));
 /// ```
 #[derive(Component, Reflect, Clone)]
 #[reflect(Component, Default, Clone)]
-#[require(Hdr, DeferredPrepass, DepthPrepass, MotionVectorPrepass)]
+#[require(crate::SolarikCameraStatus)]
 pub struct SolarikLighting {
     /// Set to true to delete the saved temporal history (past frames).
     ///

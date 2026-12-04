@@ -76,14 +76,10 @@ The three Rust blocks below form one `src/main.rs`. They draw a block on a floor
 
 ## Set up the camera
 
-Install Solarik after Bevy’s plugins. The lighting pass writes to the camera’s main texture, so give it storage access and turn MSAA off. Fixed exposure makes the lamp edit easy to see.
+Install Solarik after Bevy’s plugins and add `SolarikLighting` to the game camera. Solarik prepares the textures for lighting. A fixed exposure makes the shadow easy to follow when you move the lamp.
 
 ```rust
-use bevy::{
-    camera::{CameraMainTextureUsages, Exposure},
-    prelude::*,
-    render::render_resource::TextureUsages,
-};
+use bevy::{camera::Exposure, prelude::*};
 use bevy_solarik::prelude::*;
 
 fn main() {
@@ -98,8 +94,6 @@ fn add_camera(mut commands: Commands) {
     commands.spawn((
         Camera3d::default(),
         SolarikLighting::default(),
-        Msaa::Off,
-        CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING),
         Exposure { ev100: 4.0 },
         Transform::from_xyz(3.0, 2.5, 4.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
@@ -232,6 +226,8 @@ The historical `v0.1.0` release uses Bevy 0.19.1. Its tagged dependency and feat
 - The default traversal distance is 100,000 render units. `SolarikRaySettings::new(max_distance, relative_min_distance)` validates custom limits. A positive coordinate-relative floor can skip close occluders. Reset histories when changing it.
 
 ## Native graphics inspection
+
+To find out what reached the player, read `SolarikCameraStatus` on the camera. It reports the target, lighting dispatch and shader errors for the last completed render graph. [Inspect a camera during play](docs/camera-status.md).
 
 Enable `graphics_debug` for capture-only snapshots of scene buffers, active ray instances, cache inputs and meshlet work. Read after rendering and before cleanup. For path-tracer dispatch timing, enable Bevy’s `RenderDiagnosticsPlugin` and read `render/pathtracer`. [Diagnostics and their scope](docs/renderer-fork.md#gpu-preparation-diagnostics).
 

@@ -27,3 +27,10 @@ objc2-metal = { version = "0.3.2", default-features = false, features = ["MTLDev
 name = "desk_playback"
 path = "examples/desk_playback/main.rs"
 required-features = ["playback"]
+
+# AppKit runs this hardware test's window on the process main thread.
+[[test]]
+name = "window_readiness"
+path = "tests/window_readiness.rs"
+harness = false
+required-features = ["playback"]

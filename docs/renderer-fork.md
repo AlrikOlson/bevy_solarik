@@ -46,6 +46,8 @@ Register it with `app.add_systems(Startup, report_renderer)`. A missing feature 
 | --- | --- |
 | ![Only the sheet has changed to turquoise in the Solarik image](images/guides/device-solarik-turquoise.png) | ![The raster camera shows the turquoise sheet in the same position](images/guides/device-raster-turquoise.png) |
 
+Once the device admits a path, check what reached the game camera. [Read the camera’s frame report](camera-status.md).
+
 ## Enable optional DLSS Ray Reconstruction
 
 Add a feature in the game's root manifest so Bevy and Solarik enable DLSS together.

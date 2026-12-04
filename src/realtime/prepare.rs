@@ -3,7 +3,7 @@ use super::SolarikLighting;
 use bevy_anti_alias::dlss::{
     Dlss, DlssRayReconstructionFeature, ViewDlssRayReconstructionTextures,
 };
-use bevy_camera::MainPassResolutionOverride;
+use bevy_camera::{CameraMainTextureUsages, MainPassResolutionOverride};
 #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
 use bevy_ecs::query::Has;
 use bevy_ecs::{
@@ -24,6 +24,15 @@ use bevy_render::{
     },
     renderer::RenderDevice,
 };
+
+/// The lighting pass writes the single-sample HDR target. Keep the game’s other texture uses.
+pub(super) fn prepare_camera_target(
+    mut cameras: Query<&mut CameraMainTextureUsages, With<SolarikLighting>>,
+) {
+    for mut usage in &mut cameras {
+        usage.0.insert(TextureUsages::STORAGE_BINDING);
+    }
+}
 
 /// Size of the `LightSample` shader struct in bytes.
 const LIGHT_SAMPLE_STRUCT_SIZE: u64 = 8;
