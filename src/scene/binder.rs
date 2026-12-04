@@ -55,6 +55,12 @@ const MAX_TEXTURE_COUNT: NonZeroU32 = NonZeroU32::new(5_000).unwrap();
 // bounded independently of the much larger per-material 2D texture table.
 const MAX_SCAN_ATLASES: NonZeroU32 = NonZeroU32::new(64).unwrap();
 
+// wgpu counts every array element, including the samplers, toward the first
+// limit. The sampler entries also have their own limit.
+pub(crate) const SCENE_SAMPLER_ELEMENTS: u32 = MAX_TEXTURE_COUNT.get() + MAX_SCAN_ATLASES.get();
+pub(crate) const SCENE_ARRAY_ELEMENTS: u32 =
+    2 * (MAX_MESH_SLAB_COUNT.get() + SCENE_SAMPLER_ELEMENTS);
+
 const TEXTURE_MAP_NONE: u32 = u32::MAX;
 const LIGHT_NOT_PRESENT_THIS_FRAME: u32 = u32::MAX;
 
@@ -106,6 +112,8 @@ fn sky_shader_intensity(intensity: f32, image_bound: bool) -> f32 {
 #[derive(Resource)]
 pub struct RaytracingSceneBindings {
     pub bind_group: Option<BindGroup>,
+    /// Requested instances and the device limit when this scene outgrows its TLAS.
+    pub(crate) instance_capacity_exceeded: Option<(usize, u32)>,
     pub bind_group_layout: BindGroupLayoutDescriptor,
     /// Render entities whose blended material and geometry are in this frame's TLAS.
     pub(crate) glass_entities: HashSet<Entity>,
@@ -435,6 +443,28 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         "count",
     );
 
+    let count = instances_query.len();
+    let limit = render_device.limits().max_tlas_instance_count;
+    if count > limit as usize {
+        if raytracing_scene_bindings.instance_capacity_exceeded != Some((count, limit)) {
+            tracing::warn!(
+                "The scene has {count} ray instances. This device supports {limit}. Reduce ray instances or raise max_tlas_instance_count on a capable adapter."
+            );
+        }
+        raytracing_scene_bindings.instance_capacity_exceeded = Some((count, limit));
+        raytracing_scene_bindings.bind_group = None;
+        raytracing_scene_bindings.glass_entities.clear();
+        raytracing_scene_bindings.has_foliage = false;
+        #[cfg(feature = "graphics_debug")]
+        {
+            raytracing_scene_bindings.debug = Default::default();
+        }
+        scene_cache.inputs = None;
+        scene_cache.input_roots.initialized = false;
+        return;
+    }
+    raytracing_scene_bindings.instance_capacity_exceeded = None;
+
     // Meshes with an alpha-masked or blended material on any instance need a
     // BLAS the shader can alpha-test; the manager rebuilds the ones built the
     // other way (they are missing from the TLAS for the frame it takes).
@@ -709,8 +739,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         .get_mut()
         .resize(slot_capacity, GpuInstanceGeometryIds::default());
     storage.material_ids.get_mut().resize(slot_capacity, 0);
-    let tlas_required = instances_query.len();
-    let (tlas, tlas_reused) = tlas.prepare(&render_device, tlas_required);
+    let (tlas, tlas_reused) = tlas.prepare(&render_device, count);
     bevy_render::diagnostic::profile_value(
         "scene.tlas_allocation_reused",
         f64::from(tlas_reused),
@@ -1370,6 +1399,7 @@ impl RaytracingSceneBindings {
     pub fn new() -> Self {
         Self {
             bind_group: None,
+            instance_capacity_exceeded: None,
             bind_group_layout: BindGroupLayoutDescriptor::new(
                 "raytracing_scene_bind_group_layout",
                 &BindGroupLayoutEntries::sequential(

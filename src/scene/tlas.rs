@@ -5,6 +5,17 @@ use bevy_render::{render_resource::*, renderer::RenderDevice};
 #[path = "tlas_tests.rs"]
 mod tests;
 
+/// Reserve room for later spawns within the device's instance budget.
+pub(super) fn allocation_capacity(required: usize, limit: u32) -> Option<u32> {
+    let required = u32::try_from(required).ok()?.max(1);
+    (required <= limit).then(|| {
+        required
+            .checked_next_multiple_of(4096)
+            .unwrap_or(limit)
+            .min(limit)
+    })
+}
+
 #[derive(Default)]
 pub(crate) struct SceneTlas {
     allocation: Option<Tlas>,
@@ -25,11 +36,13 @@ impl SceneTlas {
             .as_ref()
             .is_some_and(|t| t.get().len() >= required);
         if !reused {
+            let capacity = allocation_capacity(required, device.limits().max_tlas_instance_count)
+                .expect("instance count checked before preparing this scene");
             self.allocation = Some(device.wgpu_device().create_tlas(&CreateTlasDescriptor {
                 label: Some("persistent_scene_tlas"),
                 flags: AccelerationStructureFlags::PREFER_FAST_TRACE,
                 update_mode: AccelerationStructureUpdateMode::Build,
-                max_instances: required.max(1).next_multiple_of(4096) as u32,
+                max_instances: capacity,
             }));
         }
         let tlas = self.allocation.as_mut().unwrap();

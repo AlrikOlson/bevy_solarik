@@ -14,6 +14,38 @@ cargo tree -i bevy_pbr@0.20.0
 
 Look for the `vendor/bevy_render` and `vendor/bevy_pbr` paths at 0.20.0. The matching wgpu-core and wgpu-hal forks are 30.0.1. Solarik’s composable shaders use WESL 0.6. The Windows DLSS feature also needs the full NVIDIA SDK.
 
+Here is the bundled game's dependency tree. Both patched Bevy crates resolve inside its workspace.
+
+![Cargo output with bevy_pbr and bevy_render at 0.20.0 under vendor](images/guides/renderer-tree.png)
+
+## Check what the game’s GPU device can run
+
+After adding `SolarikPlugins`, read `SolarikDeviceStatus` from a startup system. It checks the adapter’s capabilities and the flags the game enabled when it opened the device.
+
+```rust
+use bevy::prelude::*;
+use bevy_solarik::SolarikDeviceStatus;
+
+fn report_renderer(status: Res<SolarikDeviceStatus>) {
+    info!("Realtime lighting is {}", status.realtime);
+    info!("Progressive rendering is {}", status.reference);
+}
+```
+
+Register it with `app.add_systems(Startup, report_renderer)`. A missing feature report names the flag and tells you whether to change the game’s `WgpuSettings` or choose another adapter. An ordinary Bevy material can still use raster lighting when the device leaves ray queries disabled.
+
+**1. Open the desk.** These captures use two device configurations on an Apple M5 Max. The camera, lights and cream sheet are the same in each.
+
+| Solarik lighting on Metal | Bevy raster lighting on Metal |
+| --- | --- |
+| ![The cream sheet on a desk lit with Solarik](images/guides/device-solarik-paper.png) | ![The same cream sheet lit with Bevy raster lighting](images/guides/device-raster-paper.png) |
+
+**2. Paint the sheet turquoise.** The lamp and notebooks keep their materials. Look at the paper underneath the yellow pencil to see the edit in both frames.
+
+| Solarik lighting on Metal | Bevy raster lighting on Metal |
+| --- | --- |
+| ![Only the sheet has changed to turquoise in the Solarik image](images/guides/device-solarik-turquoise.png) | ![The raster camera shows the turquoise sheet in the same position](images/guides/device-raster-turquoise.png) |
+
 ## Enable optional DLSS Ray Reconstruction
 
 Add a feature in the game's root manifest so Bevy and Solarik enable DLSS together.
@@ -47,11 +79,7 @@ cargo test --locked -p bevy_render --lib visibility_retry_tests
 
 In the regression the old lookup retained one of four visible meshes. The corrected version retained all four and rejected stale IDs.
 
-**1. Check which renderer the game loads.** This excerpt is from the dependency tree for the bundled consumer. Both patched Bevy crates resolve inside the workspace.
-
-![Cargo output with bevy_pbr and bevy_render at 0.20.0 under vendor](images/guides/renderer-tree.png)
-
-**2. Check a mesh that used to go missing.** This crop from the archived fixed Bistro view shows the blue Vespa’s body beneath its headlamp and the pots beside the cafe. The two visibility tests above exercise the retry logic.
+**Look beneath the headlamp.** This crop from the archived fixed Bistro view shows the blue Vespa’s body beneath its headlamp and the pots beside the cafe. The two visibility tests above exercise the retry logic.
 
 ![Crop of a blue scooter parked outside the Bistro with its body present beneath the headlamp](images/guides/bistro-scooter.png)
 

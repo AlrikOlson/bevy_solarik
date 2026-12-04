@@ -22,7 +22,7 @@ use bevy::{
     window::ExitCondition,
 };
 use bevy_solarik::{
-    SolarikPlugins, SolarikSamplingSeed,
+    SolarikSamplingSeed,
     pathtracer::{Pathtracer, PathtracingPlugin, reference_film},
     realtime::{SolarikLighting, graphics_debug::completed_frames},
     scene::RaytracingSceneBindings,
@@ -133,13 +133,21 @@ impl Renderer {
         let device = resources.0.clone();
         let queue = resources.1.clone();
         let info = &resources.2;
-        let missing = SolarikPlugins::required_wgpu_features() - device.features();
-        if !missing.is_empty() {
-            return Err(format!(
-                "{} ({:?}) cannot run Solarik. Missing features: {missing:?}",
-                info.name, info.backend
-            )
-            .into());
+        let availability = bevy_solarik::SolarikDeviceStatus::from_device(&resources.3, &device);
+        for mode in modes {
+            let path = match mode {
+                Mode::Reference => availability.reference,
+                Mode::Realtime => availability.realtime,
+            };
+            if !path.is_available() {
+                return Err(format!(
+                    "{} ({:?}), {}: {path}",
+                    info.name,
+                    info.backend,
+                    mode.name()
+                )
+                .into());
+            }
         }
         let adapter = json!({
             "name": info.name,

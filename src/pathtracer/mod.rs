@@ -17,7 +17,6 @@ pub fn reference_film(
 #[path = "../../tests/support/reference_view_history.rs"]
 mod history_tests;
 
-use crate::SolarikPlugins;
 use bevy_app::{App, Plugin};
 use bevy_asset::embedded_asset;
 use bevy_camera::Hdr;
@@ -29,11 +28,10 @@ use bevy_ecs::{component::Component, reflect::ReflectComponent, schedule::IntoSc
 use bevy_reflect::{Reflect, std_traits::ReflectDefault};
 use bevy_render::{
     Render, RenderApp, RenderStartup, RenderSystems, extract_component::ExtractComponentPlugin,
-    renderer::RenderDevice, view::ResolveCompositingSpaces,
+    view::ResolveCompositingSpaces,
 };
 use node::{init_pathtracer_pipelines, pathtracer};
 use prepare::prepare_pathtracer_history;
-use tracing::warn;
 
 /// Accumulates samples over many frames to produce a reference image.
 ///
@@ -43,24 +41,17 @@ pub struct PathtracingPlugin;
 
 impl Plugin for PathtracingPlugin {
     fn build(&self, app: &mut App) {
+        app.init_resource::<crate::SolarikDeviceStatus>();
         embedded_asset!(app, "pathtracer.wesl");
         app.add_plugins(ExtractComponentPlugin::<Pathtracer>::default());
     }
 
     fn finish(&self, app: &mut App) {
-        let render_app = app.sub_app_mut(RenderApp);
-
-        let render_device = render_app.world().resource::<RenderDevice>();
-        let features = render_device.features();
-        if !features.contains(SolarikPlugins::required_wgpu_features()) {
-            warn!(
-                "PathtracingPlugin not loaded. GPU lacks support for required features: {:?}.",
-                SolarikPlugins::required_wgpu_features().difference(features)
-            );
+        if !crate::device::resolve(app).reference.is_available() {
             return;
         }
 
-        render_app
+        app.sub_app_mut(RenderApp)
             .add_systems(RenderStartup, init_pathtracer_pipelines)
             .add_systems(
                 Render,

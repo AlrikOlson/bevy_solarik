@@ -4,11 +4,12 @@ pub mod graphics_debug;
 mod node;
 mod pass_bindings;
 mod prepare;
+pub(crate) use prepare::WORLD_CACHE_BYTES;
+pub(crate) const CACHE_WORKGROUP_SIZE: u32 = prepare::LIGHT_TILE_SAMPLES_PER_BLOCK as u32;
 #[cfg(feature = "graphics_debug")]
 pub mod query_capture;
 mod view_pipelines;
 
-use crate::SolarikPlugins;
 use bevy_app::{App, Plugin};
 use bevy_asset::embedded_asset;
 use bevy_camera::Hdr;
@@ -20,9 +21,7 @@ use bevy_core_pipeline::{
 use bevy_ecs::{component::Component, reflect::ReflectComponent, schedule::IntoScheduleConfigs};
 use bevy_pbr::DefaultOpaqueRendererMethod;
 use bevy_reflect::{Reflect, std_traits::ReflectDefault};
-use bevy_render::{
-    ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems, renderer::RenderDevice,
-};
+use bevy_render::{ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy_shader::load_shader_library;
 use extract::extract_solari_lighting;
 use node::{
@@ -30,13 +29,38 @@ use node::{
     restore_primary_glass, solarik_lighting,
 };
 use prepare::prepare_solari_lighting_resources;
-use tracing::warn;
 
 /// Raytraced direct and indirect lighting.
 ///
 /// When using this plugin, it's highly recommended to set `shadow_maps_enabled: false` on all lights, as Solarik replaces
 /// traditional shadow mapping.
 pub struct SolarikLightingPlugin;
+
+#[derive(bevy_ecs::resource::Resource)]
+struct OpaqueChoiceAtInstall(Option<bevy_ecs::change_detection::Tick>);
+
+impl OpaqueChoiceAtInstall {
+    fn remember(app: &mut App) {
+        let changed = app
+            .world()
+            .get_resource_change_ticks::<DefaultOpaqueRendererMethod>()
+            .map(|t| t.changed);
+        // A later insert_resource in the same setup function must get its own tick.
+        app.world_mut().increment_change_tick();
+        app.insert_resource(Self(changed));
+    }
+
+    fn finish(app: &mut App, supported: bool) {
+        let previous = app.world_mut().remove_resource::<Self>();
+        let current = app
+            .world()
+            .get_resource_change_ticks::<DefaultOpaqueRendererMethod>()
+            .map(|t| t.changed);
+        if supported && previous.is_some_and(|choice| choice.0 == current) {
+            app.insert_resource(DefaultOpaqueRendererMethod::deferred());
+        }
+    }
+}
 
 impl Plugin for SolarikLightingPlugin {
     fn build(&self, app: &mut App) {
@@ -62,23 +86,18 @@ impl Plugin for SolarikLightingPlugin {
         app.add_plugins(bevy_render::extract_component::ExtractComponentPlugin::<
             SolarikReflectionAntialiasing,
         >::default());
-        app.insert_resource(DefaultOpaqueRendererMethod::deferred());
+        app.init_resource::<crate::SolarikDeviceStatus>();
+        OpaqueChoiceAtInstall::remember(app);
     }
 
     fn finish(&self, app: &mut App) {
-        let render_app = app.sub_app_mut(RenderApp);
-
-        let render_device = render_app.world().resource::<RenderDevice>();
-        let features = render_device.features();
-        if !features.contains(SolarikPlugins::required_wgpu_features()) {
-            warn!(
-                "SolarikLightingPlugin not loaded. GPU lacks support for required features: {:?}.",
-                SolarikPlugins::required_wgpu_features().difference(features)
-            );
+        let supported = crate::device::resolve(app).realtime.is_available();
+        OpaqueChoiceAtInstall::finish(app, supported);
+        if !supported {
             return;
         }
 
-        render_app
+        app.sub_app_mut(RenderApp)
             .init_resource::<PrimaryGlassViews>()
             .add_systems(
                 Render,

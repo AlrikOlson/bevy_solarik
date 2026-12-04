@@ -7,6 +7,21 @@ use bevy_platform::collections::HashSet;
 use core::hint::black_box;
 use std::time::Instant;
 
+#[test]
+fn spare_instance_slots_fit_the_device() {
+    use super::allocation_capacity;
+    assert_eq!(allocation_capacity(0, 0), None);
+    assert_eq!(allocation_capacity(0, 1), Some(1));
+    assert_eq!(allocation_capacity(43, 64), Some(64));
+    assert_eq!(allocation_capacity(65, 64), None);
+    assert_eq!(allocation_capacity(43, 8192), Some(4096));
+    assert_eq!(allocation_capacity(4097, 6000), Some(6000));
+    assert_eq!(
+        allocation_capacity(u32::MAX as usize, u32::MAX),
+        Some(u32::MAX)
+    );
+}
+
 fn indexed_changes(old: &[u32], next: &[u32], dirty: &[u32], capacity: usize) -> Vec<(u32, u32)> {
     let dirty = DirtySlots::new(capacity, dirty);
     changed_dense_slots(old, next.iter().copied(), |slot| dirty.contains(slot))

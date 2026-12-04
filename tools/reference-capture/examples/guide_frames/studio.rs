@@ -3,7 +3,6 @@ use bevy::{
     asset::RenderAssetUsages,
     camera::Exposure,
     light::SunDisk,
-    mesh::Indices,
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
@@ -57,7 +56,7 @@ pub(super) fn sweep() -> Mesh {
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
-    .with_inserted_indices(Indices::U32(indices))
+    .with_inserted_indices(bevy::mesh::Indices::U32(indices))
 }
 
 #[cfg(feature = "showcase")]

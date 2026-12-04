@@ -32,6 +32,8 @@ pub mod coarse_spatial_material;
 pub mod coarse_spatial_scene;
 pub mod coarse_transport;
 pub mod depth_probe;
+mod device;
+pub use device::{SolarikAvailability, SolarikDeviceStatus};
 pub mod filtered_canopy;
 pub mod gaussian;
 pub mod lommel;
@@ -50,7 +52,9 @@ pub mod thin_volume;
 
 /// Plugins and components for adding a Solarik camera and ray-traced meshes to a Bevy app.
 pub mod prelude {
-    pub use super::{SolarikPlugins, SolarikSamplingSeed};
+    pub use super::{
+        SolarikAvailability, SolarikDeviceStatus, SolarikPlugins, SolarikSamplingSeed,
+    };
     pub use crate::realtime::{SolarikLighting, SolarikReflectionAntialiasing};
     pub use crate::scene::{
         RaytracingAssembly3d, RaytracingAssemblyPart, RaytracingMesh3d, SolarikAlphaTesting,
@@ -112,12 +116,10 @@ impl PluginGroup for SolarikPlugins {
 }
 
 impl SolarikPlugins {
-    /// [`WgpuFeatures`] required for these plugins to function.
+    /// GPU feature flags used by the realtime path. Bevy’s default device
+    /// settings enable the features the adapter provides. Read [`SolarikDeviceStatus`]
+    /// at startup to see which paths the game can use on that device.
     pub fn required_wgpu_features() -> WgpuFeatures {
-        WgpuFeatures::EXPERIMENTAL_RAY_QUERY
-            | WgpuFeatures::BUFFER_BINDING_ARRAY
-            | WgpuFeatures::TEXTURE_BINDING_ARRAY
-            | WgpuFeatures::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING
-            | WgpuFeatures::PARTIALLY_BOUND_BINDING_ARRAY
+        device::scene_features() | WgpuFeatures::IMMEDIATES
     }
 }

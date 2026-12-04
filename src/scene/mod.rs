@@ -28,10 +28,10 @@ mod types;
 
 use bevy_shader::load_shader_library;
 pub use binder::{RaytracingSceneBindings, SolarikAlphaTesting, SolarikSkyLight};
+pub(crate) use binder::{SCENE_ARRAY_ELEMENTS, SCENE_SAMPLER_ELEMENTS};
 pub use ray_settings::SolarikRaySettings;
 pub use types::RaytracingMesh3d;
 
-use crate::SolarikPlugins;
 use bevy_app::{App, Plugin};
 use bevy_ecs::schedule::IntoScheduleConfigs;
 use bevy_render::{
@@ -43,18 +43,17 @@ use bevy_render::{
     },
     render_asset::prepare_assets,
     render_resource::BufferUsages,
-    renderer::RenderDevice,
 };
 use binder::prepare_raytracing_scene_bindings;
 use blas::{BlasManager, compact_raytracing_blas, prepare_raytracing_blas};
 use extract::{StandardMaterialAssets, extract_raytracing_scene, extract_standard_materials};
-use tracing::warn;
 
 /// Creates acceleration structures and binding arrays of resources for raytracing.
 pub struct RaytracingScenePlugin;
 
 impl Plugin for RaytracingScenePlugin {
     fn build(&self, app: &mut App) {
+        app.init_resource::<crate::SolarikDeviceStatus>();
         app.add_plugins(bevy_render::extract_component::ExtractComponentPlugin::<
             crate::SolarikSamplingSeed,
         >::default());
@@ -91,22 +90,19 @@ impl Plugin for RaytracingScenePlugin {
     }
 
     fn finish(&self, app: &mut App) {
-        let render_app = app.sub_app_mut(RenderApp);
-        let render_device = render_app.world().resource::<RenderDevice>();
-        let features = render_device.features();
-        if !features.contains(SolarikPlugins::required_wgpu_features()) {
-            warn!(
-                "RaytracingScenePlugin not loaded. GPU lacks support for required features: {:?}.",
-                SolarikPlugins::required_wgpu_features().difference(features)
-            );
-            return;
-        }
-
+        let availability = crate::device::resolve(app).scene;
         let readiness = app
             .world()
             .resource::<bevy_render::scene_readiness::SceneGeometryReadiness>()
             .clone();
-        app.sub_app_mut(RenderApp).insert_resource(readiness);
+        let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
+            return;
+        };
+        // Raster meshes and canopy assets also publish readiness to the game.
+        render_app.insert_resource(readiness);
+        if !availability.is_available() {
+            return;
+        }
         app.add_plugins((
             ExtractResourcePlugin::<SolarikSkyLight>::default(),
             ExtractResourcePlugin::<SolarikAlphaTesting>::default(),

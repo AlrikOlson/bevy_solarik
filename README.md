@@ -218,7 +218,7 @@ This 1280 × 720 night view accumulated 4,096 warm-up frames. For the moving sun
 
 ## Requirements
 
-- **Hardware.** A GPU and backend with ray queries and bindless resources. The desk capture runs on native Metal on Apple M5 Max. `SolarikPlugins::required_wgpu_features()` lists the flags.
+- **Hardware.** A GPU and backend with ray queries and bindless resources. The desk capture runs on native Metal on Apple M5 Max. Use `SolarikDeviceStatus` in a startup system to see which paths your game’s device can run. [Device check and raster fallback](docs/renderer-fork.md#check-what-the-games-gpu-device-can-run).
 - **Development checkout.** Bevy 0.20.0, wgpu 30.0.1 and WESL 0.6.0. Rust 1.98.0 is pinned. The default `zstd_rust` feature decodes Bevy’s KTX2 lookup tables. For the C decoder, select `default-features = false` and `zstd_c`.
 - **Optional NVIDIA denoising.** Enable `dlss` on both Bevy and Solarik. Build with the full NVIDIA DLSS SDK 310.9.1 (`DLSS_SDK`), `VULKAN_SDK` and libclang. On Windows put `nvngx_dlssd.dll` next to the executable. The default build shows raw lighting. [Renderer fork](docs/renderer-fork.md).
 

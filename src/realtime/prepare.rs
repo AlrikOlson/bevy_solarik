@@ -47,7 +47,7 @@ pub const LIGHT_TILE_SAMPLES_PER_BLOCK: u64 = 1024;
 /// Amount of entries in the world cache (must be a power of 2, and >= 2^10)
 pub const WORLD_CACHE_SIZE: u64 = 2u64.pow(20);
 // Parallel arrays in the WESL WorldCacheStorage, ordered by declaration.
-pub(super) const WORLD_CACHE_BYTES: u64 = WORLD_CACHE_SIZE * (4 + 4 + 16 + 32 + 4 + 16 + 4 + 4);
+pub(crate) const WORLD_CACHE_BYTES: u64 = WORLD_CACHE_SIZE * (4 + 4 + 16 + 32 + 4 + 16 + 4 + 4);
 
 /// Internal rendering resources used for Solarik lighting.
 #[derive(Component)]
