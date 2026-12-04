@@ -14,7 +14,7 @@ use bevy::{
 };
 use std::{fs, path::PathBuf};
 
-fn smoke_texture(dense: bool) -> Image {
+pub(super) fn smoke_texture(dense: bool) -> Image {
     let side = 32;
     let mut voxels = Vec::with_capacity((side as usize).pow(3));
     for z in 0..side {

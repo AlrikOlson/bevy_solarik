@@ -13,7 +13,7 @@
 //!
 //! [2]: http://www.alexandre-pestana.com/volumetric-lights/
 
-import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
+import package::volumetric_fog::transmission::{unit_box_interval, mean_density};
 import package::atmosphere::{
     functions::{calculate_visible_sun_ratio, clamp_to_surface},
     bruneton_functions::transmittance_lut_r_mu_to_uv,
@@ -38,10 +38,8 @@ import package::render::shadow_sampling::{
 import package::render::shadows::{get_cascade_index, world_to_directional_light_local};
 import package::render::utils::interleaved_gradient_noise;
 import package::render::view_transformations::{
-    depth_ndc_to_view_z,
     frag_coord_to_ndc,
     position_ndc_to_view,
-    position_ndc_to_world,
     position_view_to_world
 };
 import bevy_render::maths::orthonormalize;
@@ -53,7 +51,6 @@ import package::render::pbr_lighting::getDistanceAttenuation;
 struct VolumetricFog {
     clip_from_local: mat4x4<f32>,
     uvw_from_world: mat4x4<f32>,
-    far_planes: array<vec4<f32>, 6>,
     fog_color: vec3<f32>,
     light_tint: vec3<f32>,
     ambient_color: vec3<f32>,
@@ -63,6 +60,7 @@ struct VolumetricFog {
     absorption: f32,
     scattering: f32,
     density_factor: f32,
+    filter_mode: u32,
     density_texture_offset: vec3<f32>,
     scattering_asymmetry: f32,
     light_intensity: f32,
@@ -127,7 +125,7 @@ fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let fog_color = volumetric_fog.fog_color;
     let ambient_color = volumetric_fog.ambient_color;
     let ambient_intensity = volumetric_fog.ambient_intensity;
-    let step_count = volumetric_fog.step_count;
+    let step_count = max(volumetric_fog.step_count, 1u);
     let bounding_radius = volumetric_fog.bounding_radius;
     let absorption = volumetric_fog.absorption;
     let scattering = volumetric_fog.scattering;
@@ -139,103 +137,54 @@ fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     // Unpack the view.
     let exposure = view.exposure;
 
-    // Sample the depth to put an upper bound on the length of the ray (as we
-    // shouldn't trace through solid objects). If this is multisample, just use
-    // sample 0; this is approximate but good enough.
+    // Reconstruct the finite world ray from the projection. Start an inside ray at
+    // the eye, and stop at the opaque surface even when the near plane cuts the box.
     let frag_coord = position;
-    let ndc_end_depth_from_buffer = textureLoad(depth_texture, vec2<i32>(frag_coord.xy), 0);
-    let view_end_depth_from_buffer = -position_ndc_to_view(
-        frag_coord_to_ndc(vec4(position.xy, ndc_end_depth_from_buffer, 1.0))).z;
-
-    // Calculate the start position of the ray. Since we're only rendering front
-    // faces of the AABB, this is the current fragment's depth.
-    let view_start_pos = position_ndc_to_view(frag_coord_to_ndc(frag_coord));
-
-    // Calculate the end position of the ray. This requires us to raytrace the
-    // back faces of the AABB to find the one that our ray intersects.
-    var end_depth_view = 0.0;
-    for (var plane_index = 0; plane_index < 6; plane_index += 1) {
-        let plane = volumetric_fog.far_planes[plane_index];
-        let other_plane_a = volumetric_fog.far_planes[(plane_index + 1) % 6];
-        let other_plane_b = volumetric_fog.far_planes[(plane_index + 2) % 6];
-        let other_plane_c = volumetric_fog.far_planes[(plane_index + 3) % 6];
-        let other_plane_d = volumetric_fog.far_planes[(plane_index + 4) % 6];
-        let other_plane_e = volumetric_fog.far_planes[(plane_index + 5) % 6];
-
-        // Calculate the intersection of the ray and the plane. The ray must
-        // intersect in front of us (t > 0).
-        let t = -plane.w / dot(plane.xyz, view_start_pos.xyz);
-        if (t < 0.0) {
-            continue;
+    let xy = frag_coord_to_ndc(position).xy;
+    let near = position_ndc_to_view(vec3f(xy, 1.0));
+    let Rd_view = normalize(position_ndc_to_view(vec3f(xy, 0.5)) - near);
+    let is_orthographic = view.clip_from_view[3].w == 1.0;
+    let origin_view = select(vec3f(0.0), near - Rd_view * (near.z / Rd_view.z), is_orthographic);
+    let origin = position_view_to_world(origin_view);
+    let Rd_world = normalize((view.world_from_view * vec4f(Rd_view, 0.0)).xyz);
+    let depth = textureLoad(depth_texture, vec2i(position.xy), 0);
+    var limit = 3.4e38;
+    if depth > 0.0 {
+        let surface = position_view_to_world(position_ndc_to_view(vec3f(xy, depth)));
+        limit = dot(surface - origin, Rd_world);
+    }
+    let p = (uvw_from_world * vec4f(origin, 1.0)).xyz;
+    let d = (uvw_from_world * vec4f(Rd_world, 0.0)).xyz;
+    let interval = unit_box_interval(p, d, limit);
+    let metres = interval.y - interval.x;
+    if !(metres > 0.0) || !(density_factor > 0.0) { return vec4f(0.0); }
+    let sigma = max(absorption + scattering, 0.0) * density_factor;
+    if sigma == 0.0 { return vec4f(0.0); }
+    let entry_uvw = p + interval.x * d;
+    // Pure absorption has no light source term. Evaluate the same column used by
+    // a mirror or shadow ray, independently of the camera's scattering-step budget.
+    if scattering == 0.0 {
+        var mean = 1.0;
+        @if(DENSITY_TEXTURE) {
+            mean = mean_density(density_texture, density_sampler, volumetric_fog.filter_mode,
+                entry_uvw + volumetric_fog.density_texture_offset, d * metres);
         }
-        let hit_pos = view_start_pos.xyz * t;
-
-        // The intersection point must be in front of the other backfaces.
-        // If those tests pass, we found our backface.
-        if (dot(vec4(hit_pos, 1.0), other_plane_a) >= 0.0 &&
-            dot(vec4(hit_pos, 1.0), other_plane_b) >= 0.0 &&
-            dot(vec4(hit_pos, 1.0), other_plane_c) >= 0.0 &&
-            dot(vec4(hit_pos, 1.0), other_plane_d) >= 0.0 &&
-            dot(vec4(hit_pos, 1.0), other_plane_e) >= 0.0)
-        {
-            end_depth_view = -hit_pos.z;
-            break;
-        }
+        return vec4f(vec3f(0.0), 1.0 - exp(-sigma * metres * mean));
     }
 
-    // Starting at the end depth, which we got above, figure out how long the
-    // ray we want to trace is and the length of each increment.
-    end_depth_view = min(end_depth_view, view_end_depth_from_buffer);
-
-    // We assume world and view have the same scale here.
-    let start_depth_view = -depth_ndc_to_view_z(frag_coord.z);
-
-    let ray_length_view = max(0.0, end_depth_view - start_depth_view);
-    // If the end is behind the start of the first opaque pixel, then we know it
-    // is occluded, and we don't need to render it
-    if (ray_length_view == 0.0) {
-        return vec4(0.0, 0.0, 0.0, 0.0);
-    }
-    let inv_step_count = 1.0 / f32(step_count);
-    let step_size_world = ray_length_view * inv_step_count;
-
+    let step_size_world = metres / f32(step_count);
+    let jitter = (interleaved_gradient_noise(position.xy, globals.frame_count) - 0.5)
+        * min(step_size_world, max(jitter_strength, 0.0));
+    let start = interval.x + 0.5 * step_size_world + jitter;
+    let Ro_world = origin + start * Rd_world;
+    let view_start_pos = origin_view + start * Rd_view;
     let directional_light_count = lights.n_directional_lights;
-
-    // Calculate the ray origin (`Ro`) and the ray direction (`Rd`) in NDC,
-    // view, and world coordinates.
-    let Rd_ndc = vec3(frag_coord_to_ndc(position).xy, 1.0);
-    let Rd_view = normalize(position_ndc_to_view(Rd_ndc));
-    var Ro_world = position_view_to_world(view_start_pos.xyz);
-    let Rd_world = normalize(position_ndc_to_world(Rd_ndc) - view.world_position);
-
-    // Offset by jitter.
-    let jitter = interleaved_gradient_noise(position.xy, globals.frame_count) * jitter_strength;
-    Ro_world += Rd_world * jitter;
-
-    // Use Beer's law [1] [2] to calculate the maximum amount of light that each
-    // directional light could contribute, and modulate that value by the light
-    // tint and fog color. (The actual value will in turn be modulated by the
-    // phase according to the Henyey-Greenstein formula.)
-    //
-    // [1]: https://www.scratchapixel.com/lessons/3d-basic-rendering/volume-rendering-for-developers/intro-volume-rendering.html
-    //
-    // [2]: https://en.wikipedia.org/wiki/Beer%E2%80%93Lambert_law
-
-    // Use Beer's law again to accumulate the ambient light all along the path.
-    var accumulated_color = exp(-ray_length_view * (absorption + scattering)) * ambient_color *
-        ambient_intensity;
-
-    // This is the amount of the background that shows through. We're actually
-    // going to recompute this over and over again for each directional light,
-    // coming up with the same values each time.
+    var accumulated_color = vec3f(0.0);
     var background_alpha = 1.0;
-
-    // If we have a density texture, transform to its local space.
     @if(DENSITY_TEXTURE)
-    let Ro_uvw = (uvw_from_world * vec4(Ro_world, 1.0)).xyz;
+    let Ro_uvw = p + start * d;
     @if(DENSITY_TEXTURE)
-    let Rd_step_uvw = mat3x3(uvw_from_world[0].xyz, uvw_from_world[1].xyz, uvw_from_world[2].xyz) *
-        (Rd_world * step_size_world);
+    let Rd_step_uvw = d * step_size_world;
 
     for (var light_index = 0u; light_index < directional_light_count; light_index += 1u) {
         // Volumetric lights are all sorted first, so the first time we come to
@@ -341,8 +290,6 @@ fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     }
 
     // Point lights and Spot lights
-    let is_orthographic = view.clip_from_view[3].w == 1.0;
-
     // Reset `background_alpha` for a new raymarch.
     background_alpha = 1.0;
 
@@ -438,6 +385,8 @@ fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 
     // We're done! Return the color with alpha so it can be blended onto the
     // render target.
+    accumulated_color += ambient_color * ambient_intensity * fog_color *
+        (scattering / (absorption + scattering)) * (1.0 - background_alpha);
     return vec4(accumulated_color, 1.0 - background_alpha);
 }
 

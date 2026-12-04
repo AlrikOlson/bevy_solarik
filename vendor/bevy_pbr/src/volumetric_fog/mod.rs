@@ -35,8 +35,11 @@ use bevy_core_pipeline::{
     core_3d::prepare_core_3d_depth_textures,
     schedule::{Core3d, Core3dSystems},
 };
-use bevy_ecs::{resource::Resource, schedule::IntoScheduleConfigs as _};
-use bevy_light::FogVolume;
+use bevy_ecs::{
+    resource::Resource,
+    schedule::{IntoScheduleConfigs as _, SystemSet},
+};
+use bevy_light::{FogVolume, VolumetricFog};
 use bevy_math::{Vec2, Vec3};
 use bevy_mesh::{Mesh, Meshable};
 use bevy_render::{
@@ -51,6 +54,10 @@ use crate::{MeshPipelineSystems, volumetric_fog::render::init_volumetric_fog_pip
 
 pub mod render;
 
+/// Camera-space integration of local fog, before a reference renderer replaces the HDR view.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct VolumetricFogPass;
+
 /// A plugin that implements volumetric fog.
 pub struct VolumetricFogPlugin;
 
@@ -62,13 +69,17 @@ pub struct FogAssets {
 
 impl Plugin for VolumetricFogPlugin {
     fn build(&self, app: &mut App) {
+        bevy_shader::load_shader_library!(app, "transmission.wesl");
         embedded_asset!(app, "volumetric_fog.wesl");
 
         let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
         let plane_mesh = meshes.add(Plane3d::new(Vec3::Z, Vec2::ONE).mesh());
         let cube_mesh = meshes.add(Cuboid::new(1.0, 1.0, 1.0).mesh());
 
-        app.add_plugins(SyncComponentPlugin::<FogVolume, Self>::default());
+        app.add_plugins((
+            SyncComponentPlugin::<FogVolume, Self>::default(),
+            SyncComponentPlugin::<VolumetricFog, Self>::default(),
+        ));
 
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
@@ -99,6 +110,7 @@ impl Plugin for VolumetricFogPlugin {
             .add_systems(
                 Core3d,
                 volumetric_fog
+                    .in_set(VolumetricFogPass)
                     .after(Core3dSystems::MainPass)
                     .before(Core3dSystems::EarlyPostProcess),
             );
@@ -107,4 +119,11 @@ impl Plugin for VolumetricFogPlugin {
 
 impl SyncComponent<RenderApp, VolumetricFogPlugin> for FogVolume {
     type Target = Self;
+}
+impl SyncComponent<RenderApp, VolumetricFogPlugin> for VolumetricFog {
+    type Target = (
+        Self,
+        render::ViewVolumetricFogPipelines,
+        render::ViewVolumetricFog,
+    );
 }

@@ -59,19 +59,48 @@ fn repeated_views_reuse_the_same_id_without_queuing_glass() {
 }
 
 #[test]
+fn clear_and_foggy_views_queue_each_geometry_variant_once() {
+    let pipelines = variants().standard.specular;
+    let mut labels = Vec::new();
+    let mut ids = Vec::new();
+    for has_fog in [false, true, false, true] {
+        let key = RayScenePipelineKey {
+            geometry: RaySceneVariant::General,
+            has_fog,
+        };
+        ids.push(pipelines.select(key).queue_with(|descriptor| {
+            assert_eq!(
+                descriptor.shader_defs.contains(&"NO_FOG_VOLUMES".into()),
+                !has_fog
+            );
+            record(&mut labels, descriptor)
+        }));
+    }
+    assert_ne!(ids[0], ids[1]);
+    assert_eq!(&ids[..2], &ids[2..]);
+    assert_eq!(labels.len(), 2);
+}
+
+#[test]
 fn glass_fallback_tracks_live_readiness_after_shader_reload() {
     let variants = variants();
     let view = variants.for_view(ViewLightingMode::Standard);
     let mut labels = Vec::new();
     assert!(!view.glass_ready_with(
-        RaySceneVariant::General,
+        RayScenePipelineKey {
+            geometry: RaySceneVariant::General,
+            has_fog: true
+        },
         |descriptor| record(&mut labels, descriptor),
         |_| false
     ));
     assert_eq!(labels, ["specular", "glass"]);
     assert!(view.glass.triangles.id.get().is_none());
     assert!(view.glass_ready_with(
-        RaySceneVariant::UntexturedTriangles,
+        RayScenePipelineKey {
+            geometry: RaySceneVariant::UntexturedTriangles,
+            has_fog: true
+        },
         |descriptor| {
             assert!(
                 descriptor
@@ -86,13 +115,30 @@ fn glass_fallback_tracks_live_readiness_after_shader_reload() {
         |_| true
     ));
     assert_eq!(labels, ["specular", "glass", "specular", "glass"]);
-    assert!(view.glass_ready_with(RaySceneVariant::General, |_| panic!("requeued"), |_| true));
+    assert!(view.glass_ready_with(
+        RayScenePipelineKey {
+            geometry: RaySceneVariant::General,
+            has_fog: true
+        },
+        |_| panic!("requeued"),
+        |_| true
+    ));
     assert!(!view.glass_ready_with(
-        RaySceneVariant::General,
+        RayScenePipelineKey {
+            geometry: RaySceneVariant::General,
+            has_fog: true
+        },
         |_| panic!("requeued"),
         |id| id.id() != 1
     ));
-    assert!(view.glass_ready_with(RaySceneVariant::General, |_| panic!("requeued"), |_| true));
+    assert!(view.glass_ready_with(
+        RayScenePipelineKey {
+            geometry: RaySceneVariant::General,
+            has_fog: true
+        },
+        |_| panic!("requeued"),
+        |_| true
+    ));
     assert!(view.foliage.id.get().is_none());
 }
 
@@ -103,7 +149,10 @@ fn rr_readiness_does_not_require_or_queue_standard_pipelines() {
     let mut labels = Vec::new();
     let rr = variants.for_view(ViewLightingMode::RayReconstruction);
     assert!(rr.glass_ready_with(
-        RaySceneVariant::General,
+        RayScenePipelineKey {
+            geometry: RaySceneVariant::General,
+            has_fog: true
+        },
         |descriptor| record(&mut labels, descriptor),
         |_| true
     ));
@@ -112,7 +161,10 @@ fn rr_readiness_does_not_require_or_queue_standard_pipelines() {
     assert!(variants.standard.specular.general.id.get().is_none());
     assert!(variants.standard.foliage.id.get().is_none());
     assert!(!rr.glass_ready_with(
-        RaySceneVariant::General,
+        RayScenePipelineKey {
+            geometry: RaySceneVariant::General,
+            has_fog: true
+        },
         |_| panic!("requeued"),
         |id| id.id() != 2
     ));

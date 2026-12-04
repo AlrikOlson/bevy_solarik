@@ -1377,6 +1377,7 @@ dependencies = [
  "bevy_ecs",
  "bevy_extract",
  "bevy_image",
+ "bevy_light",
  "bevy_material",
  "bevy_math",
  "bevy_mesh",

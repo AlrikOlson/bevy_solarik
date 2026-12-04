@@ -1,3 +1,4 @@
+import bevy_solarik::scene::fog::fog_transmission;
 import bevy_solarik::realtime::mirror_motion::{is_mirror, first_mirror, append_mirror, terminal_surface,
     MIRROR_DEPTH, MIRROR_EXACT, MIRROR_REUSED, MIRROR_PRIOR_DEPTH};
 import bevy_solarik::realtime::gbuffer_utils::{gpixel_resolve, camera_outgoing, mirror_pixel};
@@ -57,6 +58,10 @@ fn mirror_visibility(@builtin(global_invocation_id) id: vec3u) {
     var cone = primary_ray_cone(view.clip_from_view, vec2f(size), distance(primary.world_position, view.world_position));
     for (var bounce = 0u; bounce < 24u; bounce++) {
         let ray = trace_glass_ray_filtered(origin, wi, RAY_T_MIN, ray_max_distance(), cone);
+        @if(!NO_FOG_VOLUMES) if simple {
+            let metres = select(ray.t, ray_max_distance(), scene_hit_is_miss(ray));
+            weight *= fog_transmission(origin, wi, metres);
+        }
         if scene_hit_is_miss(ray) {
             if simple {
                 store_exact(pixel, light + weight * sample_sky(wi), vec4u(0u));
@@ -86,7 +91,7 @@ fn mirror_visibility(@builtin(global_invocation_id) id: vec3u) {
         if simple && has_zero_scattering(hit.material) {
             store_exact(pixel, light, g);
             return;
-        } else if simple && hit.material.roughness >= 0.125 && settings.history_valid != 0u && !sky_changed()
+        } else if simple && sky_light.fog_count == 0u && hit.material.roughness >= 0.125 && settings.history_valid != 0u && !sky_changed()
             && ((pixel.x & 1u) + 2u * (pixel.y & 1u)) != (settings.frame & 3u) {
             let q = vec2i(round(vec2f(pixel) - vec2f(size) * unpack2x16float(g.z)));
             if all(q >= vec2i(0)) && all(q < vec2i(size)) {

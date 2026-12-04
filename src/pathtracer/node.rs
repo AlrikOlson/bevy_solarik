@@ -107,6 +107,8 @@ pub fn pathtracer(
         return;
     };
 
+    history.reset_pending |= history.fog_revision != scene_bindings.fog_revision;
+    history.fog_revision = scene_bindings.fog_revision;
     let bind_group = render_device.create_bind_group(
         "pathtracer_bind_group",
         &pipeline_cache.get_bind_group_layout(&pathtracer_pipelines.bind_group_layout),

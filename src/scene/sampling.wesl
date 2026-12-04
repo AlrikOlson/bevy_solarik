@@ -1,3 +1,4 @@
+import bevy_solarik::scene::fog::fog_transmission;
 import bevy_solarik::scene::solid_boundary::{medium_at, scene_has_solid_media, may_hit_primary_glass};
 import bevy_solarik::scene::dielectric::medium_transmission;
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::{trace_shadow_ray_filtered, resolve_ray_hit_filtered, advance_ray_cone};
@@ -400,7 +401,7 @@ fn analytic_light_radiance(origin: vec3<f32>, wi: vec3<f32>, limit: f32, owned: 
         let light_ray = sample.world_position.xyz - scatter_position;
         let distance_squared = dot(light_ray, light_ray);
         if distance_squared > 0.0 {
-            radiance += exp(-extinction * t) * light.radiance * local_light_attenuation(sample,
+            radiance += fog_transmission(origin, wi, t) * exp(-extinction * t) * light.radiance * local_light_attenuation(sample,
                 light_ray / sqrt(distance_squared), distance_squared);
         }
     }
@@ -408,7 +409,7 @@ fn analytic_light_radiance(origin: vec3<f32>, wi: vec3<f32>, limit: f32, owned: 
         for (var i = 0u; i < sky_light.directional_light_count; i += 1u) {
             let light = directional_lights[i];
             if light.cos_theta_max < 1.0 && dot(wi, light.direction_to_light) >= light.cos_theta_max {
-                radiance += exp(-extinction * limit) * light.luminance;
+                radiance += fog_transmission(origin, wi, limit) * exp(-extinction * limit) * light.luminance;
             }
         }
     }
@@ -518,6 +519,14 @@ fn trace_shadow_transmission_impl(origin: vec3<f32>, direction: vec3<f32>, ray_t
     return trace_shadow_transmission_with_support(origin, direction, ray_t_max, include_coverage, vec2f(0.0)).energy;
 }
 fn trace_shadow_transmission_with_support(origin: vec3<f32>, direction: vec3<f32>, ray_t_max: f32, include_coverage: bool, cone: vec2f) -> ShadowTransmission {
+    var shadow = trace_surface_shadow(origin, direction, ray_t_max, include_coverage, cone);
+    if any(shadow.energy.rgb > vec3f(0.0)) {
+        shadow.energy = vec4f(shadow.energy.rgb * fog_transmission(origin, direction, ray_t_max), shadow.energy.a);
+    }
+    return shadow;
+}
+
+fn trace_surface_shadow(origin: vec3f, direction: vec3f, ray_t_max: f32, include_coverage: bool, cone: vec2f) -> ShadowTransmission {
     // Only actual admitted TLAS materials decide this shortcut. Mixed panes
     // and diffuse coverage retain the complete ordered transport below.
     if !scene_requires_ordered_transport() {
@@ -589,7 +598,8 @@ fn trace_light_visibility(ray_origin: vec3<f32>, light_sample_world_position: ve
     if ray_t_max < RAY_T_MIN { return 0.0; }
 
     let ray_hit = trace_shadow_ray(ray_origin, ray_direction, RAY_T_MIN, ray_t_max, RAY_FLAG_TERMINATE_ON_FIRST_HIT, false);
-    return f32(scene_hit_is_miss(ray_hit));
+    if !scene_hit_is_miss(ray_hit) { return 0.0; }
+    return fog_transmission(ray_origin, ray_direction, ray_t_max);
 }
 
 fn trace_point_visibility(ray_origin: vec3<f32>, point: vec3<f32>) -> f32 {

@@ -295,6 +295,18 @@ impl GpuImage {
 }
 
 impl GpuImage {
+    /// Interpolation grid for integrating a level-zero volume texture along a ray.
+    /// Zero selects texel boundaries (nearest), one selects texel centres (linear),
+    /// and two selects both grids for a game-supplied or mixed sampler.
+    pub fn volume_filter_mode(&self) -> u32 {
+        match &self.sampler_descriptor {
+            ImageSampler::Descriptor(s) if s.min_filter == s.mag_filter => {
+                u32::from(s.mag_filter == bevy_image::ImageFilterMode::Linear)
+            }
+            _ => 2,
+        }
+    }
+
     /// Returns the aspect ratio (width / height) of a 2D image.
     #[inline]
     pub fn aspect_ratio(&self) -> AspectRatio {

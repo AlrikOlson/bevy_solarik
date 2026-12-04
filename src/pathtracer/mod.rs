@@ -69,6 +69,7 @@ impl Plugin for PathtracingPlugin {
                 Core3d,
                 pathtracer
                     .after(Core3dSystems::MainPass)
+                    .after(bevy_pbr::VolumetricFogPass)
                     .before(crate::atmosphere::AtmosphereComposite)
                     .before(tonemapping),
             );

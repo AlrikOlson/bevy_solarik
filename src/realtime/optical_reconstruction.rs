@@ -1,7 +1,7 @@
 //! Schedule native optical paths, rough endpoint lighting and camera composition.
 //! A view reuses a bounded number of scanlines for its two optical endpoints.
 use super::view_pipelines::{DeferredPipeline, ScenePipelines};
-use crate::scene::RaySceneVariant;
+use crate::scene::{RayScenePipelineKey, RaySceneVariant};
 use bevy_math::UVec2;
 use bevy_render::{
     render_resource::{
@@ -36,8 +36,8 @@ pub(super) struct Sampling {
 }
 
 impl Sampling {
-    pub fn new(native_width: u32, variant: RaySceneVariant) -> Self {
-        let geometry = if variant == RaySceneVariant::UntexturedTriangles {
+    pub fn new(native_width: u32, variant: RayScenePipelineKey) -> Self {
+        let geometry = if variant.geometry == RaySceneVariant::UntexturedTriangles {
             native_width
         } else {
             1
@@ -199,7 +199,7 @@ impl Pipelines {
     pub fn selected<'a>(
         &self,
         cache: &'a PipelineCache,
-        variant: RaySceneVariant,
+        variant: RayScenePipelineKey,
     ) -> Option<[&'a ComputePipeline; 9]> {
         let [
             record,

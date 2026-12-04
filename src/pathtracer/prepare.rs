@@ -39,6 +39,7 @@ pub struct PathtracerHistory {
     #[cfg(feature = "graphics_debug")]
     pub(super) samples: u32,
     pub(super) reset_pending: bool,
+    pub(super) fog_revision: u64,
     camera: CameraState,
 }
 
@@ -132,6 +133,7 @@ pub fn prepare_pathtracer_history(
             size,
             camera: state,
             reset_pending: true,
+            fog_revision: 0,
         });
     }
 }

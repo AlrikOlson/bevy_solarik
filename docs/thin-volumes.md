@@ -65,4 +65,27 @@ SOLARIK_FOG_WIDTH=1920 SOLARIK_FOG_FRAMES=121 SOLARIK_FOG_CAPTURE="$PWD/target/w
   workshop_fog_frame_cost -- --ignored --test-threads=1
 ```
 
-A separate Blender Cycles control checks transmission from outside the medium, from inside, through a mirror and along the light path to a receiver. Two media with the same total optical depth transmit about 0.368 from outside. Halfway through, the uniform slab transmits 0.607 and a slab whose density increases with the cube of height transmits 0.939. These are reference values for extending Solarik’s ray-traced shadows and reflections to the same world-space field. [Reproduce the four reference paths](../tools/reference-capture/validation/furnace_transmission.py).
+## Cast a smoke shadow and see it in a mirror
+
+Place a Bevy `FogVolume` between a lamp and a matte surface, or between a mirror and the object it reflects. Set `absorption`, `scattering` and `density_factor` on the volume. A 3D `density_texture` supplies the local concentration from its red channel. Its transform sets the size of the medium in world metres. Move the entity, change `density_texture_offset`, or replace the pixels on the existing image handle. A realtime camera with `VolumetricFog` also sees the foreground column. The progressive camera traces that column directly. Volumes can share the same GPU image. A ray scene supports up to 64 distinct density images and homogeneous volumes use no texture slots.
+
+![The orange panel in a mirror and the shadow on a white receiver, in clear air and before and after moving the smoke 0.8 metres to the right](images/guides/workshop-transmission.png)
+
+The upper row looks at a luminous panel through an angled mirror. In the lower row a directional light crosses an offset plume before reaching the receiver. Each row uses one exposure for all three images. The brightness-weighted centre of the shadow moves 475 pixels at 1080p when the game moves the volume 0.8 m. Both the shadow and the reflection responded to a density edit on the first completed frame.
+
+A uniform one-metre slab and a field whose density rises with the cube of height both transmit about 0.368 through the whole column. From halfway inside, the uniform slab transmits 0.607 and the cubic field transmits 0.939. Both Solarik renderers reproduced these differences, an oblique shadow and a reflected column across 112 comparisons with Blender Cycles. The largest absolute difference was 0.000741 on a scale from zero to one. These measurements cover extinction. Light scattered back toward the camera inside the smoke, including light that scatters several times, calls for a separate comparison. [Editable scene](../tools/reference-capture/src/fog_transport_tests.rs) · [Cycles controls](../tools/reference-capture/validation/furnace_transmission.py) · [Compare the two outputs](../tools/reference-capture/validation/compare_fog_paths.py).
+
+```sh
+SOLARIK_TRANSMISSION_CAPTURE="$PWD/target/fog-transmission" \
+  cargo test --locked --release -p solarik-reference --bin solarik-reference \
+  live_fog_transmission_paths -- --ignored --test-threads=1
+
+SOLARIK_TRANSMISSION_WIDTH=1920 SOLARIK_TRANSMISSION_PATH=shadow \
+  SOLARIK_TRANSMISSION_CAPTURE="$PWD/target/fog-shadow-1080" \
+  cargo test --locked --release -p solarik-reference --bin solarik-reference \
+  workshop_fog_surface_frame_cost -- --ignored --test-threads=1
+```
+
+On Apple M5 Max Metal, the two 1080p release trials took **11.15 and 24.07 ms p99** for a moving receiver shadow and **9.40 and 5.24 ms p99** for the moving reflection. The matched receiver in clear air took 10.51 and 22.19 ms p99. Peak device allocation was 656.42 MiB for each one-camera scene. At 720p, the moving shadow took 17.03 and 25.05 ms p99, and the moving reflection took 20.05 and 7.69 ms p99. The slower 720p static shadow took 37.41 ms. These are completed game frames on a shared workstation.
+
+Use `SOLARIK_TRANSMISSION_PATH=mirror` for the reflected column. Each replay has 121 clear, 121 static, and 121 moving GPU-completed frames. The image captures and allocation reads fall outside the frame timer.

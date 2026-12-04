@@ -76,6 +76,10 @@ mod material_stream_tests;
 mod volume_tests;
 
 #[cfg(test)]
+#[path = "fog_transport_tests.rs"]
+mod fog_transport_tests;
+
+#[cfg(test)]
 #[path = "mirror_tests.rs"]
 mod mirror_tests;
 

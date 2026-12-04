@@ -1,3 +1,4 @@
+import bevy_solarik::scene::fog::segment_transmission;
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::sampling::sample_light_footprint;
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::trace_glass_ray_filtered;
 @if(UNTEXTURED_TRIANGLES) import bevy_solarik::scene::raytracing_scene_bindings::constant_absorber;
@@ -6,7 +7,6 @@ import bevy_solarik::realtime::opaque_sampling::shading_pixel;
 import bevy_solarik::realtime::camera_visibility::{raster_hidden, raster_incident_medium};
 import bevy_solarik::scene::brdf::has_zero_scattering;
 import bevy_solarik::scene::solid_boundary::{medium_at, sample_solid};
-import bevy_solarik::scene::dielectric::medium_transmission;
 import bevy_solarik::scene::raytracing_scene_bindings::MATERIAL_FLAG_SOLID_DIELECTRIC;
 import bevy_solarik::filtered_canopy_scene::forest_set_seed;
 import bevy_solarik::scene::scene_hit::scene_hit_is_miss;
@@ -273,13 +273,13 @@ fn trace_glossy_in_medium(pixel_id: vec2<u32>, primary_surface: ResolvedGPixel, 
             // The ray left the scene: it sees the sky. Nothing else samples
             // the sky for this lobe (the sky is not in the light list), so
             // the whole contribution belongs here.
-            radiance += throughput * medium_transmission(medium, ray_max_distance()) * sample_sky(wi);
+            radiance += throughput * segment_transmission(medium, ray_origin, wi, ray_max_distance()) * sample_sky(wi);
             break;
         }
 @if(RAY_MATERIAL_FOOTPRINTS) {
         cone = advance_ray_cone(cone, ray.t);
 }
-        throughput *= medium_transmission(medium, ray.t);
+        throughput *= segment_transmission(medium, ray_origin, wi, ray.t);
         let material = scene_hit_material(ray);
 @if(!OPAQUE_TRANSPORT) {
         if (material.flags & MATERIAL_FLAG_SOLID_DIELECTRIC) != 0u {

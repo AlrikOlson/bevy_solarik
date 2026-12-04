@@ -1,10 +1,7 @@
+@if(BINDLESS_SURFACE_DETAIL)
+import bevy_solarik::scene::texture_bindings::{detail_textures, samplers as detail_samplers};
 
 enable wgpu_binding_array;
-
-@if((BINDLESS_SURFACE_DETAIL))
-@group(0) @binding(21) var detail_textures: binding_array<texture_2d_array<f32>>;
-@if((BINDLESS_SURFACE_DETAIL))
-@group(0) @binding(22) var detail_samplers: binding_array<sampler>;
 
 // A tangent-space normal represents the slope of an unresolved height field.
 // Project its three-dimensional gradient onto the actual surface tangent plane.

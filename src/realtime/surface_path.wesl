@@ -3,7 +3,7 @@
 @if(UNTEXTURED_TRIANGLES) import bevy_solarik::scene::raytracing_scene_bindings::constant_absorber;
 import bevy_solarik::scene::brdf::has_zero_scattering;
 import bevy_solarik::scene::solid_boundary::{medium_at, sample_solid};
-import bevy_solarik::scene::dielectric::medium_transmission;
+import bevy_solarik::scene::fog::segment_transmission;
 import bevy_solarik::scene::raytracing_scene_bindings::MATERIAL_FLAG_SOLID_DIELECTRIC;
 import bevy_solarik::scene::scene_hit::scene_hit_is_miss;
 import bevy_solarik::scene::raytracing_scene_bindings::scene_hit_material;
@@ -135,12 +135,12 @@ fn scatter_in_medium(initial: ResolvedRayHitFull, initial_wo: vec3f, incident_me
             radiance += throughput * analytic_light_radiance(origin, wi,
                 select(ray.t, ray_max_distance(), scene_hit_is_miss(ray)), delta, previous_position, medium.xyz);
             if scene_hit_is_miss(ray) {
-                return radiance + throughput * medium_transmission(medium, ray_max_distance()) * sample_sky(wi);
+                return radiance + throughput * segment_transmission(medium, origin, wi, ray_max_distance()) * sample_sky(wi);
             }
 @if(RAY_MATERIAL_FOOTPRINTS) {
             cone = advance_ray_cone(cone, ray.t);
 }
-            throughput *= medium_transmission(medium, ray.t);
+            throughput *= segment_transmission(medium, origin, wi, ray.t);
             let raw = scene_hit_material(ray);
             if (raw.flags & MATERIAL_FLAG_SOLID_DIELECTRIC) != 0u {
                 if panes == 32u { return radiance; }

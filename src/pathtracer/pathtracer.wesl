@@ -1,8 +1,8 @@
+import bevy_solarik::scene::fog::segment_transmission;
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::sampling::sample_light_footprint;
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::trace_glass_ray_filtered;
 import bevy_solarik::scene::brdf::has_zero_scattering;
 import bevy_solarik::scene::solid_boundary::{medium_at, sample_solid};
-import bevy_solarik::scene::dielectric::medium_transmission;
 import bevy_solarik::scene::raytracing_scene_bindings::MATERIAL_FLAG_SOLID_DIELECTRIC;
 import bevy_solarik::filtered_canopy_scene::forest_set_seed;
 import bevy_solarik::scene::scene_hit::scene_hit_is_miss;
@@ -97,6 +97,14 @@ fn trace_sample(pixel: vec2u, sample_index: u32) -> vec3f {
     let primary_ray_target = view.world_from_clip * vec4(pixel_ndc.x, -pixel_ndc.y, 1.0, 1.0);
     var ray_origin = view.world_position;
     var ray_direction = normalize((primary_ray_target.xyz / primary_ray_target.w) - ray_origin);
+    let orthographic = view.clip_from_view[3].w == 1.0;
+    if orthographic {
+        let near = primary_ray_target.xyz / primary_ray_target.w;
+        let mid = view.world_from_clip * vec4(pixel_ndc.x, -pixel_ndc.y, 0.5, 1.0);
+        ray_direction = normalize(mid.xyz / mid.w - near);
+        let forward = -view.world_from_view[2].xyz;
+        ray_origin = near - ray_direction * (dot(near - view.world_position, forward) / dot(ray_direction, forward));
+    }
     var ray_t_min = 0.0;
 @if(RAY_MATERIAL_FOOTPRINTS) {
     var cone = primary_ray_cone(view.clip_from_view, view.viewport.zw, 0.0);
@@ -107,6 +115,7 @@ fn trace_sample(pixel: vec2u, sample_index: u32) -> vec3f {
     var p_bounce = 0.0;
     var previous_scatter_position = ray_origin;
     var medium = eye_medium;
+    if orthographic { medium = medium_at(ray_origin); }
     var glass_interactions = 0u;
     var scattering_bounces = 0u;
     var analytic_owned = false;
@@ -120,7 +129,7 @@ fn trace_sample(pixel: vec2u, sample_index: u32) -> vec3f {
         radiance += throughput * analytic_light_radiance(ray_origin, ray_direction,
             select(ray.t, ray_max_distance(), scene_hit_is_miss(ray)), analytic_owned, previous_scatter_position, medium.xyz);
         if !scene_hit_is_miss(ray) {
-            throughput *= medium_transmission(medium, ray.t);
+            throughput *= segment_transmission(medium, ray_origin, ray_direction, ray.t);
 @if(RAY_MATERIAL_FOOTPRINTS) {
             cone = advance_ray_cone(cone, ray.t);
 }
@@ -254,7 +263,7 @@ fn trace_sample(pixel: vec2u, sample_index: u32) -> vec3f {
             // The ray left the scene: it sees the sky. The sky is not in the
             // light list, so BRDF sampling is the only way to it and the
             // contribution is taken whole (the camera ray draws the sky).
-            radiance += throughput * medium_transmission(medium, ray_max_distance()) * sample_sky(ray_direction);
+            radiance += throughput * segment_transmission(medium, ray_origin, ray_direction, ray_max_distance()) * sample_sky(ray_direction);
             break;
         }
     }

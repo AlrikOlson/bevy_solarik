@@ -1,5 +1,5 @@
 //! A view requests its own lighting variants; unused variants never enter the queue.
-use crate::scene::RaySceneVariant;
+use crate::scene::{RayScenePipelineKey, RaySceneVariant};
 use bevy_render::render_resource::{
     CachedComputePipelineId, ComputePipelineDescriptor, PipelineCache,
 };
@@ -29,6 +29,7 @@ impl ViewLightingMode {
 pub(super) struct DeferredPipeline {
     descriptor: ComputePipelineDescriptor,
     id: OnceLock<CachedComputePipelineId>,
+    clear_id: OnceLock<CachedComputePipelineId>,
 }
 
 impl DeferredPipeline {
@@ -36,6 +37,7 @@ impl DeferredPipeline {
         Self {
             descriptor,
             id: OnceLock::new(),
+            clear_id: OnceLock::new(),
         }
     }
 
@@ -49,6 +51,33 @@ impl DeferredPipeline {
     ) -> CachedComputePipelineId {
         // Keep the registered ID across shader reloads. Bevy owns its readiness.
         *self.id.get_or_init(|| queue(self.descriptor.clone()))
+    }
+}
+
+// A scene with no local media can compile the finite-volume integrator out of its
+// expensive lighting passes. Keep each ID on demand across geometry and medium edits.
+pub(super) struct SelectedPipeline<'a> {
+    base: &'a DeferredPipeline,
+    has_fog: bool,
+}
+
+impl SelectedPipeline<'_> {
+    pub fn id(&self, cache: &PipelineCache) -> CachedComputePipelineId {
+        self.queue_with(|descriptor| cache.queue_compute_pipeline(descriptor))
+    }
+
+    fn queue_with(
+        &self,
+        queue: impl FnOnce(ComputePipelineDescriptor) -> CachedComputePipelineId,
+    ) -> CachedComputePipelineId {
+        if self.has_fog {
+            return self.base.queue_with(queue);
+        }
+        *self.base.clear_id.get_or_init(|| {
+            let mut descriptor = self.base.descriptor.clone();
+            descriptor.shader_defs.push("NO_FOG_VOLUMES".into());
+            queue(descriptor)
+        })
     }
 }
 
@@ -90,8 +119,8 @@ impl ScenePipelines {
         }
     }
 
-    pub fn select(&self, variant: RaySceneVariant) -> &DeferredPipeline {
-        match variant {
+    pub fn select(&self, key: RayScenePipelineKey) -> SelectedPipeline<'_> {
+        let base = match key.geometry {
             RaySceneVariant::OpaqueMasked => &self.opaque[0],
             RaySceneVariant::OpaqueFullCoverage => &self.opaque[1],
             RaySceneVariant::OpaqueUntextured => &self.opaque[2],
@@ -99,6 +128,10 @@ impl ScenePipelines {
             RaySceneVariant::MaskedTriangles => &self.masked,
             RaySceneVariant::FullCoverage => &self.triangles,
             RaySceneVariant::UntexturedTriangles => &self.untextured,
+        };
+        SelectedPipeline {
+            base,
+            has_fog: key.has_fog,
         }
     }
 }
@@ -114,7 +147,7 @@ impl ViewPipelineSet {
     pub fn base_ids(
         &self,
         cache: &PipelineCache,
-        variant: RaySceneVariant,
+        variant: RayScenePipelineKey,
     ) -> (CachedComputePipelineId, Option<CachedComputePipelineId>) {
         (
             self.specular.select(variant).id(cache),
@@ -122,7 +155,7 @@ impl ViewPipelineSet {
         )
     }
 
-    pub fn glass_ready(&self, cache: &PipelineCache, variant: RaySceneVariant) -> bool {
+    pub fn glass_ready(&self, cache: &PipelineCache, variant: RayScenePipelineKey) -> bool {
         self.glass_ready_with(
             variant,
             |descriptor| cache.queue_compute_pipeline(descriptor),
@@ -132,7 +165,7 @@ impl ViewPipelineSet {
 
     fn glass_ready_with(
         &self,
-        variant: RaySceneVariant,
+        variant: RayScenePipelineKey,
         mut queue: impl FnMut(ComputePipelineDescriptor) -> CachedComputePipelineId,
         mut ready: impl FnMut(CachedComputePipelineId) -> bool,
     ) -> bool {

@@ -82,7 +82,7 @@ pub use render::*;
 pub use ssao::*;
 pub use ssr::*;
 pub use transmission::*;
-pub use volumetric_fog::VolumetricFogPlugin;
+pub use volumetric_fog::{VolumetricFogPass, VolumetricFogPlugin};
 
 /// The PBR prelude.
 ///

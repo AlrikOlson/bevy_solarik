@@ -8,6 +8,7 @@ mod coating;
 pub mod collimated;
 mod dependencies;
 mod extract;
+mod fog;
 pub(crate) mod history;
 mod instance_changes;
 pub mod placement;
@@ -36,7 +37,9 @@ mod tlas;
 mod types;
 
 use bevy_shader::load_shader_library;
-pub(crate) use binder::{RaySceneVariant, SCENE_ARRAY_ELEMENTS, SCENE_SAMPLER_ELEMENTS};
+pub(crate) use binder::{
+    RayScenePipelineKey, RaySceneVariant, SCENE_ARRAY_ELEMENTS, SCENE_SAMPLER_ELEMENTS,
+};
 pub use binder::{RaytracingSceneBindings, SolarikAlphaTesting, SolarikSkyLight};
 pub use ray_settings::SolarikRaySettings;
 pub use types::{RaytracingMesh3d, RaytracingShadowOnly};
@@ -89,6 +92,8 @@ impl Plugin for RaytracingScenePlugin {
         load_shader_library!(app, "path_roulette.wesl");
         load_shader_library!(app, "motion_vectors.wesl");
         load_shader_library!(app, "light_medium.wesl");
+        load_shader_library!(app, "texture_bindings.wesl");
+        load_shader_library!(app, "fog.wesl");
         load_shader_library!(app, "thin_glass.wesl");
         load_shader_library!(app, "dielectric.wesl");
         load_shader_library!(app, "solid_boundary.wesl");

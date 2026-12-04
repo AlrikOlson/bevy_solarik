@@ -58,6 +58,7 @@ bevy_diagnostic = "0.20.0"
 bevy_ecs = "0.20.0"
 bevy_extract = "0.20.0"
 bevy_image = "0.20.0"
+bevy_light = "0.20.0"
 bevy_material = "0.20.0"
 bevy_math = "0.20.0"
 bevy_mesh = { version = "0.20.0", features = ["bevy_mikktspace"] }

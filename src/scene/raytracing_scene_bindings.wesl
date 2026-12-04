@@ -1,3 +1,4 @@
+import bevy_solarik::scene::texture_bindings::{textures, samplers};
 import bevy_solarik::cloud_field::weather_shadow_column;
 import bevy_solarik::scene::scene_hit::SceneHit;
 import bevy_solarik::scene::scene_hit::scene_miss;
@@ -131,6 +132,13 @@ struct LocalLight {
 // The sky: a cubemap in the scene's radiance units, scaled by `intensity`
 // (0 when the scene has no sky).
 struct MediumBounds { lower: vec4f, upper: vec4f }
+struct FogVolume {
+    uvw_from_world: mat4x4f,
+    offset: vec3f,
+    extinction: f32,
+    texture_index: u32,
+    filter_mode: u32,
+}
 struct SkyLight {
     intensity: f32,
     ray_max_distance: f32,
@@ -144,6 +152,10 @@ struct SkyLight {
     solid_bodies: array<MediumBounds, 6>,
     local_light_count: u32,
     directional_light_count: u32,
+    scan_sampler_base: u32,
+    fog_sampler_base: u32,
+    fog_count: u32,
+    fog: array<FogVolume>,
 }
 
 struct DirectionalLight {
@@ -157,8 +169,6 @@ const LIGHT_NOT_PRESENT_THIS_FRAME = 0xFFFFFFFFu;
 
 @group(0) @binding(0) var<storage> vertex_buffers: binding_array<VertexBuffer>;
 @group(0) @binding(1) var<storage> index_buffers: binding_array<IndexBuffer>;
-@group(0) @binding(2) var textures: binding_array<texture_2d<f32>>;
-@group(0) @binding(3) var samplers: binding_array<sampler>;
 @group(0) @binding(4) var<storage> materials: array<Material>;
 @group(0) @binding(5) var tlas: acceleration_structure;
 @group(0) @binding(6) var<storage> transforms: array<mat4x4<f32>>; // TODO: Use mat3x4<f32>?
@@ -796,7 +806,7 @@ fn resolve_triangle_data_filtered(instance_id: u32, triangle_id: u32, barycentri
         // world footprint to the material frame with an inverse-scale bound.
         let inverse_scale = ray_inverse_scale_bound(rotation);
         let sampled = sample_surface_detail(
-            detail.textures.z, detail.textures.w, detail.textures.z,
+            detail.textures.z, detail.textures.w, sky_light.scan_sampler_base + detail.textures.z,
             detail.meso.x, detail.meso.y,
             detail.coordinates, p, n, footprint * inverse_scale,
             textureSampleLevel(textures[detail.textures.x], samplers[detail.textures.x], uv, ray_texture_lod(detail.textures.x, uv_width)),

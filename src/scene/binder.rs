@@ -57,7 +57,8 @@ const MAX_SCAN_ATLASES: NonZeroU32 = NonZeroU32::new(64).unwrap();
 
 // wgpu counts every array element, including the samplers, toward the first
 // limit. The sampler entries also have their own limit.
-pub(crate) const SCENE_SAMPLER_ELEMENTS: u32 = MAX_TEXTURE_COUNT.get() + MAX_SCAN_ATLASES.get();
+pub(crate) const SCENE_SAMPLER_ELEMENTS: u32 =
+    MAX_TEXTURE_COUNT.get() + MAX_SCAN_ATLASES.get() + super::fog::TEXTURE_SLOTS.get();
 pub(crate) const SCENE_ARRAY_ELEMENTS: u32 =
     2 * (MAX_MESH_SLAB_COUNT.get() + SCENE_SAMPLER_ELEMENTS);
 
@@ -132,6 +133,9 @@ pub struct RaytracingSceneBindings {
     /// Infinity means unchanged; zero means unknown or global lighting change.
     pub(crate) history_stable_radius: f32,
     pub(crate) history_generation: u64,
+    /// A new density field invalidates a progressive camera's accumulated light.
+    pub(crate) fog_revision: u64,
+    has_fog: bool,
     pub(crate) history_regional: bool,
     pub(crate) history_motion_only: bool,
     history_regions: StorageBuffer<Vec<Vec4>>,
@@ -153,6 +157,12 @@ pub(crate) enum RaySceneVariant {
     OpaqueUntextured,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct RayScenePipelineKey {
+    pub geometry: RaySceneVariant,
+    pub has_fog: bool,
+}
+
 impl RaySceneVariant {
     pub(crate) fn full_coverage(self) -> bool {
         matches!(
@@ -166,8 +176,8 @@ impl RaySceneVariant {
 }
 
 impl RaytracingSceneBindings {
-    pub(crate) fn shader_variant(&self) -> RaySceneVariant {
-        if self.has_canopy {
+    pub(crate) fn shader_variant(&self) -> RayScenePipelineKey {
+        let geometry = if self.has_canopy {
             RaySceneVariant::General
         } else {
             match (
@@ -182,6 +192,10 @@ impl RaytracingSceneBindings {
                 (true, false, true) => RaySceneVariant::OpaqueFullCoverage,
                 (true, false, false) => RaySceneVariant::FullCoverage,
             }
+        };
+        RayScenePipelineKey {
+            geometry,
+            has_fog: self.has_fog,
         }
     }
 }
@@ -462,7 +476,15 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         Res<GaussianRayMaterials>,
         Res<crate::lommel::LommelRayMaterials>,
     ),
-    texture_assets: Res<RenderAssets<GpuImage>>,
+    (texture_assets, fog_volumes, mut fog): (
+        Res<RenderAssets<GpuImage>>,
+        Query<(
+            Entity,
+            &bevy_light::FogVolume,
+            &bevy_transform::components::GlobalTransform,
+        )>,
+        Local<super::fog::FogScene>,
+    ),
     fallback_texture: Res<FallbackImage>,
     coating: Res<super::coating::CoatingTable>,
     sky_light: Res<SolarikSkyLight>,
@@ -487,6 +509,14 @@ pub(crate) fn prepare_raytracing_scene_bindings(
     mut raytracing_scene_bindings: ResMut<RaytracingSceneBindings>,
 ) {
     let frame_id = frame.as_deref().map(|f| f.0);
+    raytracing_scene_bindings.has_fog = !fog_volumes.is_empty();
+    fog.update(&fog_volumes, &texture_assets);
+    let fog_changed = raytracing_scene_bindings.fog_revision != fog.revision;
+    raytracing_scene_bindings.fog_revision = fog.revision;
+    if fog.over_capacity {
+        raytracing_scene_bindings.bind_group = None;
+        return;
+    }
     raytracing_scene_bindings.has_canopy = canopy.active;
     let _source = frame_id.and_then(bevy_render::diagnostic::profile_source_frame);
     #[cfg(feature = "graphics_debug")]
@@ -642,7 +672,8 @@ pub(crate) fn prepare_raytracing_scene_bindings(
     // old/new support; emitter, environment and unknown extensions remain global.
     // Known material registries are diffed by used material in Dependencies.
     // Preparing or evicting an unused terrain tile must not erase canopy GI.
-    let global_history_change = changes.global
+    let global_history_change = fog_changed
+        || changes.global
         || canopy.history_global_changed
         || scene_cache.inputs.as_ref() != Some(&inputs)
         || collimated.is_changed()
@@ -725,7 +756,14 @@ pub(crate) fn prepare_raytracing_scene_bindings(
             sky.write_buffer_changed(&render_device, &render_queue);
         }
     }
-    let reused = dirty_indices.is_empty()
+    // Parameter and offset edits leave descriptors and the TLAS intact.
+    if fog.rows_changed && !fog.bindings_changed && raytracing_scene_bindings.bind_group.is_some() {
+        let sky = &mut scene_cache.storage.sky;
+        sky.get_mut().fog.clone_from(&fog.rows);
+        sky.write_buffer_changed(&render_device, &render_queue);
+    }
+    let reused = !fog.bindings_changed
+        && dirty_indices.is_empty()
         && !canopy.bindings_changed
         && removed.is_empty()
         && !resources_changed
@@ -742,7 +780,8 @@ pub(crate) fn prepare_raytracing_scene_bindings(
     if reused {
         return;
     }
-    let delta_allowed = !dense_reference
+    let delta_allowed = !fog.bindings_changed
+        && !dense_reference
         && !canopy.bindings_changed
         && !full_inputs
         && !changes.material_table_changed
@@ -1485,6 +1524,10 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         local_light_count: local_lights.get().len() as u32,
         directional_light_count: directional_lights.get().len() as u32,
         solid_max: (medium_max + pad).extend(0.0),
+        scan_sampler_base: samplers.len() as u32,
+        fog_sampler_base: (samplers.len() + scan_samplers.len()) as u32,
+        fog_count: fog.rows.len() as u32,
+        fog: fog.rows.clone(),
         medium: GpuLightMedium::new(
             planet.as_deref(),
             atmosphere.as_deref(),
@@ -1495,12 +1538,17 @@ pub(crate) fn prepare_raytracing_scene_bindings(
     ring_buffer.set(rings.0.clone());
     ring_buffer.write_buffer_changed(&render_device, &render_queue);
 
+    let (fog_views, fog_samplers): (Vec<_>, Vec<_>) = fog
+        .textures(&texture_assets, &fallback_texture.d3)
+        .map(|image| (image.texture_view.deref(), image.sampler.deref()))
+        .unzip();
     if scan_textures.is_empty() {
         scan_textures
             .vec
             .push(fallback_texture.d2_array.texture_view.deref());
-        scan_samplers.push(fallback_texture.d2_array.sampler.deref());
     }
+    samplers.append(&mut scan_samplers);
+    samplers.extend(fog_samplers);
     raytracing_scene_bindings.bind_group = Some(
         render_device.create_bind_group(
             "raytracing_scene_bind_group",
@@ -1528,7 +1576,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
                 weather_view,
                 weather_sampler,
                 scan_textures.as_slice(),
-                scan_samplers.as_slice(),
+                fog_views.as_slice(),
                 detail_parameters.binding().unwrap(),
                 ring_buffer.binding().unwrap(),
                 raytracing_scene_bindings.history_regions.binding().unwrap(),
@@ -1563,7 +1611,8 @@ impl RaytracingSceneBindings {
                         storage_buffer_read_only_sized(false, None).count(MAX_MESH_SLAB_COUNT),
                         texture_2d(TextureSampleType::Float { filterable: true })
                             .count(MAX_TEXTURE_COUNT),
-                        sampler(SamplerBindingType::Filtering).count(MAX_TEXTURE_COUNT),
+                        sampler(SamplerBindingType::Filtering)
+                            .count(NonZeroU32::new(SCENE_SAMPLER_ELEMENTS).unwrap()),
                         storage_buffer_read_only_sized(false, None),
                         acceleration_structure(),
                         storage_buffer_read_only_sized(false, None),
@@ -1583,7 +1632,8 @@ impl RaytracingSceneBindings {
                         sampler(SamplerBindingType::Filtering),
                         texture_2d_array(TextureSampleType::Float { filterable: true })
                             .count(MAX_SCAN_ATLASES),
-                        sampler(SamplerBindingType::Filtering).count(MAX_SCAN_ATLASES),
+                        texture_3d(TextureSampleType::Float { filterable: true })
+                            .count(super::fog::TEXTURE_SLOTS),
                         storage_buffer_read_only_sized(false, None),
                         storage_buffer_read_only::<crate::rings::RingData>(false),
                         storage_buffer_read_only_sized(false, None),
@@ -1607,6 +1657,8 @@ impl RaytracingSceneBindings {
             has_canopy: false,
             history_stable_radius: 0.0,
             history_generation: 0,
+            fog_revision: 0,
+            has_fog: false,
             history_regional: false,
             history_motion_only: false,
             history_regions: StorageBuffer::default(),
@@ -1940,6 +1992,11 @@ struct GpuSkyLight {
     solid_bodies: [super::medium_index::MediumBounds; super::medium_index::CAPACITY],
     local_light_count: u32,
     directional_light_count: u32,
+    scan_sampler_base: u32,
+    fog_sampler_base: u32,
+    fog_count: u32,
+    #[shader(size(runtime))]
+    fog: Vec<super::fog::GpuFogVolume>,
 }
 
 /// Mirrors `LightMedium` in `light_medium.wesl`. Metres.

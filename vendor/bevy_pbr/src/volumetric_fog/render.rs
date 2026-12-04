@@ -15,7 +15,7 @@ use bevy_ecs::{
 };
 use bevy_image::Image;
 use bevy_light::{FogVolume, VolumetricFog, VolumetricLight};
-use bevy_math::{Affine3A, Mat4, Vec3, Vec3A, Vec4, vec4};
+use bevy_math::{Affine3A, Mat4, Vec3, Vec3A, vec4};
 use bevy_mesh::{Mesh, MeshVertexBufferLayoutRef};
 use bevy_render::{
     Extract,
@@ -140,13 +140,6 @@ pub struct VolumetricFogUniform {
     /// The transform from world space to 3D density texture UVW space.
     uvw_from_world: Mat4,
 
-    /// View-space plane equations of the far faces of the fog volume cuboid.
-    ///
-    /// The vector takes the form V = (N, -N⋅Q), where N is the normal of the
-    /// plane and Q is any point in it, in view space. The equation of the plane
-    /// for homogeneous point P = (Px, Py, Pz, Pw) is V⋅P = 0.
-    far_planes: [Vec4; 6],
-
     fog_color: Vec3,
     light_tint: Vec3,
     ambient_color: Vec3,
@@ -159,6 +152,7 @@ pub struct VolumetricFogUniform {
     absorption: f32,
     scattering: f32,
     density: f32,
+    filter_mode: u32,
     density_texture_offset: Vec3,
     scattering_asymmetry: f32,
     light_intensity: f32,
@@ -177,9 +171,8 @@ pub struct ViewFogVolume {
     /// The offset of this view's [`VolumetricFogUniform`] structure within the
     /// [`VolumetricFogUniformBuffer`].
     uniform_buffer_offset: u32,
-    /// True if the camera is outside the fog volume; false if it's inside the
-    /// fog volume.
-    exterior: bool,
+    /// Draw the projected cube when its front faces survive near-plane clipping.
+    use_hull: bool,
 }
 
 /// The GPU buffer that stores the [`VolumetricFogUniform`] data.
@@ -250,19 +243,7 @@ pub fn extract_volumetric_fog(
     fog_volumes: Extract<Query<(RenderEntity, &FogVolume, &GlobalTransform)>>,
     volumetric_lights: Extract<Query<(RenderEntity, &VolumetricLight)>>,
 ) {
-    if volumetric_lights.is_empty() {
-        // TODO: needs better way to handle clean up in render world
-        for (entity, ..) in view_targets.iter() {
-            commands
-                .entity(entity)
-                .remove::<(VolumetricFog, ViewVolumetricFogPipelines, ViewVolumetricFog)>();
-        }
-        for (entity, ..) in fog_volumes.iter() {
-            commands.entity(entity).remove::<FogVolume>();
-        }
-        return;
-    }
-
+    // A purely absorbing medium still obscures the background without a volumetric light.
     for (entity, volumetric_fog) in view_targets.iter() {
         commands
             .get_entity(entity)
@@ -344,7 +325,7 @@ pub fn volumetric_fog(
         // If the camera is outside the fog volume, pick the cube mesh;
         // otherwise, pick the plane mesh. In the latter case we'll be
         // effectively rendering a full-screen quad.
-        let mesh_handle = if view_fog_volume.exterior {
+        let mesh_handle = if view_fog_volume.use_hull {
             fog_assets.cube_mesh.clone()
         } else {
             fog_assets.plane_mesh.clone()
@@ -654,12 +635,22 @@ pub fn prepare_volumetric_fog_pipelines(
 pub fn prepare_volumetric_fog_uniforms(
     mut commands: Commands,
     mut volumetric_lighting_uniform_buffer: ResMut<VolumetricFogUniformBuffer>,
+    images: Res<RenderAssets<GpuImage>>,
     view_targets: Query<(Entity, &ExtractedView, &VolumetricFog)>,
     fog_volumes: Query<(Entity, &FogVolume, &GlobalTransform)>,
     render_device: Res<RenderDevice>,
     render_queue: Res<RenderQueue>,
     mut local_from_world_matrices: Local<Vec<Affine3A>>,
 ) {
+    if view_targets.is_empty() {
+        return;
+    }
+    if fog_volumes.is_empty() {
+        for (view, _, _) in &view_targets {
+            commands.entity(view).remove::<ViewVolumetricFog>();
+        }
+        return;
+    }
     // Do this up front to avoid O(n^2) matrix inversion.
     local_from_world_matrices.clear();
     for (_, _, fog_transform) in fog_volumes.iter() {
@@ -676,24 +667,37 @@ pub fn prepare_volumetric_fog_uniforms(
 
     for (view_entity, extracted_view, volumetric_fog) in view_targets.iter() {
         let world_from_view = extracted_view.world_from_view.affine();
+        let near_z = extracted_view
+            .clip_from_view
+            .inverse()
+            .project_point3(Vec3::Z)
+            .z;
 
         let mut view_fog_volumes = vec![];
 
         for ((_, fog_volume, _), local_from_world) in
             fog_volumes.iter().zip(local_from_world_matrices.iter())
         {
+            if fog_volume.density_factor <= 0.0
+                || fog_volume.absorption + fog_volume.scattering <= 0.0
+            {
+                continue;
+            }
             // Calculate the transforms to and from 1×1×1 local space.
             let local_from_view = *local_from_world * world_from_view;
             let view_from_local = local_from_view.inverse();
 
-            // Determine whether the camera is inside or outside the volume, and
-            // calculate the clip space transform.
-            let interior = camera_is_inside_fog_volume(&local_from_view);
-            let hull_clip_from_local = calculate_fog_volume_clip_from_local_transforms(
-                interior,
-                &extracted_view.clip_from_view,
-                &view_from_local,
-            );
+            // Clipping the cube's front faces can leave a hole even when the eye is just
+            // outside the medium. A fullscreen quad lets the shader clip those rays itself.
+            let axes = view_from_local.matrix3;
+            let radius_z = 0.5 * (axes.x_axis.z.abs() + axes.y_axis.z.abs() + axes.z_axis.z.abs());
+            let center_z = view_from_local.translation.z;
+            let use_hull = center_z + radius_z < near_z || center_z - radius_z > 0.0;
+            let hull_clip_from_local = if use_hull {
+                extracted_view.clip_from_view * Mat4::from(view_from_local)
+            } else {
+                Mat4::from_translation(Vec3::Z)
+            };
 
             // Calculate the radius of the sphere that bounds the fog volume.
             let bounding_radius = view_from_local
@@ -704,7 +708,6 @@ pub fn prepare_volumetric_fog_uniforms(
             let uniform_buffer_offset = writer.write(&VolumetricFogUniform {
                 clip_from_local: hull_clip_from_local,
                 uvw_from_world: UVW_FROM_LOCAL * *local_from_world,
-                far_planes: get_far_planes(&view_from_local),
                 fog_color: fog_volume.fog_color.to_linear().to_vec3(),
                 light_tint: fog_volume.light_tint.to_linear().to_vec3(),
                 ambient_color: volumetric_fog.ambient_color.to_linear().to_vec3(),
@@ -714,6 +717,11 @@ pub fn prepare_volumetric_fog_uniforms(
                 absorption: fog_volume.absorption,
                 scattering: fog_volume.scattering,
                 density: fog_volume.density_factor,
+                filter_mode: fog_volume
+                    .density_texture
+                    .as_ref()
+                    .and_then(|h| images.get(h.id()))
+                    .map_or(0, GpuImage::volume_filter_mode),
                 density_texture_offset: fog_volume.density_texture_offset,
                 scattering_asymmetry: fog_volume.scattering_asymmetry,
                 light_intensity: fog_volume.light_intensity,
@@ -722,7 +730,7 @@ pub fn prepare_volumetric_fog_uniforms(
 
             view_fog_volumes.push(ViewFogVolume {
                 uniform_buffer_offset,
-                exterior: !interior,
+                use_hull,
                 density_texture: fog_volume.density_texture.as_ref().map(Handle::id),
             });
         }
@@ -750,39 +758,6 @@ pub fn prepare_view_depth_textures_for_volumetric_fog(
     }
 }
 
-fn get_far_planes(view_from_local: &Affine3A) -> [Vec4; 6] {
-    let (mut far_planes, mut next_index) = ([Vec4::ZERO; 6], 0);
-
-    for &local_normal in &[
-        Vec3A::X,
-        Vec3A::NEG_X,
-        Vec3A::Y,
-        Vec3A::NEG_Y,
-        Vec3A::Z,
-        Vec3A::NEG_Z,
-    ] {
-        let view_normal = view_from_local
-            .transform_vector3a(local_normal)
-            .normalize_or_zero();
-
-        let view_position = view_from_local.transform_point3a(-local_normal * 0.5);
-        let plane_coords = view_normal.extend(-view_normal.dot(view_position));
-
-        // Filter planes that are facing away from the camera.
-        if plane_coords.w <= 0.0 {
-            // When planes are filtered here, the `far_planes` array will be padded with
-            // one or more "zero" planes: (0.0, 0.0, 0.0, 0.0), these planes will be
-            // correctly ignored by the shader in the plane sorting step.
-            continue;
-        }
-
-        far_planes[next_index] = plane_coords;
-        next_index += 1;
-    }
-
-    far_planes
-}
-
 impl VolumetricFogBindGroupLayoutKey {
     /// Creates an appropriate debug description for the bind group layout with
     /// these flags.
@@ -807,38 +782,4 @@ impl VolumetricFogBindGroupLayoutKey {
                 .join(", ")
         )
     }
-}
-
-/// Given the transform from the view to the 1×1×1 cube in local fog volume
-/// space, returns true if the camera is inside the volume.
-fn camera_is_inside_fog_volume(local_from_view: &Affine3A) -> bool {
-    local_from_view
-        .translation
-        .abs()
-        .cmple(Vec3A::splat(0.5))
-        .all()
-}
-
-/// Given the local transforms, returns the matrix that transforms model space
-/// to clip space.
-fn calculate_fog_volume_clip_from_local_transforms(
-    interior: bool,
-    clip_from_view: &Mat4,
-    view_from_local: &Affine3A,
-) -> Mat4 {
-    if !interior {
-        return *clip_from_view * Mat4::from(*view_from_local);
-    }
-
-    // If the camera is inside the fog volume, then we'll be rendering a full
-    // screen quad. The shader will start its raymarch at the fragment depth
-    // value, however, so we need to make sure that the depth of the full screen
-    // quad is at the near clip plane `z_near`.
-    let z_near = clip_from_view.w_axis[2];
-    Mat4::from_cols(
-        vec4(z_near, 0.0, 0.0, 0.0),
-        vec4(0.0, z_near, 0.0, 0.0),
-        vec4(0.0, 0.0, 0.0, 0.0),
-        vec4(0.0, 0.0, z_near, z_near),
-    )
 }

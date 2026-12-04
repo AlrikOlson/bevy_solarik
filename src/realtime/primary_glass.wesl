@@ -1,3 +1,4 @@
+import bevy_solarik::scene::fog::fog_transmission;
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::trace_glass_ray_filtered;
 import bevy_solarik::realtime::optical_denoise::{CameraTerminals, OpticalTerminal, OpticalReceiver, path_event, share_terminals, filtered_receiver};
 import bevy_solarik::scene::scene_hit::{SceneHit, scene_hit_is_triangle};
@@ -279,6 +280,8 @@ fn follow_interfaces(pixel_id: vec2u, initial_origin: vec3f, initial_direction: 
         let segment = select(ray.t, remaining, scene_hit_is_miss(ray));
         radiance += transmission * analytic_light_radiance(origin, direction, segment, !follows_raster, scatter_position, medium.xyz);
         transmission *= medium_transmission(medium, segment);
+        // Bevy composites the primary camera segment in its fog pass. We own the bent path.
+        if !follows_raster { transmission *= fog_transmission(origin, direction, segment); }
         if scene_hit_is_miss(ray) {
             if follows_raster { return vec4(radiance + transmission * background, has_glass); }
 @if(DEFER_OPTICAL_LIGHTING) {

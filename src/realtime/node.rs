@@ -240,23 +240,24 @@ pub fn prepare_primary_glass(
         let variant = scene.shader_variant();
         let filtering = matches!(mode, ViewLightingMode::Standard)
             && histories.get(entity).is_ok_and(|h| h.enabled);
-        let (owner, glass_ready) = if filtering && !scene.has_foliage && variant.full_coverage() {
-            let specular = view_pipelines.specular.select(variant).id(&cache);
-            let visibility = p.visibility.id(&cache);
-            let optics = p.optics.selected(&cache, variant);
-            (
-                GlassCompositor::Deferred,
-                optics.is_some()
-                    && [specular, visibility]
-                        .into_iter()
-                        .all(|id| cache.get_compute_pipeline(id).is_some()),
-            )
-        } else {
-            (
-                GlassCompositor::Inline,
-                view_pipelines.glass_ready(&cache, variant),
-            )
-        };
+        let (owner, glass_ready) =
+            if filtering && !scene.has_foliage && variant.geometry.full_coverage() {
+                let specular = view_pipelines.specular.select(variant).id(&cache);
+                let visibility = p.visibility.id(&cache);
+                let optics = p.optics.selected(&cache, variant);
+                (
+                    GlassCompositor::Deferred,
+                    optics.is_some()
+                        && [specular, visibility]
+                            .into_iter()
+                            .all(|id| cache.get_compute_pipeline(id).is_some()),
+                )
+            } else {
+                (
+                    GlassCompositor::Inline,
+                    view_pipelines.glass_ready(&cache, variant),
+                )
+            };
         let denoising_ready = !filtering || p.denoising.selected(&cache, None).is_some();
         if !glass_ready || !denoising_ready {
             continue;
@@ -531,7 +532,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     let can_record = owns_glass
         && matches!(mode, ViewLightingMode::Standard)
         && !scene_bindings.has_foliage
-        && scene_bindings.shader_variant().full_coverage();
+        && scene_bindings.shader_variant().geometry.full_coverage();
     let record = (can_record && !PRIMARY)
         .then(|| pipeline_cache.get_compute_pipeline(pipelines.visibility.id(&pipeline_cache)))
         .flatten();
@@ -914,7 +915,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         pass.set_bind_group(1, &visibility_group, &[view_uniform_offset.offset]);
         let guides = glass == Some(GlassCompositor::Deferred)
             && rate > 1
-            && scene_bindings.shader_variant()
+            && scene_bindings.shader_variant().geometry
                 == crate::scene::RaySceneVariant::UntexturedTriangles;
         pass.set_immediates(
             0,
