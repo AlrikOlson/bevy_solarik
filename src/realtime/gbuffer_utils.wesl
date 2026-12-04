@@ -8,6 +8,11 @@ import bevy_solarik::scene::raytracing_scene_bindings::ResolvedMaterial;
 
 
 
+// The G-buffer stores perceptual roughness and metalness in eight-bit channels.
+fn mirror_pixel(surface: vec4u) -> bool {
+    return (surface.r >> 24u) <= 8u && ((surface.b >> 8u) & 255u) == 255u && (surface.a & 0x10000000u) == 0u;
+}
+
 struct ResolvedGPixel {
     world_position: vec3<f32>,
     world_normal: vec3<f32>,

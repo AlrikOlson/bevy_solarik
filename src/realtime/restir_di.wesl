@@ -1,10 +1,12 @@
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::sampling::trace_light_footprint;
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::primary_ray_cone;
 import bevy_solarik::realtime::opaque_sampling::{shading_pixel, spatial_source};
-import bevy_solarik::realtime::gbuffer_utils::previous_sample_pixel;
+import bevy_solarik::realtime::gbuffer_utils::{mirror_pixel, previous_sample_pixel};
+import bevy_pbr::render::rgb9e5::rgb9e5_to_vec3_;
 import bevy_solarik::realtime::camera_visibility::raster_hidden;
 import bevy_solarik::realtime::direct_receiver::{DirectReceiver, direct_receiver, light_target};
 import bevy_solarik::scene::brdf::has_zero_scattering;
+import bevy_solarik::scene::raytracing_scene_bindings::ResolvedMaterial;
 import bevy_solarik::filtered_canopy_scene::forest_set_seed;
 import bevy_pbr::prepass::bindings::PreviousViewUniforms;
 import bevy_pbr::render::utils::rand_f;
@@ -63,6 +65,11 @@ const RASTER_SUBPIXEL_STEP = 1.0 / f32(1u << constants::RASTER_SUBPIXEL_BITS);
 @if((!(RASTER_SUBPIXEL_BITS)))
 const RASTER_SUBPIXEL_STEP = 1.0 / 16.0;
 
+// Sharp metal has no diffuse lobe. Its reflected ray owns its direct light.
+fn needs_light_reservoir(m: ResolvedMaterial) -> bool {
+    return !has_zero_scattering(m) && (m.lommel || m.metallic < 1.0 || m.roughness > SPECULAR_GI_FOR_DI_ROUGHNESS_THRESHOLD);
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn initial_and_temporal(@builtin(global_invocation_id) dispatch: vec3<u32>) {
     let global_id = vec3u(shading_pixel(dispatch.xy, lighting_constants.reset), 0u);
@@ -77,9 +84,11 @@ fn initial_and_temporal(@builtin(global_invocation_id) dispatch: vec3<u32>) {
         store_reservoir_b(global_id.xy, empty_reservoir());
         return;
     }
-    let surface = gpixel_resolve(textureLoad(gbuffer, attachment_pixel(global_id.xy), 0), depth, global_id.xy, view.main_pass_viewport.zw, view.world_from_clip);
+    let packed = textureLoad(gbuffer, attachment_pixel(global_id.xy), 0);
+    if mirror_pixel(packed) { return; }
+    let surface = gpixel_resolve(packed, depth, global_id.xy, view.main_pass_viewport.zw, view.world_from_clip);
 
-    if has_zero_scattering(surface.material) {
+    if !needs_light_reservoir(surface.material) {
         store_reservoir_b(global_id.xy, empty_reservoir());
         return;
     }
@@ -113,9 +122,14 @@ fn spatial_and_shade(@builtin(global_invocation_id) dispatch: vec3<u32>) {
         textureStore(view_output, attachment_pixel(global_id.xy), vec4f(0.0, 0.0, 0.0, 1.0));
         return;
     }
-    let surface = gpixel_resolve(textureLoad(gbuffer, attachment_pixel(global_id.xy), 0), depth, global_id.xy, view.main_pass_viewport.zw, view.world_from_clip);
+    let packed = textureLoad(gbuffer, attachment_pixel(global_id.xy), 0);
+    if mirror_pixel(packed) {
+        textureStore(view_output, attachment_pixel(global_id.xy), vec4f(rgb9e5_to_vec3_(packed.g) * view.exposure, 1.0));
+        return;
+    }
+    let surface = gpixel_resolve(packed, depth, global_id.xy, view.main_pass_viewport.zw, view.world_from_clip);
 
-    if has_zero_scattering(surface.material) {
+    if !needs_light_reservoir(surface.material) {
         store_reservoir_a(global_id.xy, empty_reservoir());
         textureStore(view_output, attachment_pixel(global_id.xy), vec4f(surface.material.emissive * view.exposure, 1.0));
         return;
@@ -261,7 +275,9 @@ fn load_spatial_reservoir(pixel_id: vec2<u32>, depth: f32, world_position: vec3<
 
         if any(spatial_pixel_id >= vec2u(view.main_pass_viewport.zw)) { continue; }
         let spatial_depth = textureLoad(depth_buffer, attachment_pixel(spatial_pixel_id), 0);
-        let spatial_surface = gpixel_resolve(textureLoad(gbuffer, attachment_pixel(spatial_pixel_id), 0), spatial_depth, spatial_pixel_id, view.main_pass_viewport.zw, view.world_from_clip);
+        let packed = textureLoad(gbuffer, attachment_pixel(spatial_pixel_id), 0);
+        if mirror_pixel(packed) { continue; }
+        let spatial_surface = gpixel_resolve(packed, spatial_depth, spatial_pixel_id, view.main_pass_viewport.zw, view.world_from_clip);
         if spatial_depth == 0.0 { continue; }
         if pixel_dissimilar(depth, world_position, spatial_surface.world_position, world_normal, spatial_surface.world_normal, view) {
             continue;

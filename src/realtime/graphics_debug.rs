@@ -38,6 +38,15 @@ pub fn denoised_signal(
     world.get::<super::denoise::History>(view)?.signal()
 }
 
+/// Current camera guides. A mirror stores tagged virtual depth, path identity,
+/// packed current-to-prior grid displacement and expected previous virtual depth.
+pub fn denoising_guides(
+    world: &World,
+    view: bevy_ecs::entity::Entity,
+) -> Option<&bevy_render::render_resource::TextureView> {
+    world.get::<super::denoise::History>(view)?.guides()
+}
+
 /// Resident scene sampling table and change counter. The counter is the second u32.
 pub fn sky_distribution(world: &World) -> Option<(&Buffer, &Buffer)> {
     let sky = world.get_resource::<super::sky::SkyDistribution>()?;

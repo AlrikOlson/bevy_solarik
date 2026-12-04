@@ -20,10 +20,25 @@ pub fn source(with_guides: bool) -> String {
             "sample_glossy_direct",
         ],
     );
+    // These transport fixtures count replacement ownership. The physical camera
+    // readback tests the primary and previous plane geometry independently.
+    let guides = if with_guides {
+        r#"
+struct MirrorPath { identity: u32 }
+struct VirtualSurface { key: u32 }
+fn first_mirror(pixel: vec2u, point: vec3f, normal: vec3f) -> MirrorPath { return MirrorPath(1u); }
+fn append_mirror(path: MirrorPath, ray: SceneHit, hit: ResolvedRayHitFull) -> MirrorPath { return path; }
+fn terminal_surface(path: MirrorPath, ray: SceneHit, hit: ResolvedRayHitFull) -> VirtualSurface { return VirtualSurface(path.identity); }
+fn is_mirror(m: ResolvedMaterial) -> bool { return m.metallic == 1.0 && !m.lommel && m.roughness <= MIRROR_ROUGHNESS_THRESHOLD; }
+fn replace_primary_surface(pixel: vec2u, hit: ResolvedRayHitFull, surface: VirtualSurface) { replacements += 1u; }
+"#
+    } else {
+        ""
+    };
     let glass = include_str!("../../src/scene/thin_glass.wesl");
     let roulette = include_str!("../../src/scene/path_roulette.wesl");
     format!(
-        "{module}\n{glass}\n{roulette}\n{}",
+        "{module}\n{guides}\n{glass}\n{roulette}\n{}",
         solid_scene::solid_scene_fixture()
     )
 }

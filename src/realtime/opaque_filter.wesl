@@ -1,10 +1,12 @@
+import bevy_solarik::realtime::mirror_motion::{MIRROR_DEPTH, MIRROR_READY};
 import bevy_solarik::realtime::opaque_sampling::NO_SCATTERING_SAMPLE;
 import bevy_solarik::realtime::camera_visibility::{hides_raster, HAS_CAMERA_HITS};
 import bevy_pbr::deferred::types::unpack_24bit_normal;
+import bevy_pbr::render::rgb9e5::rgb9e5_to_vec3_;
 import bevy_pbr::prepass::bindings::PreviousViewUniforms;
 import bevy_render::utils::octahedral_decode;
 import bevy_render::view::View;
-import bevy_solarik::realtime::gbuffer_utils::{reconstruct_world_position, camera_outgoing};
+import bevy_solarik::realtime::gbuffer_utils::{reconstruct_world_position, camera_outgoing, mirror_pixel};
 
 @group(0) @binding(0) var hdr: texture_storage_2d<rgba16float, read_write>;
 @group(0) @binding(1) var surfaces: texture_2d<u32>;
@@ -13,7 +15,7 @@ import bevy_solarik::realtime::gbuffer_utils::{reconstruct_world_position, camer
 @group(0) @binding(4) var previous_signal: texture_2d<f32>;
 @group(0) @binding(5) var previous_guides: texture_2d<u32>;
 @group(0) @binding(6) var signal: texture_storage_2d<rgba16float, read_write>;
-@group(0) @binding(7) var guides: texture_storage_2d<rgba32uint, write>;
+@group(0) @binding(7) var guides: texture_storage_2d<rgba32uint, read_write>;
 @group(0) @binding(8) var<uniform> view: View;
 @group(0) @binding(9) var<uniform> previous: PreviousViewUniforms;
 @group(0) @binding(10) var camera_hits: texture_2d<u32>;
@@ -59,7 +61,7 @@ fn local_derivative(pixel: vec2u, axis: vec2i, size: vec2u, material: vec4u,
         let p = vec2u(view.main_pass_viewport.xy) + vec2u(q);
         let other = textureLoad(surfaces, p, 0);
         let depth = textureLoad(depths, p, 0);
-        if depth == 0.0 || other.r != material.r || other.b != material.b || other.g != material.g
+        if depth == 0.0 || other.r != material.r || other.b != material.b
             || (other.a >> 24u) != (material.a >> 24u) { continue; }
         let delta = reconstruct_world_position(vec2u(q), depth, vec2f(size), view.world_from_clip) - position;
         let length_delta = length(delta);
@@ -102,6 +104,65 @@ fn filter_footprint(pixel: vec2u, size: vec2u, material: vec4u, position: vec3f,
     return footprint;
 }
 
+// The visibility dispatch has finished writing the native mirror guides. This
+// dispatch keeps those pixels immutable, including rays with no terminal surface.
+fn filter_mirror(id: vec2u, surface: vec4u, raw: vec3f) {
+    let g = textureLoad(guides, id);
+    // Visibility can solve a deterministic sky or emitter, or carry a verified
+    // prior sample. The visibility pass has already published that signal.
+    if (g.w & MIRROR_READY) != 0u { return; }
+    if (g.x & MIRROR_DEPTH) == 0u || !all(raw >= vec3f(0.0)) || !all(raw < vec3f(65000.0)) {
+        textureStore(signal, id, vec4f(0.0));
+        return;
+    }
+    let size = vec2i(textureDimensions(signal));
+    let offset = vec2u(view.main_pass_viewport.xy);
+    let depth = bitcast<f32>(g.x & ~MIRROR_DEPTH);
+    var sum = raw;
+    var weight = 1.0;
+    var low = raw;
+    var high = raw;
+    for (var y = -2; y <= 2; y++) {
+        for (var x = -2; x <= 2; x++) {
+            let r2 = x*x + y*y;
+            if r2 == 0 || r2 > 5 { continue; }
+            let q = vec2i(id) + vec2i(x,y);
+            if any(q < vec2i(0)) || any(q >= size) || hidden(vec2u(q)) { continue; }
+            let qp = offset + vec2u(q);
+            let neighbor = textureLoad(surfaces, qp, 0);
+            if !mirror_pixel(neighbor) || neighbor.r != surface.r || neighbor.g != surface.g
+                || neighbor.b != surface.b || textureLoad(depths, qp, 0) == 0.0 { continue; }
+            let other = textureLoad(guides, q);
+            if (other.x & MIRROR_DEPTH) == 0u || (other.w & MIRROR_READY) != 0u || other.y != g.y { continue; }
+            let neighbor_depth = bitcast<f32>(other.x & ~MIRROR_DEPTH);
+            if abs(depth - neighbor_depth) > 0.003 * depth { continue; }
+            let rgb = textureLoad(hdr, qp).rgb / view.exposure;
+            if !all(rgb >= vec3f(0.0)) || !all(rgb < vec3f(65000.0)) { continue; }
+            let w = 1.0 / (1.0 + f32(r2) * 0.25);
+            sum += w * rgb;
+            weight += w;
+            low = min(low, rgb);
+            high = max(high, rgb);
+        }
+    }
+    var color = sum / weight;
+    var count = 1.0;
+    let q = vec2i(round(vec2f(id) - vec2f(size) * unpack2x16float(g.z)));
+    if (flags & 3u) != 0u && sky_revisions.x == sky_revisions.y && all(q >= vec2i(0)) && all(q < size) {
+        let old = textureLoad(previous_guides, q, 0);
+        let expected = bitcast<f32>(g.w);
+        let old_depth = bitcast<f32>(old.x & ~MIRROR_DEPTH);
+        if (old.x & MIRROR_DEPTH) != 0u && old.y == g.y && abs(old_depth - expected) <= 0.0025 * expected {
+            let saved = textureLoad(previous_signal, q, 0);
+            if saved.a >= 1.0 {
+                count += min(saved.a, 7.0);
+                color = mix(color, clamp(saved.rgb, low, high), 1.0 - 1.0 / count);
+            }
+        }
+    }
+    textureStore(signal, id, vec4f(color, count));
+}
+
 @compute @workgroup_size(8, 8)
 fn reconstruct(@builtin(global_invocation_id) id: vec3u) {
     let size = vec2f(textureDimensions(signal));
@@ -117,7 +178,12 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3u) {
     let pixel = offset + id.xy;
     let depth = textureLoad(depths, pixel, 0);
     let surface = textureLoad(surfaces, pixel, 0);
-    let raw = textureLoad(hdr, pixel).rgb / view.exposure;
+    let measured = textureLoad(hdr, pixel).rgb / view.exposure;
+    if (flags & 0x08000000u) != 0u && depth > 0.0 && !hidden(id.xy) && mirror_pixel(surface) {
+        filter_mirror(id.xy, surface, measured);
+        return;
+    }
+    let raw = max(measured - rgb9e5_to_vec3_(surface.g), vec3f(0.0));
     let roughness = unpack4x8unorm(surface.r).a;
     let slope = roughness * roughness;
     // A new history draws over a larger part of the projected rough lobe.
@@ -128,7 +194,7 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3u) {
         select(0.18, 0.125, established) * slope * abs(view.clip_from_view[1][1]) * size.y);
     // No primary surface guides exist for sky. Emission and sharp reflections
     // retain their measured native texture and silhouette.
-    if depth == 0.0 || hidden(id.xy) || surface.g != 0u || radius < 1.5 || slope <= 0.0225
+    if depth == 0.0 || hidden(id.xy) || radius < 1.5 || slope <= 0.0225
         || !all(raw >= vec3f(0.0)) || !all(raw < vec3f(65000.0)) {
         textureStore(signal, id.xy, vec4f(0.0));
         textureStore(guides, id.xy, vec4u(0u));
@@ -157,14 +223,14 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3u) {
         if hidden(vec2u(q)) { continue; }
         let sample_pixel = offset + vec2u(q);
         let other = textureLoad(surfaces, sample_pixel, 0);
-        if other.r != surface.r || other.b != surface.b || other.g != 0u || (other.a >> 24u) != (surface.a >> 24u) { continue; }
+        if other.r != surface.r || other.b != surface.b || (other.a >> 24u) != (surface.a >> 24u) { continue; }
         let d = textureLoad(depths, sample_pixel, 0);
         if d == 0.0 { continue; }
         let point = reconstruct_world_position(vec2u(q), d, size, view.world_from_clip);
         if abs(dot(point - position, footprint.plane_normal)) > plane_tolerance { continue; }
         let angle = length(camera_outgoing(point, view.view_from_world, view.clip_from_view) - wo) + 2.0 * length(normal_of(other.a) - normal);
         let weight = (1.0 - 0.75 * r2) * saturate(1.0 - angle / slope);
-        let sample_rgb = textureLoad(hdr, sample_pixel).rgb / view.exposure;
+        let sample_rgb = max(textureLoad(hdr, sample_pixel).rgb / view.exposure - rgb9e5_to_vec3_(other.g), vec3f(0.0));
         if !all(sample_rgb >= vec3f(0.0)) || !all(sample_rgb < vec3f(65000.0)) { continue; }
         let y = log_luma(sample_rgb);
         sum += weight * sample_rgb;
@@ -183,7 +249,7 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3u) {
                 guide = textureLoad(previous_guides, q, 0);
             }
             let saved = textureLoad(previous_signal, q, 0);
-            if guide.x != 0u && guide.y == key && saved.a >= 1.0 {
+            if guide.x != 0u && (guide.x & MIRROR_DEPTH) == 0u && guide.y == key && saved.a >= 1.0 {
                 let old_point = reconstruct_world_position(vec2u(q), bitcast<f32>(guide.x), size, previous.world_from_clip);
                 let old_wo = camera_outgoing(old_point, previous.view_from_world, previous.clip_from_view);
                 let angle = length(old_wo - wo) + 2.0 * length(normal_of(guide.z) - normal);
@@ -221,5 +287,7 @@ fn publish(@builtin(global_invocation_id) id: vec3u) {
     if value.a == 0.0 { return; }
     let pixel = vec2u(view.main_pass_viewport.xy) + id.xy;
     let measured = textureLoad(hdr,pixel);
-    textureStore(hdr,pixel,vec4f(value.rgb * view.exposure,measured.a));
+    let surface = textureLoad(surfaces, pixel, 0);
+    let emission = select(rgb9e5_to_vec3_(surface.g), vec3f(0.0), mirror_pixel(surface));
+    textureStore(hdr,pixel,vec4f((value.rgb + emission) * view.exposure,measured.a));
 }

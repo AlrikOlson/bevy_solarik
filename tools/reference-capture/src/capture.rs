@@ -72,6 +72,10 @@ mod viewport_tests;
 mod material_stream_tests;
 
 #[cfg(test)]
+#[path = "mirror_tests.rs"]
+mod mirror_tests;
+
+#[cfg(test)]
 #[path = "material_approach_tests.rs"]
 mod material_approach_tests;
 
@@ -513,6 +517,7 @@ impl Renderer {
         let mut pixels = Vec::<[f32; 4]>::new();
         let mut count = 0;
         let mut elapsed_gpu_ms = 0.0;
+        let mut elapsed_frame_ms = 0.0;
         let mut idle_frames = 0;
         while idle_frames < 240 {
             if run.mode == Mode::Realtime {
@@ -543,6 +548,7 @@ impl Renderer {
             }
             idle_frames = 0;
             count = n;
+            elapsed_frame_ms += elapsed;
             frame_ms.push(elapsed);
             if let (Some(timer), Some(times)) = (&self.timer, &mut lighting_gpu_ms) {
                 if let Some(ms) = timer.milliseconds(&self.device, &self.queue)? {
@@ -557,9 +563,10 @@ impl Renderer {
             let complete = match budget {
                 SamplingBudget::Samples(target) => count == target,
                 SamplingBudget::LightingMilliseconds(target) => elapsed_gpu_ms >= target,
+                SamplingBudget::FrameMilliseconds(target) => elapsed_frame_ms >= target,
             };
             if !complete && count == 65_536 {
-                return Err("GPU budget exceeds 65,536 samples per seed".into());
+                return Err("time budget exceeds 65,536 samples per seed".into());
             }
             match run.mode {
                 Mode::Reference if complete => pixels = self.linear_frame(run, count)?,

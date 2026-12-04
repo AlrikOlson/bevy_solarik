@@ -576,7 +576,8 @@ fn resolve_ray_hit_full(ray_hit: SceneHit) -> ResolvedRayHitFull {
 // Unknown tags never address triangle or material storage.
 // This scene-level policy must include every representation when coarse events publish.
 fn scene_requires_ordered_transport() -> bool {
-    return (sky_light.material_transport_flags & (MATERIAL_FLAG_ALPHA_BLEND | MATERIAL_FLAG_DIFFUSE_BLEND)) != 0u;
+@if(OPAQUE_TRANSPORT) { return false; }
+@if(!OPAQUE_TRANSPORT) { return (sky_light.material_transport_flags & (MATERIAL_FLAG_ALPHA_BLEND | MATERIAL_FLAG_DIFFUSE_BLEND)) != 0u; }
 }
 fn scene_hit_material(ray_hit: SceneHit) -> Material {
     if scene_hit_is_coarse(ray_hit) {

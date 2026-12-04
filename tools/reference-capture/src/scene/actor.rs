@@ -175,7 +175,7 @@ fn prop(
     entity
 }
 
-pub(super) fn setup(world: &mut World, baked: bool) -> Result<()> {
+pub(super) fn setup(world: &mut World, bake_through: Option<u32>) -> Result<()> {
     let clay = material(world, [0.87, 0.52, 0.32], 0.48, 0.0);
     let wool = material(world, [0.12, 0.51, 0.57], 0.76, 0.0);
     let white = material(world, [1.0; 3], 0.72, 0.0);
@@ -365,11 +365,11 @@ pub(super) fn setup(world: &mut World, baked: bool) -> Result<()> {
         rest: [head_source, sleeve_source],
         baked: Vec::new(),
     });
-    if baked {
+    if let Some(last) = bake_through {
         world.entity_mut(head).remove::<MeshMorphWeights>();
         world.entity_mut(sleeve).remove::<SkinnedMesh>();
-        let mut poses = Vec::with_capacity(121);
-        for frame in 0..=120 {
+        let mut poses = Vec::with_capacity(last as usize + 1);
+        for frame in 0..=last {
             let pair =
                 control(world, frame)?.map(|mesh| world.resource_mut::<Assets<Mesh>>().add(mesh));
             if let Some(ready) =

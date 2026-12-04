@@ -41,9 +41,11 @@ pub(super) fn lighting_cell_width(projection: Mat4, height: u32) -> u32 {
         return 1;
     }
     let angle = 2.0 / (projection.y_axis.y.abs() * height as f32);
-    if angle <= 0.00065 {
+    if angle <= 0.00085 {
         4
-    } else if angle <= 0.0012 {
+    } else if angle <= 0.001 {
+        3
+    } else if angle <= 0.00125 {
         2
     } else {
         1
@@ -79,6 +81,31 @@ pub(super) struct History {
 }
 
 impl History {
+    pub(super) fn mirror_frames(
+        &self,
+        frame: u32,
+    ) -> (&TextureView, &TextureView, &TextureView, bool) {
+        let last = self.last.load(Ordering::Relaxed);
+        let index = (last & 1) as usize;
+        (
+            &self.frames[index].guides,
+            &self.frames[index].signal,
+            &self.frames[1 - index].signal,
+            last != 0 && (last >> 1) as u32 == frame.wrapping_sub(1),
+        )
+    }
+
+    pub(super) fn next_guides(&self) -> &TextureView {
+        let last = self.last.load(Ordering::Relaxed);
+        &self.frames[1 - (last & 1) as usize].guides
+    }
+
+    #[cfg(feature = "graphics_debug")]
+    pub(super) fn guides(&self) -> Option<&TextureView> {
+        let last = self.last.load(Ordering::Relaxed);
+        (self.enabled && last != 0).then(|| &self.frames[(last & 1) as usize].guides)
+    }
+
     pub(super) fn sampling_map(&self, device: &RenderDevice) -> &TextureView {
         self.sampling_map.get_or_init(|| {
             device
@@ -228,7 +255,7 @@ impl Pipelines {
                     texture_2d(TextureSampleType::Float { filterable: false }),
                     texture_2d(TextureSampleType::Uint),
                     texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::ReadWrite),
-                    texture_storage_2d(TextureFormat::Rgba32Uint, StorageTextureAccess::WriteOnly),
+                    texture_storage_2d(TextureFormat::Rgba32Uint, StorageTextureAccess::ReadWrite),
                     uniform_buffer::<ViewUniform>(true),
                     uniform_buffer::<PreviousViewData>(true),
                     texture_2d(TextureSampleType::Uint),
@@ -296,7 +323,9 @@ impl Pipelines {
             )),
         );
         let consecutive = last != 0 && (last >> 1) as u32 == inputs.frame.wrapping_sub(1);
-        let history_valid = u32::from(consecutive && !inputs.reset) | inputs.flags;
+        let history_valid = inputs.flags
+            | u32::from(consecutive && !inputs.reset)
+            | (u32::from(consecutive && inputs.mirror_motion) << 1);
         for pipeline in pipelines {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &bind, &inputs.offsets);
@@ -325,4 +354,5 @@ pub(super) struct Inputs<'a> {
     pub offsets: [u32; 2],
     pub frame: u32,
     pub reset: bool,
+    pub mirror_motion: bool,
 }

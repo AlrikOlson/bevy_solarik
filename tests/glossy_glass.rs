@@ -95,10 +95,12 @@ fn glossy_glass_gpu() {
                 ),
                 ("chain cap", [1.0; 4], [0.5, 0.5, 33.0, 0.001], [0.0; 3]),
                 (
-                    "transmission retains ReSTIR emission ownership",
+                    "straight transmission retains the competing emitter PDF",
                     [1.0; 4],
                     [0.5, 0.5, 1.0, 0.1],
-                    [0.0; 3],
+                    // The pane transmits with probability 12/13. Equal incoming
+                    // BSDF and light PDFs give a power weight of 12² / (12² + 13²).
+                    [144.0 / 313.0; 3],
                 ),
                 (
                     "delta reflection clears ReSTIR emission ownership",

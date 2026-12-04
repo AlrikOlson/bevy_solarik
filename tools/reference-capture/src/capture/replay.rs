@@ -4,7 +4,7 @@ use bevy::{mesh::VertexAttributeValues, prelude::*};
 use serde_json::{Value, json};
 use solarik_reference::{
     device_allocation,
-    scene::{Subject, actor, kitchen},
+    scene::{Subject, actor, kitchen, mirrors},
 };
 use std::{
     fs,
@@ -24,7 +24,14 @@ const ACTOR_POSES: [(&str, u32); 4] = [
     ("both", 90),
 ];
 fn poses(subject: Subject) -> &'static [(&'static str, u32); 4] {
-    if subject == Subject::Kitchen {
+    if subject == Subject::Mirrors {
+        &[
+            ("rest", 0),
+            ("parallel", 30),
+            ("tilted", 60),
+            ("return", 120),
+        ]
+    } else if subject == Subject::Kitchen {
         &KITCHEN_POSES
     } else {
         &ACTOR_POSES
@@ -72,7 +79,7 @@ pub(crate) fn export_poses(subject: Subject, size: UVec2, out: &Path) -> Result<
     }
     solarik_reference::scene::setup(&mut world, subject)?;
     let mut trajectory = Vec::new();
-    let mut deformation = (subject != Subject::Kitchen)
+    let mut deformation = matches!(subject, Subject::Actor | Subject::ActorBaked)
         .then(|| fs::File::create(out.join("actor-vertices.f32le")).map(BufWriter::new))
         .transpose()?;
     for frame in 0..FRAMES {
@@ -93,7 +100,10 @@ pub(crate) fn export_poses(subject: Subject, size: UVec2, out: &Path) -> Result<
         let transforms: serde_json::Map<_, _> = world
             .query::<(&Name, &Transform)>()
             .iter(&world)
-            .filter(|(name, _)| matches!(name.as_str(), "Tumbler" | "Water" | "Copper spoon"))
+            .filter(|(name, _)| {
+                subject == Subject::Mirrors
+                    || matches!(name.as_str(), "Tumbler" | "Water" | "Copper spoon")
+            })
             .map(|(name, transform)| {
                 (
                     name.to_string(),
@@ -101,10 +111,17 @@ pub(crate) fn export_poses(subject: Subject, size: UVec2, out: &Path) -> Result<
                 )
             })
             .collect();
-        trajectory.push(
-            json!({"frame":frame, "world_from_camera":camera.to_matrix().to_cols_array_2d(),
-                               "world_from_local":transforms}),
-        );
+        let mut record = json!({"frame":frame, "world_from_camera":camera.to_matrix().to_cols_array_2d(),
+                               "world_from_local":transforms});
+        if subject == Subject::Mirrors {
+            let (eye, target, _) = mirrors::camera(frame, true);
+            let other = Transform::from_translation(eye).looking_at(target, Vec3::Y);
+            record["world_from_cameras"] = json!([
+                camera.to_matrix().to_cols_array_2d(),
+                other.to_matrix().to_cols_array_2d()
+            ]);
+        }
+        trajectory.push(record);
         if let Some(&(name, _)) = poses(subject).iter().find(|&&(_, pose)| pose == frame) {
             export_scene(
                 &mut world,
@@ -127,6 +144,11 @@ pub(crate) fn export_poses(subject: Subject, size: UVec2, out: &Path) -> Result<
 }
 
 fn apply_pose(world: &mut World, subject: Subject, frame: u32) -> Result<Transform> {
+    if subject == Subject::Mirrors {
+        mirrors::animate(world, frame);
+        let (eye, target, _) = mirrors::camera(frame, false);
+        return Ok(Transform::from_translation(eye).looking_at(target, Vec3::Y));
+    }
     if subject != Subject::Kitchen {
         actor::seek(world, actor::pose_time(frame))?;
         return Ok(actor::camera_pose(frame));

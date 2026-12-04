@@ -16,7 +16,8 @@ fn outward_normal(slot: u32, primitive: u32) -> vec3f {
 }
 
 fn scene_has_solid_media() -> bool {
-    return (sky_light.material_transport_flags & MATERIAL_FLAG_SOLID_DIELECTRIC) != 0u;
+@if(OPAQUE_TRANSPORT) { return false; }
+@if(!OPAQUE_TRANSPORT) { return (sky_light.material_transport_flags & MATERIAL_FLAG_SOLID_DIELECTRIC) != 0u; }
 }
 
 // A conservative world bound is published with the same revision as the TLAS.
@@ -41,7 +42,8 @@ fn may_hit_primary_glass(origin: vec3f, direction: vec3f, limit: f32) -> bool {
 // One query sees both sides of a touching wall. The BLAS front-face bit
 // follows the authored winding in object space, including mirrored instances.
 fn medium_at(position: vec3f) -> vec4f {
-    return medium_along(position, normalize(vec3f(0.368252, 0.881293, 0.296994)));
+@if(OPAQUE_TRANSPORT) { return AIR; }
+@if(!OPAQUE_TRANSPORT) { return medium_along(position, normalize(vec3f(0.368252, 0.881293, 0.296994))); }
 }
 
 fn medium_along(position: vec3f, probe: vec3f) -> vec4f {

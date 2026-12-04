@@ -26,6 +26,7 @@ impl TransportCounts {
 pub(super) struct PreparedSources {
     // Delta removal counters are valid only if every prior input was published.
     pub(super) complete: bool,
+    pub(super) mirror_count: usize,
     pub(super) shadow_only: HashSet<u32>,
     pub(super) meshes: HashMap<AssetId<Mesh>, GpuInstanceGeometryIds>,
     pub(super) vertex_buffers: HashMap<BufferId, u32>,
@@ -42,6 +43,7 @@ struct Row {
 }
 struct Delta {
     rows: Vec<Row>,
+    mirror_count: usize,
     transport: TransportCounts,
 }
 fn simple_material(material: &GpuMaterial) -> bool {
@@ -62,6 +64,7 @@ fn preflight(
     let storage = &cache.storage;
     let mut transport = cache.prepared.transport.clone();
     let mut shadow_count = cache.prepared.shadow_only.len();
+    let mut mirror_count = cache.prepared.mirror_count;
     let mut visited: HashSet<u32> = HashSet::default();
     for &index in dirty.iter().chain(removed) {
         if !visited.insert(index) {
@@ -77,6 +80,9 @@ fn preflight(
                 return None;
             }
             transport.remove(material.flags)?;
+            mirror_count = mirror_count.checked_sub(usize::from(
+                material.mirror_candidate(cache.prepared.shadow_only.contains(&index)),
+            ))?;
         }
     }
     let rows = dirty
@@ -93,6 +99,7 @@ fn preflight(
                 return None;
             }
             transport.add(gpu.flags);
+            mirror_count += usize::from(gpu.mirror_candidate(input.shadow_only));
             shadow_count += usize::from(input.shadow_only);
             Some(Row {
                 slot,
@@ -110,7 +117,11 @@ fn preflight(
     {
         return None;
     }
-    Some(Delta { rows, transport })
+    Some(Delta {
+        rows,
+        transport,
+        mirror_count,
+    })
 }
 pub(super) fn try_publish(
     cache: &mut SceneCache,
@@ -312,6 +323,8 @@ pub(super) fn try_publish(
         }
     }
     prepared.transport = delta.transport;
+    prepared.mirror_count = delta.mirror_count;
+    bindings.has_mirror_material = delta.mirror_count != 0;
     if let Some(refreshed) = refreshed {
         prepared.meshes = refreshed;
     }
@@ -539,6 +552,24 @@ mod tests {
             }
             assert_eq!(delta.transport, cache.prepared.transport);
         }
+    }
+
+    #[test]
+    fn delta_tracks_visible_mirrors_when_materials_change_or_retire() {
+        let (mut cache, dirty) = fixture();
+        let mut mirror = cache.storage.materials.get()[0];
+        mirror.metallic = 1.0;
+        cache.storage.materials.get_mut().push(mirror);
+        *cache.prepared.materials.values_mut().next().unwrap() = 1;
+        let delta = preflight(&cache, &dirty, &[], |_| true, |_| true).unwrap();
+        assert_eq!(delta.mirror_count, dirty.len());
+        cache.prepared.mirror_count = delta.mirror_count;
+        for &slot in &dirty {
+            cache.storage.material_ids.get_mut()[slot as usize] = 1;
+        }
+        *cache.prepared.materials.values_mut().next().unwrap() = 0;
+        let delta = preflight(&cache, &dirty[1..], &dirty[..1], |_| true, |_| true).unwrap();
+        assert_eq!(delta.mirror_count, 0);
     }
 
     #[test]

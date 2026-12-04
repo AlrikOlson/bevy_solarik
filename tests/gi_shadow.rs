@@ -134,6 +134,11 @@ fn gi_shadow_gpu() {
                 (samples[2][0] - 2.0).abs() < 2e-4,
                 "UCW changed: {samples:?}"
             );
+            assert_eq!(
+                samples[2][3],
+                tint[3] + 1.0,
+                "one visibility decision per receiver"
+            );
             for value in &samples[1][..3] {
                 assert!((*value - 1.0).abs() < 2e-4, "endpoint changed: {samples:?}");
             }

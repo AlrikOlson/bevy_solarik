@@ -9,8 +9,10 @@ struct Reservoir {
 struct ReservoirMergeResult { merged_reservoir:Reservoir, selected_sample_radiance:vec3<f32>, wi:vec3<f32> }
 fn rand_f(rng:ptr<function,u32>)->f32 { *rng+=1u; return 0.25; }
 fn luminance(v:vec3<f32>)->f32 { return dot(v,vec3(0.2126,0.7152,0.0722)); }
-fn trace_point_visibility(p:vec3<f32>,l:vec3<f32>)->f32 { return 1.0; }
-fn trace_shadow_transmission_impl(p:vec3<f32>,d:vec3<f32>,t:f32,c:bool)->vec4<f32> { return vec4(config[0].rgb,1.0); }
+var<private> visibility_checks: u32;
+fn scene_requires_ordered_transport() -> bool { return any(config[0].rgb != vec3f(config[0].r)); }
+fn trace_point_visibility(p:vec3<f32>,l:vec3<f32>)->f32 { visibility_checks += 1u; return 1.0; }
+fn trace_shadow_transmission_impl(p:vec3<f32>,d:vec3<f32>,t:f32,c:bool)->vec4<f32> { if c { visibility_checks += 1u; } return vec4(config[0].rgb,1.0); }
 @compute @workgroup_size(1)
 fn probe() {
  var rng=0u;
@@ -23,6 +25,5 @@ fn probe() {
  }
  output[0]=vec4(shade_gi_connection(p,n,r.sample_point_world_position,r.radiance,r.unbiased_contribution_weight),0.0);
  output[1]=vec4(r.radiance,0.0);
- output[2]=vec4(r.unbiased_contribution_weight,0.0,0.0,0.0);
+ output[2]=vec4(r.unbiased_contribution_weight,0.0,0.0,f32(visibility_checks));
 }
-

@@ -75,6 +75,7 @@ def volume(item, verts, faces, normals):
 
 def build(data, no_media=False):
     water = next((it for it in data["objects"] if it["name"] == "Water"), None)
+    mirrors = any(it["name"] == "Rear mirror" for it in data["objects"])
     if water:
         water_matrix = Matrix(water["world_from_local"]).transposed()
         top = max((water_matrix @ Vector(v)).y for v in water["positions"])
@@ -88,7 +89,7 @@ def build(data, no_media=False):
         normals = [(normal_matrix @ Vector(n)).normalized() for n in item["normals"]]
         faces = item["triangles"]
         if not item["transmission"]:
-            moving_part = item["name"] in ("Face", "Right sleeve", "Moving shutter") and water is None
+            moving_part = mirrors or (item["name"] in ("Face", "Right sleeve", "Moving shutter") and water is None)
             if moving_part:
                 verts, normals = item["positions"], item["normals"]
             obj = mesh_object(item["name"], verts, faces, diffuse_or_metal(item))
@@ -311,7 +312,18 @@ def render_motion(args, data, scene, devices):
     expected = 120 if arcade else 121
     if [f["frame"] for f in frames] != list(range(expected)):
         raise ValueError(f"expected all {expected} authored game poses")
-    if arcade:
+    mirror_room = "world_from_cameras" in frames[0]
+    cameras = [scene.camera]
+    if mirror_room:
+        other = scene.camera.copy()
+        scene.collection.objects.link(other)
+        cameras.append(other)
+        objects = {obj["name"]: bpy.data.objects[obj["name"]] for obj in data["objects"]}
+        def apply(record):
+            for name, obj in objects.items():
+                obj.matrix_world = Matrix(record["world_from_local"][name]).transposed()
+        samples = ()
+    elif arcade:
         shutter = bpy.data.objects["Moving shutter"]
         def apply(record):
             shutter.matrix_world = Matrix(record["world_from_local"]["Moving shutter"]).transposed()
@@ -324,16 +336,21 @@ def render_motion(args, data, scene, devices):
     args.output.mkdir(parents=True)
     allocated = metal_allocation(args.device)
     start = time.perf_counter()
-    bpy.ops.render.render(write_still=False)
+    for camera in cameras:
+        scene.camera = camera
+        bpy.ops.render.render(write_still=False)
     warm_ms = 1000 * (time.perf_counter() - start)
     measured = []
     for record in frames:
         start = time.perf_counter()
         frame = record["frame"]
-        scene.camera.matrix_world = Matrix(record["world_from_camera"]).transposed()
         apply(record)
         scene.cycles.seed = args.seed + frame
-        bpy.ops.render.render(write_still=False)
+        poses = record.get("world_from_cameras", [record["world_from_camera"]])
+        for camera, pose in zip(cameras, poses, strict=True):
+            camera.matrix_world = Matrix(pose).transposed()
+            scene.camera = camera
+            bpy.ops.render.render(write_still=False)
         elapsed = (time.perf_counter() - start) * 1000
         measured.append({"frame": frame, "frame_ms": elapsed, "device_bytes": allocated()})
         if frame in samples:
@@ -344,7 +361,7 @@ def render_motion(args, data, scene, devices):
         "renderer": "Blender Cycles", "version": bpy.app.version_string, "devices": devices,
         "samples_per_frame": args.samples, "seed": args.seed,
         "dimensions": [scene.render.resolution_x, scene.render.resolution_y],
-        "warmup_frame_ms": warm_ms, "frames": measured, "peak_device_bytes": max(memory, default=None),
+        "views": len(cameras), "warmup_frame_ms": warm_ms, "frames": measured, "peak_device_bytes": max(memory, default=None),
         "frame_ms_p50": times[math.ceil(len(times)*.50)-1], "frame_ms_p95": times[math.ceil(len(times)*.95)-1],
         "frame_ms_p99": times[math.ceil(len(times)*.99)-1],
         "timing": "Pose edit, dependency graph update, scene synchronization, and completed Cycles image. Persistent data on. Memory queries and EXR writes excluded.",

@@ -55,7 +55,7 @@ fn compatible(pixel: vec2u, anchor: vec2u) -> bool {
     let surface = textureLoad(gbuffer, p, 0);
     let other = textureLoad(gbuffer, a, 0);
     let slope = pow(unpack4x8unorm(surface.r).a, 2.0);
-    if slope <= 0.0225 || surface.g != 0u || other.g != 0u || surface.r != other.r || surface.b != other.b
+    if slope <= 0.0225 || surface.r != other.r || surface.b != other.b
         || (surface.a >> 24u) != (other.a >> 24u) || (surface.a & 0x38000000u) != 0u { return false; }
     let depth = textureLoad(depth_buffer, p, 0);
     let other_depth = textureLoad(depth_buffer, a, 0);
@@ -84,7 +84,7 @@ fn compatible(pixel: vec2u, anchor: vec2u) -> bool {
     let preceding = textureLoad(gbuffer, q, 0);
     let preceding_depth = textureLoad(depth_buffer, q, 0);
     if preceding_depth == 0.0 || preceding.r != surface.r || preceding.b != surface.b
-        || preceding.g != surface.g || (preceding.a >> 24u) != (surface.a >> 24u) { return false; }
+        || (preceding.a >> 24u) != (surface.a >> 24u) { return false; }
     let prediction = 2.0 * depth - preceding_depth;
     if prediction <= 0.0 { return false; }
     let plane_point = reconstruct_world_position(anchor, prediction, size, view.world_from_clip);
@@ -121,6 +121,8 @@ fn classify(pixel: vec2u, size: vec2u, stride: u32, phase: vec2u) -> u32 {
     if raster_hidden(pixel, constants.reset) || textureLoad(depth_buffer, p, 0) == 0.0 || absorbing {
         return NO_SCATTERING_SAMPLE;
     }
+    // A sharp lobe owns its native sample; none of the coarse anchors can serve it.
+    if (material.r >> 24u) <= 38u { return 0u; }
     var address = coarse_source(pixel, stride, phase, size);
     if address == 0u && stride >= 4u {
         let fine = stride / 2u;
@@ -175,6 +177,14 @@ fn publish_samples(@builtin(global_invocation_id) id: vec3u) {
     }
     retain_sample_address(id.xy, address);
     // Every donor shaded itself. Only other pixels are written in this dispatch.
-    let light = textureLoad(view_output, attachment_pixel(address_pixel(address)));
-    textureStore(view_output, attachment_pixel(id.xy), light);
+    let receiver = attachment_pixel(id.xy);
+    let donor = attachment_pixel(address_pixel(address));
+    var light = textureLoad(view_output, donor);
+    let emission = textureLoad(gbuffer, receiver, 0).g;
+    let donor_emission = textureLoad(gbuffer, donor, 0).g;
+    if emission != donor_emission {
+        let scattering = max(light.rgb - view.exposure * rgb9e5_to_vec3_(donor_emission), vec3f(0.0));
+        light = vec4f(scattering + view.exposure * rgb9e5_to_vec3_(emission), light.a);
+    }
+    textureStore(view_output, receiver, light);
 }

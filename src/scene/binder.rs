@@ -122,15 +122,18 @@ pub struct RaytracingSceneBindings {
     pub(crate) glass_entities: HashSet<Entity>,
     /// The published triangles all have full coverage; no any-hit material tests.
     full_coverage_triangles: bool,
+    opaque_transport: bool,
     untextured_materials: bool,
     /// Whether this frame's TLAS contains explicitly transmissive foliage.
     pub(crate) has_foliage: bool,
+    pub(crate) has_mirror_material: bool,
     pub(crate) has_canopy: bool,
     /// Region about the render origin untouched by this frame's geometry.
     /// Infinity means unchanged; zero means unknown or global lighting change.
     pub(crate) history_stable_radius: f32,
     pub(crate) history_generation: u64,
     pub(crate) history_regional: bool,
+    pub(crate) history_motion_only: bool,
     history_regions: StorageBuffer<Vec<Vec4>>,
     previous_frame_light_entities: Vec<SceneInstance>,
     settle_light_history: bool,
@@ -145,11 +148,20 @@ pub(crate) enum RaySceneVariant {
     MaskedTriangles,
     FullCoverage,
     UntexturedTriangles,
+    OpaqueMasked,
+    OpaqueFullCoverage,
+    OpaqueUntextured,
 }
 
 impl RaySceneVariant {
     pub(crate) fn full_coverage(self) -> bool {
-        matches!(self, Self::FullCoverage | Self::UntexturedTriangles)
+        matches!(
+            self,
+            Self::FullCoverage
+                | Self::UntexturedTriangles
+                | Self::OpaqueFullCoverage
+                | Self::OpaqueUntextured
+        )
     }
 }
 
@@ -157,12 +169,19 @@ impl RaytracingSceneBindings {
     pub(crate) fn shader_variant(&self) -> RaySceneVariant {
         if self.has_canopy {
             RaySceneVariant::General
-        } else if !self.full_coverage_triangles {
-            RaySceneVariant::MaskedTriangles
-        } else if self.untextured_materials {
-            RaySceneVariant::UntexturedTriangles
         } else {
-            RaySceneVariant::FullCoverage
+            match (
+                self.full_coverage_triangles,
+                self.untextured_materials,
+                self.opaque_transport,
+            ) {
+                (false, _, true) => RaySceneVariant::OpaqueMasked,
+                (false, _, false) => RaySceneVariant::MaskedTriangles,
+                (true, true, true) => RaySceneVariant::OpaqueUntextured,
+                (true, true, false) => RaySceneVariant::UntexturedTriangles,
+                (true, false, true) => RaySceneVariant::OpaqueFullCoverage,
+                (true, false, false) => RaySceneVariant::FullCoverage,
+            }
         }
     }
 }
@@ -176,6 +195,7 @@ pub(crate) struct SceneCache {
     instance_inputs: Vec<Option<RayInstanceInput>>,
     input_roots: super::input_roots::InputRoots,
     history_stable_radius: f32,
+    motion_only: bool,
     regions: super::history::Regions,
     dependencies: super::dependencies::Dependencies,
     blas_generation: u64,
@@ -276,6 +296,7 @@ fn update_instance_inputs(
         (cache.slots.finish(queue), cache.input_roots.len())
     };
     profile_inputs(roots.is_some(), roots_visited, visited);
+    cache.motion_only &= removed.is_empty();
     for slot in &removed {
         if let Some(old) = &cache.instance_inputs[slot.index as usize] {
             cache.regions.record(
@@ -313,6 +334,13 @@ fn update_input_history(
         .slots
         .get_part(input.entity)
         .and_then(|slot| cache.instance_inputs[slot.index as usize].as_ref());
+    cache.motion_only &= !changes.affects(input)
+        && previous_input.is_some_and(|old| {
+            old.entity == input.entity
+                && old.mesh == input.mesh
+                && old.material == input.material
+                && old.shadow_only == input.shadow_only
+        });
     // Previous-transform settling does not change an occluder.
     if changes.affects(input) || previous_input.is_none_or(|old| !same_occluder(old, input)) {
         if let Some(old) = previous_input {
@@ -492,6 +520,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         raytracing_scene_bindings.environment = None;
         raytracing_scene_bindings.glass_entities.clear();
         raytracing_scene_bindings.has_foliage = false;
+        raytracing_scene_bindings.has_mirror_material = false;
         #[cfg(feature = "graphics_debug")]
         {
             raytracing_scene_bindings.debug = Default::default();
@@ -633,6 +662,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
     } else {
         f32::INFINITY
     };
+    scene_cache.motion_only = !global_history_change && canopy.changed_bounds.is_empty();
     scene_cache.regions.clear(global_history_change);
     for &[min, max] in &canopy.changed_bounds {
         let bounds = super::history::Bounds::from_extents(min, max);
@@ -658,6 +688,8 @@ pub(crate) fn prepare_raytracing_scene_bindings(
     if scene_cache.history_stable_radius.is_finite() {
         raytracing_scene_bindings.history_stable_radius = scene_cache.history_stable_radius;
         raytracing_scene_bindings.history_regional = !scene_cache.regions.global;
+        raytracing_scene_bindings.history_motion_only =
+            scene_cache.motion_only && !scene_cache.regions.global;
         let packed = scene_cache.regions.packed();
         history_binding_changed =
             raytracing_scene_bindings.history_regions.get().len() != packed.len();
@@ -757,6 +789,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         raytracing_scene_bindings.debug = super::graphics_debug::SceneSnapshot::default();
     }
     raytracing_scene_bindings.has_foliage = false;
+    raytracing_scene_bindings.has_mirror_material = false;
 
     let mut this_frame_entity_to_light_id = HashMap::<SceneInstance, u32>::default();
     let previous_frame_light_entities =
@@ -1067,6 +1100,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         }
         material_transport_flags |= material.flags;
         prepared.transport.add(material.flags);
+        prepared.mirror_count += usize::from(material.mirror_candidate(input.shadow_only));
         raytracing_scene_bindings.has_foliage |= alpha_testing.0 && (material.flags >> 16) != 0;
         if !input.shadow_only && alpha_testing.0 && material.flags & COMPOSITED_MATERIALS != 0 {
             raytracing_scene_bindings
@@ -1173,6 +1207,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         "count",
     );
     bevy_render::diagnostic::profile_value("scene.publication_rows", instance_id as f64, "count");
+    raytracing_scene_bindings.has_mirror_material = prepared.mirror_count != 0;
     prepared.complete = instance_id as usize == instances_query.len();
     prepared.materials = material_id_map;
     prepared.meshes = mesh_sources
@@ -1431,6 +1466,8 @@ pub(crate) fn prepare_raytracing_scene_bindings(
             &fallback_texture.cube.sampler,
         ));
     raytracing_scene_bindings.untextured_materials = untextured_materials;
+    raytracing_scene_bindings.opaque_transport =
+        material_transport_flags & COMPOSITED_MATERIALS == 0;
     raytracing_scene_bindings.full_coverage_triangles = material_transport_flags
         & (MATERIAL_FLAG_ALPHA_MASK | MATERIAL_FLAG_ALPHA_BLEND | MATERIAL_FLAG_DIFFUSE_BLEND)
         == 0;
@@ -1564,11 +1601,14 @@ impl RaytracingSceneBindings {
             glass_entities: HashSet::default(),
             full_coverage_triangles: false,
             untextured_materials: false,
+            opaque_transport: false,
             has_foliage: false,
+            has_mirror_material: false,
             has_canopy: false,
             history_stable_radius: 0.0,
             history_generation: 0,
             history_regional: false,
+            history_motion_only: false,
             history_regions: StorageBuffer::default(),
         }
     }
@@ -1656,6 +1696,12 @@ const MATERIAL_FLAG_ALPHA_BLEND: u32 = 4;
 const MATERIAL_FLAG_DIFFUSE_BLEND: u32 = 16;
 const MATERIAL_FLAG_DOUBLE_SIDED: u32 = 8;
 const MATERIAL_FLAG_SOLID_DIELECTRIC: u32 = 64;
+impl GpuMaterial {
+    fn mirror_candidate(&self, shadow_only: bool) -> bool {
+        !shadow_only && self.metallic >= 254.5 / 255.0
+    }
+}
+
 const COMPOSITED_MATERIALS: u32 =
     MATERIAL_FLAG_ALPHA_BLEND | MATERIAL_FLAG_DIFFUSE_BLEND | MATERIAL_FLAG_SOLID_DIELECTRIC;
 

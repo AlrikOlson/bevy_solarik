@@ -1,7 +1,8 @@
 #[path = "shader_graph.rs"]
 mod shader_graph;
 use super::{
-    CACHE_BINDINGS, DIRECT_BINDINGS, INDIRECT_BINDINGS, PRIMARY_BINDINGS, VISIBILITY_BINDINGS,
+    CACHE_BINDINGS, DIRECT_BINDINGS, INDIRECT_BINDINGS, PRIMARY_BINDINGS, SPECULAR_BINDINGS,
+    VISIBILITY_BINDINGS,
 };
 use bevy_shader::ShaderDefVal;
 
@@ -22,7 +23,8 @@ fn every_lighting_entry_point_fits_its_view_layout() {
         ("world_cache_update", CACHE_BINDINGS),
         ("restir_di", DIRECT_BINDINGS),
         ("restir_gi", INDIRECT_BINDINGS),
-        ("specular_gi", INDIRECT_BINDINGS),
+        ("specular_gi", SPECULAR_BINDINGS),
+        ("mirror_visibility", super::MIRROR_BINDINGS),
         ("opaque_filter", &[][..]),
         ("opaque_sampling", &[0, 7, 8, 10, 12, 25, 27, 28][..]),
         ("camera_visibility", VISIBILITY_BINDINGS),
@@ -52,6 +54,16 @@ fn every_lighting_entry_point_fits_its_view_layout() {
                         "REGIONAL_HISTORY",
                         "ADAPTIVE_CACHE_BUDGET",
                         "DLSS_RR_GUIDE_BUFFERS",
+                    ]
+                    .map(Into::into),
+                );
+            }
+            if stage == "specular_gi" && !extended {
+                defs.extend(
+                    [
+                        "NATIVE_MIRROR_SAMPLING",
+                        "OPAQUE_TRANSPORT",
+                        "TRIANGLES_ONLY",
                     ]
                     .map(Into::into),
                 );

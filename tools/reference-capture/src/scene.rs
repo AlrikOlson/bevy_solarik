@@ -1,6 +1,7 @@
 pub mod actor;
 pub mod arcade;
 pub mod kitchen;
+pub mod mirrors;
 mod vanity;
 
 use super::Result;
@@ -27,6 +28,7 @@ pub enum Subject {
     KitchenCounter,
     Actor,
     ActorBaked,
+    Mirrors,
 }
 
 impl Subject {
@@ -39,6 +41,7 @@ impl Subject {
             Self::Kitchen => "kitchen",
             Self::KitchenPanes => "kitchen-panes",
             Self::KitchenCounter => "kitchen-counter",
+            Self::Mirrors => "mirrors",
             Self::Actor => "actor",
             Self::ActorBaked => "actor-baked",
         }
@@ -50,6 +53,7 @@ impl Subject {
                 let pose = arcade::camera(0);
                 (pose.translation, pose.translation + *pose.forward(), 54.0)
             }
+            Self::Mirrors => mirrors::camera(0, false),
             Self::Calibration => (Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO, 45.0),
             Self::Actor | Self::ActorBaked => actor::camera(),
             Self::Kitchen | Self::KitchenPanes | Self::KitchenCounter => kitchen::camera(0.0),
@@ -136,8 +140,9 @@ pub fn setup(world: &mut World, subject: Subject) -> Result<usize> {
         Subject::Desk => desk(world)?,
         Subject::Arcade => arcade::setup(world)?,
         Subject::Actor | Subject::ActorBaked => {
-            actor::setup(world, subject == Subject::ActorBaked)?
+            actor::setup(world, (subject == Subject::ActorBaked).then_some(120))?
         }
+        Subject::Mirrors => mirrors::setup(world)?,
         Subject::Vanity => vanity::setup(world)?,
         Subject::Kitchen | Subject::KitchenPanes | Subject::KitchenCounter => {
             kitchen::setup(world, subject)?;

@@ -99,6 +99,8 @@ impl Plugin for SolarikLightingPlugin {
         embedded_asset!(app, "restir_gi.wesl");
         load_shader_library!(app, "sky_sampling.wesl");
         embedded_asset!(app, "sky_update.wesl");
+        load_shader_library!(app, "mirror_motion.wesl");
+        embedded_asset!(app, "mirror_visibility.wesl");
         load_shader_library!(app, "specular_gi.wesl");
         load_shader_library!(app, "optical_denoise.wesl");
         load_shader_library!(app, "opaque_sampling.wesl");

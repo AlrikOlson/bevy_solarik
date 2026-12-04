@@ -3,7 +3,7 @@
 import bevy_solarik::realtime::realtime_bindings::sky_changed;
 @if(UNTEXTURED_TRIANGLES) import bevy_solarik::scene::raytracing_scene_bindings::{constant_absorber, scene_hit_material};
 import bevy_solarik::realtime::opaque_sampling::{shading_pixel, spatial_source};
-import bevy_solarik::realtime::gbuffer_utils::previous_sample_pixel;
+import bevy_solarik::realtime::gbuffer_utils::{mirror_pixel, previous_sample_pixel};
 import bevy_solarik::realtime::camera_visibility::raster_hidden;
 import bevy_solarik::scene::brdf::has_zero_scattering;
 import bevy_solarik::filtered_canopy_scene::forest_set_seed;
@@ -16,7 +16,7 @@ import bevy_pbr::render::utils::rand_f;
 import bevy_pbr::render::utils::sample_disk;
 import bevy_render::maths::PI;
 import bevy_render::view::View;
-import bevy_solarik::scene::brdf::evaluate_diffuse_brdf;
+import bevy_solarik::scene::brdf::{evaluate_diffuse_brdf, evaluate_specular_brdf};
 import bevy_solarik::realtime::surface_path::shade_surface_scattering;
 import bevy_solarik::realtime::sky_sampling::sample_sky_mixture;
 import bevy_solarik::realtime::gbuffer_utils::{gpixel_resolve, camera_outgoing};
@@ -77,7 +77,9 @@ fn initial_and_temporal(@builtin(global_invocation_id) dispatch: vec3<u32>) {
         gi_reservoirs_b[pixel_index] = empty_reservoir();
         return;
     }
-    let surface = gpixel_resolve(textureLoad(gbuffer, attachment_pixel(global_id.xy), 0), depth, global_id.xy, view.main_pass_viewport.zw, view.world_from_clip);
+    let packed = textureLoad(gbuffer, attachment_pixel(global_id.xy), 0);
+    if mirror_pixel(packed) { return; }
+    let surface = gpixel_resolve(packed, depth, global_id.xy, view.main_pass_viewport.zw, view.world_from_clip);
     if has_zero_scattering(surface.material) || (surface.material.metallic > 0.9999 && surface.material.roughness <= DIFFUSE_GI_REUSE_ROUGHNESS_THRESHOLD) {
         gi_reservoirs_b[pixel_index] = empty_reservoir();
         return;
@@ -103,6 +105,11 @@ fn spatial_and_shade(@builtin(global_invocation_id) dispatch: vec3<u32>) {
     let depth = textureLoad(depth_buffer, attachment_pixel(global_id.xy), 0);
     let packed_surface = textureLoad(gbuffer, attachment_pixel(global_id.xy), 0);
     let visible_depth = select(depth, 0.0, raster_hidden(global_id.xy, constants.reset));
+    if mirror_pixel(packed_surface) {
+        // No light reservoirs exist for this surface. One invalid depth prevents temporal reads.
+        retain_surface(global_id.xy, 0.0, packed_surface);
+        return;
+    }
     retain_surface(global_id.xy, visible_depth, packed_surface);
     if visible_depth == 0.0 {
         gi_reservoirs_a[pixel_index] = empty_reservoir();
@@ -124,7 +131,11 @@ fn spatial_and_shade(@builtin(global_invocation_id) dispatch: vec3<u32>) {
     gi_reservoirs_a[pixel_index] = combined_reservoir;
 
     let wo = camera_outgoing(surface.world_position, view.view_from_world, view.clip_from_view);
-    let brdf = evaluate_diffuse_brdf(wo, merge_result.wi, surface.world_normal, surface.material);
+    // Both lobes use the same selected endpoint and its current visibility.
+    var brdf = evaluate_diffuse_brdf(wo, merge_result.wi, surface.world_normal, surface.material);
+    if surface.material.roughness > DIFFUSE_GI_REUSE_ROUGHNESS_THRESHOLD {
+        brdf += evaluate_specular_brdf(wo, merge_result.wi, surface.world_normal, surface.material);
+    }
 
     var pixel_color = textureLoad(view_output, attachment_pixel(global_id.xy));
     pixel_color += vec4(shade_gi_connection(surface.world_position, surface.world_normal, combined_reservoir.sample_point_world_position, combined_reservoir.radiance, combined_reservoir.unbiased_contribution_weight) * view.exposure * brdf, 0.0);
@@ -307,7 +318,9 @@ fn load_spatial_reservoir(pixel_id: vec2<u32>, depth: f32, world_position: vec3<
 
         if any(spatial_pixel_id >= vec2u(view.main_pass_viewport.zw)) { continue; }
         let spatial_depth = textureLoad(depth_buffer, attachment_pixel(spatial_pixel_id), 0);
-        let spatial_surface = gpixel_resolve(textureLoad(gbuffer, attachment_pixel(spatial_pixel_id), 0), spatial_depth, spatial_pixel_id, view.main_pass_viewport.zw, view.world_from_clip);
+        let packed = textureLoad(gbuffer, attachment_pixel(spatial_pixel_id), 0);
+        if mirror_pixel(packed) { continue; }
+        let spatial_surface = gpixel_resolve(packed, spatial_depth, spatial_pixel_id, view.main_pass_viewport.zw, view.world_from_clip);
         let spatial_diffuse_brdf = spatial_surface.material.base_color / PI;
         if pixel_dissimilar(depth, world_position, spatial_surface.world_position, world_normal, spatial_surface.world_normal, view) {
             continue;

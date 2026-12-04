@@ -33,12 +33,6 @@ const PI: f32 = 3.14159265;
 var<private> view: View;
 var<private> steps: u32;
 var<private> replacements: u32;
-fn reflection_matrix(n: vec3f) -> mat3x3f {
-    return mat3x3f(vec3(1.0,0.0,0.0), vec3(0.0,1.0,0.0), vec3(0.0,0.0,-1.0));
-}
-fn replace_primary_surface(pixel: vec2u, hit: ResolvedRayHitFull, rotations: mat3x3f, primary: vec3f) {
-    replacements += 1u;
-}
 @group(0) @binding(0) var<storage> config: array<vec4f>;
 @group(0) @binding(1) var<storage, read_write> output: array<vec4f>;
 // Parallel panes are one metre apart along -Z, with a white emitter behind
@@ -95,7 +89,7 @@ fn rand_u(rng: ptr<function,u32>) -> u32 { return u32(rand_f(rng) * 16777215.0) 
 fn probe() {
     var rng = 0u;
     let primary = ResolvedGPixel(vec3(0.0),vec3(0.0,0.0,1.0),Material(vec3(1.0),vec3(0.0),config[1].w,1.0,0.5,0.0,false));
-    let result = trace_glossy_path(vec2u(0u), primary, 1.0, vec3(0.0,0.0,-1.0), 0.5, primary.material.roughness <= MIRROR_ROUGHNESS_THRESHOLD, 1.0, &rng);
+    let result = trace_glossy_in_medium(vec2u(0u), primary, 1.0, vec3(0.0,0.0,-1.0), 0.5, primary.material.roughness <= MIRROR_ROUGHNESS_THRESHOLD, 1.0, vec4f(0.0), true, &rng);
     output[0] = vec4(result, f32(steps));
     output[1] = vec4(f32(replacements));
 }

@@ -59,6 +59,7 @@ pub(super) struct ScenePipelines {
     masked: DeferredPipeline,
     triangles: DeferredPipeline,
     untextured: DeferredPipeline,
+    opaque: [DeferredPipeline; 3],
 }
 
 impl ScenePipelines {
@@ -74,16 +75,26 @@ impl ScenePipelines {
             .shader_defs
             .retain(|def| def != &"RAY_MATERIAL_FOOTPRINTS".into());
         descriptor.shader_defs.push("UNTEXTURED_TRIANGLES".into());
+        let untextured = DeferredPipeline::new(descriptor);
+        let opaque = [&masked, &triangles, &untextured].map(|base| {
+            let mut descriptor = base.descriptor.clone();
+            descriptor.shader_defs.push("OPAQUE_TRANSPORT".into());
+            DeferredPipeline::new(descriptor)
+        });
         Self {
             general,
             masked,
             triangles,
-            untextured: DeferredPipeline::new(descriptor),
+            untextured,
+            opaque,
         }
     }
 
     pub fn select(&self, variant: RaySceneVariant) -> &DeferredPipeline {
         match variant {
+            RaySceneVariant::OpaqueMasked => &self.opaque[0],
+            RaySceneVariant::OpaqueFullCoverage => &self.opaque[1],
+            RaySceneVariant::OpaqueUntextured => &self.opaque[2],
             RaySceneVariant::General => &self.general,
             RaySceneVariant::MaskedTriangles => &self.masked,
             RaySceneVariant::FullCoverage => &self.triangles,
