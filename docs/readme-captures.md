@@ -105,29 +105,7 @@ In a game, give `prepare_raytracing_mesh` the mesh before adding it to `Assets<M
 
 ### Reload a prop during play
 
-When Bevy reports a changed mesh, prepare a copy and stage it on the entity that already draws the prop. Supply the material registration you want that entity to use.
-
-```rust
-use bevy::prelude::{Entity, Mesh, World};
-use bevy_solarik::{
-    material::MaterialRegistration,
-    publication::{PreparedProduct, PublicationError, Replacement},
-};
-
-fn stage_edit(
-    world: &mut World,
-    entity: Entity,
-    edited_mesh: Mesh,
-    material: MaterialRegistration,
-) -> Result<Replacement, PublicationError> {
-    let prepared = PreparedProduct::new(edited_mesh, material)?;
-    prepared.stage(world, entity)
-}
-```
-
-Keep the returned `Replacement` between frames. Call `edit.try_publish(world)` on each update. While it returns `Ok(None)`, the previous prop stays on screen. `Ok(Some(published))` gives you the new revision. If preparation fails, show the asset name and the error. For a board exported without UVs the game reported `worktop.glb, Drawing board panel: add the first UV set (TEXCOORD_0) to the mesh export`.
-
-For frequent edits, include tangents in the export. On an M5 Max, preparing a 5,128-triangle painted board took 62–63 ms when the game generated tangents. With tangents in the file the same step took 0.64–0.66 ms. These are CPU timings from three edits in a debug build. The board kept its colour and stayed visible through a rejected edit.
+The drawing-board comparison uses the same camera across three mesh saves. The game loads a plain surface, accepts a painted replacement, then keeps it visible when the next file arrives without UVs. [Follow the edits in a game](mesh-edits.md).
 
 ## Drafting desk
 

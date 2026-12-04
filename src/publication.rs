@@ -28,6 +28,7 @@ mod pipelines;
 pub use pipelines::RasterPipelineReadiness;
 
 use crate::{
+    SolarikAvailability, SolarikDeviceStatus,
     material::MaterialRegistration,
     scene::{MeshPreparationError, RaytracingMesh3d, prepare_raytracing_mesh},
 };
@@ -155,14 +156,15 @@ impl PreparedProduct {
             .get_resource_mut::<Assets<Mesh>>()
             .ok_or(PublicationError::MissingMesh)?
             .add(self.mesh);
-        world.init_resource::<SceneGeometryReadiness>();
-        let readiness = world.resource::<SceneGeometryReadiness>();
-        if alpha == AlphaMode::Opaque {
-            readiness.request(mesh.id().untyped());
-        } else {
-            readiness.request_alpha(mesh.id().untyped());
+        if needs_ray_scene(world) {
+            let readiness = world.get_resource_or_init::<SceneGeometryReadiness>();
+            if alpha == AlphaMode::Opaque {
+                readiness.request(mesh.id().untyped());
+            } else {
+                readiness.request_alpha(mesh.id().untyped());
+            }
+            readiness.request(self.material.base().id().untyped());
         }
-        readiness.request(self.material.base().id().untyped());
         let pipeline = pipelines::request(world, entity, mesh.id(), self.material.raster_id());
         world.resource_mut::<Epochs>().0 = epoch.0;
         world.entity_mut(entity).insert(Wanted(epoch));
@@ -180,6 +182,20 @@ impl PreparedProduct {
             published: false,
         })
     }
+}
+
+// Until a device has selected raster fallback, retain the mesh and material upload requirements.
+fn needs_ray_scene(world: &World) -> bool {
+    !world
+        .get_resource::<SolarikDeviceStatus>()
+        .is_some_and(|device| {
+            matches!(
+                device.scene,
+                SolarikAvailability::MissingFeatures { .. }
+                    | SolarikAvailability::Limit { .. }
+                    | SolarikAvailability::StorageFormat { .. }
+            )
+        })
 }
 
 #[derive(Debug, Clone)]
@@ -206,15 +222,17 @@ impl Product {
         {
             return false;
         }
-        world
+        let raster_ready = world
             .get_resource::<RasterPipelineReadiness>()
-            .is_some_and(|ready| ready.ready(self.mesh.id()))
-            && world
-                .get_resource::<SceneGeometryReadiness>()
-                .is_some_and(|ready| {
-                    ready.ready(self.mesh.id().untyped())
-                        && ready.ready(self.material.base().id().untyped())
-                })
+            .is_some_and(|ready| ready.ready(self.mesh.id()));
+        raster_ready
+            && (!needs_ray_scene(world)
+                || world
+                    .get_resource::<SceneGeometryReadiness>()
+                    .is_some_and(|ready| {
+                        ready.ready(self.mesh.id().untyped())
+                            && ready.ready(self.material.base().id().untyped())
+                    }))
     }
 }
 

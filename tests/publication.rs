@@ -8,6 +8,7 @@ use bevy_pbr::{MeshMaterial3d, StandardMaterial};
 use bevy_render::scene_readiness::SceneGeometryReadiness;
 use bevy_shape::Cuboid;
 use bevy_solarik::{
+    SolarikAvailability, SolarikDeviceStatus,
     material::{MaterialModel, MaterialRegistration},
     prelude::RaytracingMesh3d,
     publication::{
@@ -50,6 +51,38 @@ fn initial(world: &mut World) -> Entity {
     ready(world, &first);
     assert!(first.try_publish(world).unwrap().is_some());
     entity
+}
+
+#[test]
+fn a_raster_game_replaces_an_uploaded_prop_without_reporting_a_ray_upload() {
+    let mut world = world();
+    let entity = initial(&mut world);
+    let previous = world.get::<Mesh3d>(entity).unwrap().0.clone();
+    let unavailable = SolarikAvailability::MissingFeatures {
+        unsupported: wgpu::Features::EXPERIMENTAL_RAY_QUERY,
+        disabled: wgpu::Features::empty(),
+    };
+    world.insert_resource(SolarikDeviceStatus {
+        scene: unavailable,
+        realtime: unavailable,
+        reference: unavailable,
+    });
+    let mut next = stage(&mut world, entity, 3.);
+    assert_eq!(next.state(&world), ProductState::Uploading);
+    assert!(next.try_publish(&mut world).unwrap().is_none());
+    assert_eq!(world.get::<Mesh3d>(entity).unwrap().0, previous);
+
+    world
+        .resource::<RasterPipelineReadiness>()
+        .publish(next.mesh().id(), true);
+    assert_eq!(next.state(&world), ProductState::GpuReady);
+    assert!(next.try_publish(&mut world).unwrap().is_some());
+    assert_eq!(&world.get::<Mesh3d>(entity).unwrap().0, next.mesh());
+    assert!(
+        !world
+            .resource::<SceneGeometryReadiness>()
+            .ready(next.mesh().id().untyped())
+    );
 }
 
 #[test]

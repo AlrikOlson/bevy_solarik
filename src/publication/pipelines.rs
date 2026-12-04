@@ -11,14 +11,15 @@ use bevy_material::{
 use bevy_mesh::{Mesh, Mesh3d};
 use bevy_pbr::{
     LightKeyCache, MeshPipelineKey, PreparedMaterial, PrepassFragmentShader, PrepassVertexShader,
-    RenderMaterialInstances, RenderMeshInstances, SpecializedMaterialPipelineCache,
-    SpecializedPrepassMaterialPipelineCache, SpecializedShadowMaterialPipelineCache, ViewKeyCache,
-    ViewKeyPrepassCache, alpha_mode_pipeline_key,
+    RenderMaterialBindings, RenderMaterialInstances, RenderMeshInstances,
+    SpecializedMaterialPipelineCache, SpecializedPrepassMaterialPipelineCache,
+    SpecializedShadowMaterialPipelineCache, ViewKeyCache, ViewKeyPrepassCache,
+    alpha_mode_pipeline_key,
 };
 use bevy_render::{
     erased_render_asset::ErasedRenderAssets,
     extract_resource::ExtractResource,
-    mesh::RenderMesh,
+    mesh::{RenderMesh, allocator::MeshAllocator},
     render_asset::RenderAssets,
     render_resource::PipelineCache,
     scene_readiness::SceneGeometryReadiness,
@@ -218,6 +219,14 @@ fn required_keys(
 }
 
 fn prepare(world: &mut World, request: &Request) -> Option<usize> {
+    // A compiled pipeline describes how to draw. The indexed triangles and their material
+    // must also have reached Bevy’s GPU allocators before the old prop can be retired.
+    let allocator = world.get_resource::<MeshAllocator>()?;
+    allocator.mesh_vertex_slice(&request.mesh)?;
+    allocator.mesh_index_slice(&request.mesh)?;
+    world
+        .get_resource::<RenderMaterialBindings>()?
+        .get(&request.material)?;
     let mesh = world
         .get_resource::<RenderAssets<RenderMesh>>()?
         .get(request.mesh)?;

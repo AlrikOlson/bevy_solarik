@@ -162,7 +162,7 @@ fn move_lamp(keys: Res<ButtonInput<KeyCode>>, mut lamps: Query<&mut Transform, W
 
 These are individual camera frames from the example on an Apple M5 Max. The speckle on the floor is visible in the raw realtime output.
 
-If a prop is missing from a reflection, pass its mesh to `prepare_raytracing_mesh` before adding it to `Assets<Mesh>`. The error names the input that needs attention, such as a missing first UV set. A painted mesh can keep its vertex colours. [Open a model from your game](docs/readme-captures.md#open-a-model-from-your-game).
+If a prop is missing from a reflection, pass its mesh to `prepare_raytracing_mesh` before adding it to `Assets<Mesh>`. The error names the input that needs attention, such as a missing first UV set. A painted mesh can keep its vertex colours. [Open a model from your game](docs/readme-captures.md#open-a-model-from-your-game) · [Replace a mesh during play](docs/mesh-edits.md).
 
 <a id="what-changed"></a>
 
