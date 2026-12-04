@@ -44,6 +44,10 @@ fn restir_shadow_gpu() {
         let sampling = include_str!("../src/scene/sampling.wesl");
         let cache = include_str!("../src/realtime/world_cache_update.wesl");
         let mut source = include_str!("restir_shadow_fixture.wgsl").to_owned();
+        source.push_str(&function(
+            include_str!("../src/realtime/direct_receiver.wesl"),
+            "light_target",
+        ));
         for name in [
             "generate_initial_reservoir",
             "empty_reservoir",

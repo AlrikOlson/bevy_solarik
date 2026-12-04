@@ -8,6 +8,8 @@ const RAY_T_MAX: f32 = 10000.0;
 fn ray_max_distance() -> f32 { return RAY_T_MAX; }
 @group(0) @binding(0) var<storage> config: array<vec4f>;
 @group(0) @binding(1) var<storage, read_write> output: array<vec4f>;
+struct LightCounts { local_light_count: u32, directional_light_count: u32 }
+const sky_light = LightCounts(1u, 1u);
 var<private> local_lights: array<LocalLight, 1>;
 var<private> directional_lights: array<DirectionalLight, 1>;
 // Runtime arrays are replaced by fixed scene inputs in this fixture.

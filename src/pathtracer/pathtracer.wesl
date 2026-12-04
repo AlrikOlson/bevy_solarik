@@ -48,7 +48,7 @@ enable wgpu_ray_query;
 @group(1) @binding(0) var accumulation_texture: texture_storage_2d<rgba32float, read_write>;
 @group(1) @binding(1) var view_output: texture_storage_2d<rgba16float, write>;
 @group(1) @binding(2) var<uniform> view: View;
-@group(1) @binding(3) var<uniform> sampling: vec2u; // restart, seed offset
+@group(1) @binding(3) var<uniform> sampling: vec4u; // restart, seed offset, sample count, reserved
 
 var<workgroup> eye_medium: vec4f;
 
@@ -65,14 +65,30 @@ fn pathtrace(@builtin(global_invocation_id) global_id: vec3u, @builtin(local_inv
         old_color = textureLoad(accumulation_texture, global_id.xy);
     }
 
+    let batch = max(sampling.z, 1u);
+    var sum = vec3f(0.0);
+    for (var i = 0u; i < batch; i++) {
+        sum += trace_sample(global_id.xy, u32(old_color.a) + i);
+    }
+    let count = old_color.a + f32(batch);
+    let new_color = mix(old_color.rgb, sum / f32(batch), f32(batch) / count);
+    textureStore(accumulation_texture, global_id.xy, vec4(new_color, count));
+    let output_pixel = vec2u(view.viewport.xy) + global_id.xy;
+    textureStore(view_output, output_pixel, vec4(new_color * view.exposure, 1.0));
+@if(PATHTRACER_DEBUG_SAMPLE_COUNT) {
+    textureStore(view_output, output_pixel, vec4(encode_sample_count(count), 1.0));
+}
+}
+
+fn trace_sample(pixel: vec2u, sample_index: u32) -> vec3f {
     // Seed from the sample count so restarting this pixel also restarts its sequence.
-    let pixel_index = global_id.x + global_id.y * u32(view.viewport.z);
-    let frame_index = u32(old_color.a) * 5782582u + sampling.y;
+    let pixel_index = pixel.x + pixel.y * u32(view.viewport.z);
+    let frame_index = sample_index * 5782582u + sampling.y;
     var rng = pixel_index + frame_index;
     forest_set_seed(vec2u(pixel_index,frame_index));
 
     // Jitter inside the pixel so a still camera can resolve edges across samples.
-    let pixel_center = vec2<f32>(global_id.xy) + 0.5;
+    let pixel_center = vec2<f32>(pixel) + 0.5;
     let jitter = rand_vec2f(&rng) - 0.5;
     let pixel_uv = (pixel_center + jitter) / view.viewport.zw;
     let pixel_ndc = (pixel_uv * 2.0) - 1.0;
@@ -213,7 +229,14 @@ fn pathtrace(@builtin(global_invocation_id) global_id: vec3u, @builtin(local_inv
             throughput *= next_bounce.throughput;
 
             scattering_bounces += 1u;
-            if !apply_russian_roulette(&throughput, scattering_bounces, rand_u(&rng)) { break; }
+            var survival_draw = rand_u(&rng);
+            if scattering_bounces == 1u {
+                // Randomize the one-dimensional dyadic strata per pixel and seed.
+                // Dark coatings otherwise get very few first-bounce samples per film.
+                var scramble = (pixel_index ^ 0xa511e9b3u) + sampling.y * 0x9e3779b9u;
+                survival_draw = reverseBits(sample_index) ^ rand_u(&scramble);
+            }
+            if !apply_russian_roulette(&throughput, scattering_bounces, survival_draw) { break; }
         } else {
             // The ray left the scene: it sees the sky. The sky is not in the
             // light list, so BRDF sampling is the only way to it and the
@@ -223,14 +246,7 @@ fn pathtrace(@builtin(global_invocation_id) global_id: vec3u, @builtin(local_inv
         }
     }
 
-    // The film stores scene-linear radiance. Exposure belongs to this presentation.
-    let new_color = mix(old_color.rgb, radiance, 1.0 / (old_color.a + 1.0));
-    textureStore(accumulation_texture, global_id.xy, vec4(new_color, old_color.a + 1.0));
-    let output_pixel = vec2u(view.viewport.xy) + global_id.xy;
-    textureStore(view_output, output_pixel, vec4(new_color * view.exposure, 1.0));
-@if(PATHTRACER_DEBUG_SAMPLE_COUNT) {
-    textureStore(view_output, output_pixel, vec4(encode_sample_count(old_color.a + 1.0), 1.0));
-}
+    return radiance;
 }
 
 // Diagnostic only: little-endian RGB bytes, decoded to linear for an sRGB

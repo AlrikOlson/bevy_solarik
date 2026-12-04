@@ -4,6 +4,7 @@ mod instance_rows;
 pub use assembly::{RaytracingAssembly3d, RaytracingAssemblyPart};
 mod binder;
 mod blas;
+mod coating;
 pub mod collimated;
 mod dependencies;
 mod extract;
@@ -18,6 +19,7 @@ pub struct CaptureSceneIndices;
 #[cfg(feature = "graphics_debug")]
 pub mod graphics_debug;
 mod light_sampling;
+mod medium_index;
 mod mesh;
 pub use mesh::{MeshPreparationError, prepare_raytracing_mesh};
 #[cfg(feature = "graphics_debug")]
@@ -27,8 +29,8 @@ mod tlas;
 mod types;
 
 use bevy_shader::load_shader_library;
+pub(crate) use binder::{RaySceneVariant, SCENE_ARRAY_ELEMENTS, SCENE_SAMPLER_ELEMENTS};
 pub use binder::{RaytracingSceneBindings, SolarikAlphaTesting, SolarikSkyLight};
-pub(crate) use binder::{SCENE_ARRAY_ELEMENTS, SCENE_SAMPLER_ELEMENTS};
 pub use ray_settings::SolarikRaySettings;
 pub use types::RaytracingMesh3d;
 
@@ -71,6 +73,7 @@ impl Plugin for RaytracingScenePlugin {
         app.add_plugins(crate::filtered_canopy::CanopyPlugin);
         crate::coarse_scene::load_shader(app);
         crate::load_cloud_field(app);
+        load_shader_library!(app, "coating.wesl");
         load_shader_library!(app, "brdf.wesl");
         load_shader_library!(app, "path_roulette.wesl");
         load_shader_library!(app, "motion_vectors.wesl");
@@ -122,6 +125,7 @@ impl Plugin for RaytracingScenePlugin {
         render_app.init_resource::<SolarikRaySettings>();
 
         render_app
+            .init_gpu_resource::<coating::CoatingTable>()
             .init_gpu_resource::<BlasManager>()
             .init_gpu_resource::<StandardMaterialAssets>()
             .insert_resource(RaytracingSceneBindings::new())

@@ -50,8 +50,10 @@ The tool waits for the ray scene and a completed lighting dispatch before measur
 Render the 121-frame camera move through the tumbler. Replays save the actual camera output at four poses, timed frames through GPU completion, peak device allocation where available, and a settled estimate from each seed. The last part of the motion moves the eye through the outer wall and into the water. The frame timer includes the game edit and excludes image readback and encoding.
 
 ```sh
-cargo run --release --locked -p solarik-reference -- --scene kitchen --replay --mode both --size 320x180 --samples 256 --seeds 17,811 --out target/kitchen
+cargo run --release --locked -p solarik-reference -- --scene kitchen --replay --mode both --size 320x180 --motion-reference-spp 1024 --samples 1024 --seeds 17,811 --out target/kitchen
 ```
+
+The progressive camera traces the requested number of paths at each moving pose. Its first scattering decision uses randomized stratification within each seed. The default is one. The realtime camera completes one game frame at each pose. Use `--denoising raw` to capture the realtime lighting estimator or `--denoising spatiotemporal` to capture the normal reconstructed output. Both preserve scene-linear HDR for comparison. Each seed has its own trajectory and four moving EXRs.
 
 The pose files contain the game’s camera, triangles, transforms and optical parameters. Render the four poses in background Blender Cycles using two independent seeds. The comparison measures spoon edges and flat patches in the actual moving frames and in the settled images. It keeps the raw and radiance-converted submerged values.
 
@@ -93,7 +95,7 @@ done
 
 For the opaque lighting control, use `--scene kitchen-counter` in a static Solarik capture and `--no-media` with the Cycles front pose. Keep exposure, seed count, samples, and patch coordinates fixed across both renderers.
 
-### What the moving camera captured
+### Original kitchen capture
 
 ![Converged Cycles beside the exact progressive and realtime game frames as the glass slides, returns and the eye enters the water](images/guides/kitchen-motion.png)
 
@@ -106,6 +108,29 @@ On an Apple M5 Max with native Metal, the worst moving realtime spoon-edge error
 | Limit for both percentiles | 33.33 ms | 16.67 ms |
 
 On the same trajectory, Blender Cycles 5.3.0 Beta at one sample per pixel recorded 273.72 / 281.84 ms at 720p and 209.98 / 252.95 ms at 1080p. Reversing the measurement order gave 180.70 / 191.62 ms and 191.65 / 199.36 ms respectively. The images in the left column use 512 samples per seed to provide a quality reference. At the submerged eye that column uses the radiance convention described in the [glass guide](glass.md#bend-a-spoon-at-the-waterline).
+
+### Per-camera reconstruction
+
+The stone counter was 0.94% and 1.07% from Cycles at the two fixed control patches with the tumbler and water removed. Both renderers used the same opaque material and 2,048 samples per seed. With the glass restored, the camera follows each smooth interface and shades the surface where the ray arrives. Through water, light leaving the counter depends on that new direction.
+
+![First-seed camera frames alongside the progressive reference and Cycles during the dive](images/guides/kitchen-lighting-reconstruction.png)
+
+`SolarikDenoising::Spatiotemporal` is the default on a realtime camera. It reconstructs rough-surface radiance before camera effects using the material, depth, normal, motion and recent luminance variance. A changed light, seed, target or projection invalidates history. `SolarikDenoising::Raw` exposes directly sampled lighting. A camera using DLSS Ray Reconstruction delegates reconstruction to that provider.
+
+The image shows the moving frames for seed 17. Across both seeds, the largest realtime HDR patch error was 4.36% and the largest spoon-edge error was 1.24 pixels. The corresponding progressive results were 4.54% and 0.15 pixels. This comparison used 1,024 progressive paths at each pose, 256 frames per settled realtime image and 512 Cycles paths per seed. The original realtime moving counter reached 17.81% error outside the water.
+
+On the M5 Max, each of the four native 1080p replays completed all 121 game frames within 16.67 ms. The table gives p99 for both measurement orders. Reversing the run also reversed the seed order. Timing includes the game edit, the camera reset and Metal completion.
+
+| Native resolution | Seed 17, first / repeat | Seed 811, first / repeat | Peak Metal allocation |
+| --- | ---: | ---: | ---: |
+| 1280 × 720 | 11.11 / 11.98 ms | 11.30 / 11.21 ms | 664 MiB |
+| 1920 × 1080 | 13.71 / 12.77 ms | 13.38 / 12.04 ms | 1,276 MiB |
+
+At 1080p, frame time at p99 had previously been 63.92 and 75.55 ms on this dive. The final native frames stayed within 4.61% of the calibrated Cycles patches and 0.44 reference pixels of the spoon edges. An earlier busy-workstation repeat reached 20.50 and 29.53 ms p99 at 1080p.
+
+![Native Cycles and Solarik frames on the approach and under water, shown with the same exposure](images/guides/kitchen-native-lighting.png)
+
+Both columns start from the 1920 × 1080 scene-linear images. The moving renderer preserves the waterline and the reflected counter. Grain remains on the copper and in bright reflections. Warm-up before the final 1080p replay took 10.44 seconds on the first launch after the shader change and 0.56 seconds on the repeat. An earlier cold Metal shader compilation took 66.10 seconds. Use `--require-visual-targets` to check the four poses and both trajectories. Use `--require-targets` with both native profiles to check frame time, allocation and the moving native images against the same rays in Cycles.
 
 ## Drafting lamp
 

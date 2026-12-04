@@ -41,7 +41,7 @@ impl Fixture {
             &StandardMaterialAssets::extract_resource(&self.materials),
             &RenderAssets::default(),
             (&self.detailed, &self.gaussian, &self.lommel),
-            [None; 3],
+            [None; 2],
         )
     }
     fn unchanged(&mut self) {

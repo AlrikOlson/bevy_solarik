@@ -2,17 +2,17 @@ import bevy_solarik::scene::dielectric::{AIR, DielectricInterface, dielectric_in
 import bevy_solarik::scene::scene_hit::SceneHit;
 import bevy_solarik::scene::raytracing_scene_bindings::{
     MATERIAL_FLAG_SOLID_DIELECTRIC, MATERIAL_FLAG_ALPHA_BLEND, MATERIAL_FLAG_DIFFUSE_BLEND, sky_light, tlas,
-    materials, material_ids, geometry_ids, transforms, load_vertices, ray_normal_matrix, ray_max_distance
+    materials, material_ids, geometry_ids, transforms, triangle_face_normal, ray_normal_matrix, ray_max_distance
 };
 
 enable wgpu_ray_query;
 
 // Mirror transforms preserve the interior of the authored closed mesh.
 fn outward_normal(slot: u32, primitive: u32) -> vec3f {
-    let v = load_vertices(geometry_ids[slot], primitive);
+    let face = triangle_face_normal(geometry_ids[slot], primitive);
     let transform = transforms[slot];
     let linear = mat3x3f(transform[0].xyz, transform[1].xyz, transform[2].xyz);
-    return normalize(ray_normal_matrix(linear) * cross(v[1].position - v[0].position, v[2].position - v[0].position));
+    return normalize(ray_normal_matrix(linear) * face);
 }
 
 fn scene_has_solid_media() -> bool {
@@ -38,28 +38,60 @@ fn may_hit_primary_glass(origin: vec3f, direction: vec3f, limit: f32) -> bool {
 
 // For a closed instance, the first face along a probe is an exit iff its
 // origin is inside. The nearest enclosing exit selects the innermost medium.
-// One query sees both sides of a touching wall. Candidate order is arbitrary.
+// One query sees both sides of a touching wall. The BLAS front-face bit
+// follows the authored winding in object space, including mirrored instances.
 fn medium_at(position: vec3f) -> vec4f {
     return medium_along(position, normalize(vec3f(0.368252, 0.881293, 0.296994)));
 }
 
 fn medium_along(position: vec3f, probe: vec3f) -> vec4f {
+    return body_medium(enclosing_body(position, probe, OUTSIDE));
+}
+
+const OUTSIDE: u32 = 0xffffffffu;
+
+fn body_medium(slot: u32) -> vec4f {
+    if slot == OUTSIDE { return AIR; }
+    return materials[material_ids[slot]].medium;
+}
+
+fn enclosing_body(position: vec3f, probe: vec3f, exited_slot: u32) -> u32 {
     if !scene_has_solid_media() || any(position < sky_light.solid_min.xyz) || any(position > sky_light.solid_max.xyz) {
-        return AIR;
+        return OUTSIDE;
     }
     let limit = ray_max_distance();
+    let indexed_count = u32(sky_light.solid_min.w);
+    if indexed_count != 0u {
+        var nearest = limit;
+        var inside = OUTSIDE;
+        var body_query: ray_query;
+        for (var i = 0u; i < indexed_count; i++) {
+            let body = sky_light.solid_bodies[i];
+            // Immediately beyond an outward crossing, this closed body is outside.
+            if u32(body.lower.w) == exited_slot || any(position < body.lower.xyz) || any(position > body.upper.xyz) { continue; }
+            rayQueryInitialize(&body_query, tlas, RayDesc(RAY_FLAG_FORCE_OPAQUE, 4u << i, 0.0, nearest, position, probe));
+            while rayQueryProceed(&body_query) {}
+            let face = rayQueryGetCommittedIntersection(&body_query);
+            if face.kind == RAY_QUERY_INTERSECTION_TRIANGLE
+                && !face.front_face {
+                nearest = face.t;
+                inside = face.instance_custom_data;
+            }
+        }
+        return inside;
+    }
     var closest: ray_query;
     rayQueryInitialize(&closest, tlas, RayDesc(RAY_FLAG_FORCE_OPAQUE, 2u, 0.0, limit, position, probe));
     while rayQueryProceed(&closest) {}
     let face = rayQueryGetCommittedIntersection(&closest);
-    if face.kind == RAY_QUERY_INTERSECTION_NONE { return AIR; }
+    if face.kind == RAY_QUERY_INTERSECTION_NONE { return OUTSIDE; }
     // An exit at the first crossing identifies the innermost enclosing body.
     // An entry may hide an enclosing body or share its face; inspect those candidates below.
-    if dot(outward_normal(face.instance_custom_data, face.primitive_index), probe) > 0.0 {
-        return materials[material_ids[face.instance_custom_data]].medium;
+    if face.instance_custom_data != exited_slot && !face.front_face {
+        return face.instance_custom_data;
     }
     var nearest_exit = limit;
-    var medium = AIR;
+    var inside = OUTSIDE;
     var base = 0u;
     var query: ray_query;
     loop {
@@ -73,27 +105,26 @@ fn medium_along(position: vec3f, probe: vec3f) -> vec4f {
             let hit = rayQueryGetCandidateIntersection(&query);
             if hit.kind != RAY_QUERY_INTERSECTION_TRIANGLE { continue; }
             let slot = hit.instance_custom_data;
-            if slot < base { continue; }
+            if slot == exited_slot || slot < base { continue; }
             if slot - base >= 8u {
                 next_page = min(next_page, slot & 0xfffffff8u);
                 continue;
             }
             let i = slot - base;
             if hit.t < abs(first[i]) {
-                let outward = outward_normal(slot, hit.primitive_index);
-                first[i] = select(-hit.t, hit.t, dot(outward, probe) > 0.0);
+                first[i] = select(-hit.t, hit.t, !hit.front_face);
             }
         }
         for (var i = 0u; i < 8u; i++) {
             if first[i] > 0.0 && first[i] < nearest_exit {
                 nearest_exit = first[i];
-                medium = materials[material_ids[base + i]].medium;
+                inside = base + i;
             }
         }
         if next_page == 0xffffffffu { break; }
         base = next_page;
     }
-    return medium;
+    return inside;
 }
 
 fn boundary_offset(position: vec3f, normal: vec3f, direction: vec3f) -> vec3f {
@@ -107,15 +138,15 @@ struct SolidBoundary {
     destination: vec4f,
     optics: DielectricInterface,
 }
+fn far_side_body(slot: u32, position: vec3f, wi: vec3f, outward: vec3f) -> u32 {
+    if dot(outward, wi) <= 0.0 { return slot; }
+    return enclosing_body(boundary_offset(position, outward, wi), wi, slot);
+}
+
 fn solid_boundary(ray: SceneHit, position: vec3f, wi: vec3f, medium: vec4f) -> SolidBoundary {
     let outward = outward_normal(ray.triangle.slot, ray.triangle.primitive);
     let incident_normal = faceForward(outward, wi, outward);
-    var destination = materials[material_ids[ray.triangle.slot]].medium;
-    if dot(outward, wi) > 0.0 {
-        // The other side may be water touching the glass, another enclosing
-        // shell, or air. Coincident contact faces are one optical interface.
-        destination = medium_along(boundary_offset(position, outward, wi), wi);
-    }
+    let destination = body_medium(far_side_body(ray.triangle.slot, position, wi, outward));
     return SolidBoundary(incident_normal, destination, dielectric_interface(wi, incident_normal, medium.w, destination.w));
 }
 

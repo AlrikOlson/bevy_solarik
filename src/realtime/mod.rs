@@ -1,3 +1,7 @@
+mod camera_visibility;
+mod denoise;
+mod optical_reconstruction;
+pub use denoise::SolarikDenoising;
 mod extract;
 #[cfg(feature = "graphics_debug")]
 pub mod graphics_debug;
@@ -85,6 +89,7 @@ fn configure_game_cameras(
 
 impl Plugin for SolarikLightingPlugin {
     fn build(&self, app: &mut App) {
+        load_shader_library!(app, "camera_visibility.wesl");
         load_shader_library!(app, "gbuffer_utils.wesl");
         load_shader_library!(app, "primary_light_trace.wesl");
         load_shader_library!(app, "realtime_bindings.wesl");
@@ -93,7 +98,13 @@ impl Plugin for SolarikLightingPlugin {
         embedded_asset!(app, "restir_gi.wesl");
         load_shader_library!(app, "sky_sampling.wesl");
         load_shader_library!(app, "specular_gi.wesl");
-        embedded_asset!(app, "primary_glass.wesl");
+        load_shader_library!(app, "optical_denoise.wesl");
+        load_shader_library!(app, "opaque_sampling.wesl");
+        load_shader_library!(app, "optical_lighting.wesl");
+        load_shader_library!(app, "direct_receiver.wesl");
+        load_shader_library!(app, "primary_glass.wesl");
+        embedded_asset!(app, "optical_reconstruction.wesl");
+        embedded_asset!(app, "opaque_filter.wesl");
         embedded_asset!(app, "primary_foliage.wesl");
         load_shader_library!(app, "foliage_math.wesl");
         load_shader_library!(app, "surface_path.wesl");
@@ -111,6 +122,9 @@ impl Plugin for SolarikLightingPlugin {
             app.add_plugins(crate::camera_status::CameraStatusPlugin);
         }
         app.init_resource::<crate::SolarikDeviceStatus>();
+        app.add_plugins(bevy_render::extract_component::ExtractComponentPlugin::<
+            SolarikDenoising,
+        >::default());
         OpaqueChoiceAtInstall::remember(app);
     }
 
@@ -152,7 +166,8 @@ impl Plugin for SolarikLightingPlugin {
             )
             .add_systems(
                 Render,
-                prepare_solari_lighting_resources.in_set(RenderSystems::PrepareResources),
+                (prepare_solari_lighting_resources, denoise::prepare)
+                    .in_set(RenderSystems::PrepareResources),
             )
             .add_systems(
                 Core3d,

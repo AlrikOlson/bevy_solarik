@@ -1,0 +1,180 @@
+import bevy_solarik::realtime::camera_visibility::raster_hidden;
+import bevy_solarik::realtime::gbuffer_utils::{reconstruct_world_position, camera_outgoing, retain_sample_address, retain_surface};
+import bevy_solarik::realtime::realtime_bindings::{constants, view, view_output, gbuffer, depth_buffer, attachment_pixel};
+import bevy_pbr::deferred::types::unpack_24bit_normal;
+import bevy_pbr::render::rgb9e5::rgb9e5_to_vec3_;
+import bevy_render::utils::octahedral_decode;
+
+@group(1) @binding(27) var shading_samples: texture_2d<u32>;
+@group(1) @binding(28) var sampling_output: texture_storage_2d<rg32uint, write>;
+const HAS_SHADING_MAP: u32 = 0x20000000u;
+const NO_SCATTERING_SAMPLE: u32 = 0xffffffffu;
+
+fn sample_address(pixel: vec2u, flags: u32) -> u32 {
+    if (flags & HAS_SHADING_MAP) == 0u { return 0u; }
+    return textureLoad(shading_samples, pixel, 0).x;
+}
+
+// Dense jobs put neighboring paid rays in the same workgroup. The second
+// dispatch visits only native samples whose geometry needs separate lighting.
+fn shading_pixel(id: vec2u, flags: u32) -> vec2u {
+    if (flags & HAS_SHADING_MAP) == 0u { return id; }
+    let size = vec2u(view.main_pass_viewport.zw);
+    let width = max(1u, (flags >> 16u) & 7u);
+    let phase = vec2u((flags >> 19u) & 3u, (flags >> 21u) & 3u);
+    if (flags & 0x10000000u) != 0u {
+        let start = id * width;
+        if any(start >= size) { return size; }
+        let pixel = min(start + phase, size - 1u);
+        return select(pixel, size, sample_address(pixel, flags) == NO_SCATTERING_SAMPLE);
+    }
+    let work = textureLoad(shading_samples, id, 0).y;
+    if work == 0u { return size; }
+    return address_pixel(work);
+}
+
+fn address_pixel(address: u32) -> vec2u {
+    let index = address - 1u;
+    let width = u32(view.main_pass_viewport.z);
+    return vec2u(index % width, index / width);
+}
+
+fn spatial_source(pixel: vec2u, flags: u32) -> vec2u {
+    let address = sample_address(pixel, flags);
+    if address == 0u { return pixel; }
+    if address == NO_SCATTERING_SAMPLE { return vec2u(view.main_pass_viewport.zw); }
+    return address_pixel(address);
+}
+
+// The G-buffer and first visibility hit are measured at every native pixel.
+// Share only a broad, opaque scattering lobe on the same local surface.
+fn compatible(pixel: vec2u, anchor: vec2u) -> bool {
+    if all(pixel == anchor) || raster_hidden(anchor, constants.reset) { return false; }
+    let p = attachment_pixel(pixel);
+    let a = attachment_pixel(anchor);
+    let surface = textureLoad(gbuffer, p, 0);
+    let other = textureLoad(gbuffer, a, 0);
+    let slope = pow(unpack4x8unorm(surface.r).a, 2.0);
+    if slope <= 0.0225 || surface.g != 0u || other.g != 0u || surface.r != other.r || surface.b != other.b
+        || (surface.a >> 24u) != (other.a >> 24u) || (surface.a & 0x38000000u) != 0u { return false; }
+    let depth = textureLoad(depth_buffer, p, 0);
+    let other_depth = textureLoad(depth_buffer, a, 0);
+    if depth == 0.0 || other_depth == 0.0 { return false; }
+    let size = view.main_pass_viewport.zw;
+    let position = reconstruct_world_position(pixel, depth, size, view.world_from_clip);
+    let point = reconstruct_world_position(anchor, other_depth, size, view.world_from_clip);
+    let normal = octahedral_decode(unpack_24bit_normal(surface.a));
+    let other_normal = octahedral_decode(unpack_24bit_normal(other.a));
+    let wo = camera_outgoing(position, view.view_from_world, view.clip_from_view);
+    let other_wo = camera_outgoing(point, view.view_from_world, view.clip_from_view);
+    if length(wo-other_wo) + 2.0*length(normal-other_normal) >= 0.5*slope { return false; }
+    let span = 2.0 * abs((view.clip_from_world * vec4f(position,1.0)).w) / (size.y * abs(view.clip_from_view[1][1]));
+    let delta = point - position;
+    let incidence = max(0.1, abs(dot(normal, wo)));
+    if length(delta) * incidence > 2.0 * (1.0 + distance(vec2f(pixel), vec2f(anchor))) * span { return false; }
+    let tolerance = max(0.25 * span, 1e-6);
+    if abs(dot(delta, normal)) <= tolerance { return true; }
+    if slope >= 0.125 { return false; }
+    // Shading normals bend across a smooth mesh. Raster depth is affine on
+    // a triangle, so the opposite sample can establish its geometric plane.
+    let opposite = 2 * vec2i(pixel) - vec2i(anchor);
+    if any(opposite < vec2i(0)) || any(vec2u(opposite) >= vec2u(size))
+        || raster_hidden(vec2u(opposite), constants.reset) { return false; }
+    let q = attachment_pixel(vec2u(opposite));
+    let preceding = textureLoad(gbuffer, q, 0);
+    let preceding_depth = textureLoad(depth_buffer, q, 0);
+    if preceding_depth == 0.0 || preceding.r != surface.r || preceding.b != surface.b
+        || preceding.g != surface.g || (preceding.a >> 24u) != (surface.a >> 24u) { return false; }
+    let prediction = 2.0 * depth - preceding_depth;
+    if prediction <= 0.0 { return false; }
+    let plane_point = reconstruct_world_position(anchor, prediction, size, view.world_from_clip);
+    return distance(point, plane_point) * incidence <= tolerance;
+}
+
+fn coarse_source(pixel: vec2u, stride: u32, phase: vec2u, size: vec2u) -> u32 {
+    let own = min(pixel / stride * stride + phase, size - 1u);
+    if all(pixel == own) { return 0u; }
+    let last_cell = (size - 1u) / stride;
+    let near_cell = vec2u(clamp((vec2i(pixel) - vec2i(phase) + i32(stride / 2u)) / i32(stride),
+        vec2i(0), vec2i(last_cell)));
+    let nearest = min(near_cell * stride + phase, size - 1u);
+    if compatible(pixel, nearest) { return 1u + nearest.x + nearest.y * size.x; }
+    if any(nearest != own) && compatible(pixel, own) { return 1u + own.x + own.y * size.x; }
+    // A curved highlight can stay inside the lobe along just one screen axis.
+    let toward = select(vec2i(-1), vec2i(1), pixel >= nearest);
+    for (var axis = 0u; axis < 2u; axis++) {
+        let cell = vec2i(near_cell) + select(vec2i(toward.x, 0), vec2i(0, toward.y), axis == 1u);
+        if any(cell < vec2i(0)) || any(vec2u(cell) > last_cell) { continue; }
+        let anchor = min(vec2u(cell) * stride + phase, size - 1u);
+        if any(anchor != own) && compatible(pixel, anchor) { return 1u + anchor.x + anchor.y * size.x; }
+    }
+    return 0u;
+}
+
+fn classify(pixel: vec2u, size: vec2u, stride: u32, phase: vec2u) -> u32 {
+    if any(pixel >= size) { return NO_SCATTERING_SAMPLE; }
+    let p = attachment_pixel(pixel);
+    let material = textureLoad(gbuffer, p, 0);
+    // The G-buffer stores base colour in the low three bytes of R and
+    // reflectance and metalness in the low two bytes of B.
+    let absorbing = (material.r & 0xffffffu) == 0u && (material.b & 0xffffu) == 0u;
+    if raster_hidden(pixel, constants.reset) || textureLoad(depth_buffer, p, 0) == 0.0 || absorbing {
+        return NO_SCATTERING_SAMPLE;
+    }
+    var address = coarse_source(pixel, stride, phase, size);
+    if address == 0u && stride >= 4u {
+        let fine = stride / 2u;
+        let middle = min((pixel / fine) * fine + phase % fine, size - 1u);
+        // Only a fine anchor that pays for its own rays may serve a neighbor.
+        // Both receivers must agree directly at the smaller angular spacing.
+        if any(pixel != middle) && compatible(pixel, middle) && coarse_source(middle, stride, phase, size) == 0u {
+            address = 1u + middle.x + middle.y * size.x;
+        }
+    }
+    return address;
+}
+
+// Compact the residual jobs once for all five lighting dispatches. Pack
+// each 8x8 workgroup contiguously within a padded 16x16 camera tile.
+var<workgroup> count: atomic<u32>;
+var<workgroup> residual: array<u32,256>;
+@compute @workgroup_size(16, 16)
+fn classify_samples(@builtin(global_invocation_id) id: vec3u, @builtin(local_invocation_id) local: vec3u,
+    @builtin(local_invocation_index) lane: u32) {
+    if lane == 0u { atomicStore(&count, 0u); }
+    workgroupBarrier();
+    let size = vec2u(view.main_pass_viewport.zw);
+    let stride = max(1u, constants.reset & 7u);
+    let phase = vec2u(constants.render_frame, constants.render_frame / stride) % stride;
+    let address = classify(id.xy, size, stride, phase);
+    let anchor = min(id.xy / stride * stride + phase, size - 1u);
+    if address == 0u && any(id.xy != anchor) {
+        residual[atomicAdd(&count, 1u)] = 1u + id.x + id.y * size.x;
+    }
+    workgroupBarrier();
+    let order = (local.x & 7u) + 8u*(local.y & 7u) + 64u*((local.x >> 3u) + 2u*(local.y >> 3u));
+    var work = 0u;
+    if order < atomicLoad(&count) { work = residual[order]; }
+    textureStore(sampling_output, id.xy, vec4u(address, work, 0u, 0u));
+}
+
+@compute @workgroup_size(8, 8)
+fn publish_samples(@builtin(global_invocation_id) id: vec3u) {
+    if any(id.xy >= vec2u(view.main_pass_viewport.zw)) { return; }
+    let address = sample_address(id.xy, constants.reset);
+    if address == 0u { return; }
+    if address == NO_SCATTERING_SAMPLE {
+        retain_surface(id.xy, 0.0, vec4u(0u));
+        let p = attachment_pixel(id.xy);
+        if textureLoad(depth_buffer, p, 0) > 0.0 {
+            let emitted = rgb9e5_to_vec3_(textureLoad(gbuffer, p, 0).g) * view.exposure;
+            let value = select(emitted, vec3f(0.0), raster_hidden(id.xy, constants.reset));
+            textureStore(view_output, p, vec4f(value, 1.0));
+        }
+        return;
+    }
+    retain_sample_address(id.xy, address);
+    // Every donor shaded itself. Only other pixels are written in this dispatch.
+    let light = textureLoad(view_output, attachment_pixel(address_pixel(address)));
+    textureStore(view_output, attachment_pixel(id.xy), light);
+}

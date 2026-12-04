@@ -88,15 +88,15 @@ pub(super) fn triangle_edges(mesh: &Mesh) -> Vec<[Vec3; 2]> {
         .collect()
 }
 
-pub(super) fn world_area(edges: &[[Vec3; 2]], transform: Mat4) -> f64 {
-    edges
-        .iter()
-        .map(|edge| {
-            let a = transform.transform_vector3(edge[0]);
-            let b = transform.transform_vector3(edge[1]);
-            f64::from(a.cross(b).length()) * 0.5
-        })
-        .sum()
+/// Total and largest triangle area in world space. Multiplying edges avoids
+/// loss of precision when a small emitter sits far from the world origin.
+pub(super) fn world_areas(edges: &[[Vec3; 2]], transform: Mat4) -> (f64, f32) {
+    edges.iter().fold((0.0, 0.0), |(sum, largest), edge| {
+        let a = transform.transform_vector3(edge[0]);
+        let b = transform.transform_vector3(edge[1]);
+        let area = 0.5 * a.cross(b).length();
+        (sum + f64::from(area), largest.max(area))
+    })
 }
 
 pub(super) fn luminance(color: Vec3) -> f64 {
@@ -182,11 +182,11 @@ mod tests {
     #[test]
     fn area_handles_nonuniform_scale_and_reflection() {
         let edges = [[Vec3::X, Vec3::Y], [Vec3::Y, Vec3::Z]];
-        assert!((world_area(&edges, Mat4::IDENTITY) - 1.0).abs() < 1e-6);
+        assert!((world_areas(&edges, Mat4::IDENTITY).0 - 1.0).abs() < 1e-6);
         assert!(
-            (world_area(&edges, Mat4::from_scale(Vec3::new(-2.0, 3.0, 4.0))) - 9.0).abs() < 1e-6
+            (world_areas(&edges, Mat4::from_scale(Vec3::new(-2.0, 3.0, 4.0))).0 - 9.0).abs() < 1e-6
         );
-        assert_eq!(world_area(&edges, Mat4::from_scale(Vec3::ZERO)), 0.0);
+        assert_eq!(world_areas(&edges, Mat4::from_scale(Vec3::ZERO)).0, 0.0);
     }
 
     #[test]
@@ -199,7 +199,7 @@ mod tests {
             .with_inserted_indices(Indices::U32(vec![0, 1, 2]));
         let edges = triangle_edges(&mesh);
         assert_eq!(edges.len(), 1);
-        assert!((world_area(&edges, Mat4::IDENTITY) - 3.0).abs() < 1e-6);
+        assert!((world_areas(&edges, Mat4::IDENTITY).0 - 3.0).abs() < 1e-6);
     }
 
     #[test]

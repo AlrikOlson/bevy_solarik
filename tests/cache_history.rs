@@ -1,6 +1,8 @@
 //! Production cache blending bounds expected decay in frames under update throttling.
 #[path = "support/cache_fixture.rs"]
 mod cache_fixture;
+#[path = "support/cache_compaction.rs"]
+mod compaction;
 #[path = "support/preprocess.rs"]
 mod preprocess;
 use wgpu::util::DeviceExt;

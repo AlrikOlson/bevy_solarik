@@ -1,5 +1,6 @@
-import bevy_solarik::realtime::gbuffer_utils::retain_opaque_radiance;
-import bevy_solarik::scene::solid_boundary::scene_has_solid_media;
+@if(UNTEXTURED_TRIANGLES) import bevy_solarik::scene::raytracing_scene_bindings::constant_absorber;
+import bevy_solarik::realtime::opaque_sampling::shading_pixel;
+import bevy_solarik::realtime::camera_visibility::{raster_hidden, raster_incident_medium};
 import bevy_solarik::scene::brdf::has_zero_scattering;
 import bevy_solarik::scene::solid_boundary::{medium_at, sample_solid};
 import bevy_solarik::scene::dielectric::medium_transmission;
@@ -31,7 +32,7 @@ import bevy_solarik::scene::brdf::view_facing_normal;
 import bevy_solarik::scene::brdf::evaluate_brdf_pdf;
 import bevy_solarik::scene::brdf::has_continuous_scattering;
 import bevy_solarik::realtime::surface_path::shade_surface_scattering;
-import bevy_solarik::realtime::gbuffer_utils::gpixel_resolve;
+import bevy_solarik::realtime::gbuffer_utils::{gpixel_resolve, pixel_angle, lighting_sample_count, camera_outgoing};
 import bevy_solarik::realtime::gbuffer_utils::ResolvedGPixel;
 import bevy_solarik::scene::sampling::analytic_light_radiance;
 import bevy_solarik::scene::sampling::shade_gi_connection;
@@ -77,14 +78,15 @@ enable wgpu_ray_query;
 
 
 
-struct SpecularSettings { frame_index: u32, samples_per_pixel: u32 }
+struct SpecularSettings { frame_index: u32, samples_per_pixel: u32, visibility_flags: u32, reconstruct: u32 }
 var<immediate> settings: SpecularSettings;
 
 const DIFFUSE_GI_REUSE_ROUGHNESS_THRESHOLD: f32 = 0.4;
 const SPECULAR_GI_FOR_DI_ROUGHNESS_THRESHOLD: f32 = 0.0225;
 
 @compute @workgroup_size(8, 8, 1)
-fn specular_gi(@builtin(global_invocation_id) global_id: vec3<u32>) {
+fn specular_gi(@builtin(global_invocation_id) dispatch: vec3<u32>) {
+    let global_id = vec3u(shading_pixel(dispatch.xy, settings.visibility_flags), 0u);
     if any(global_id.xy >= vec2u(view.main_pass_viewport.zw)) { return; }
 
     let pixel_index = global_id.x + global_id.y * u32(view.main_pass_viewport.z);
@@ -92,15 +94,13 @@ fn specular_gi(@builtin(global_invocation_id) global_id: vec3<u32>) {
     forest_set_seed(vec2u(pixel_index,settings.frame_index^0x57a7619bu));
 
     let depth = textureLoad(depth_buffer, attachment_pixel(global_id.xy), 0);
-    if depth == 0.0 {
-        return;
-    }
+    if depth == 0.0 || raster_hidden(global_id.xy, settings.visibility_flags) { return; }
     let surface = gpixel_resolve(textureLoad(gbuffer, attachment_pixel(global_id.xy), 0), depth, global_id.xy, view.main_pass_viewport.zw, view.world_from_clip);
 
     if has_zero_scattering(surface.material) { return; }
     let wo_unnormalized = view.world_position - surface.world_position;
     let wo_length = length(wo_unnormalized);
-    let wo = wo_unnormalized / wo_length;
+    let wo = camera_outgoing(surface.world_position, view.view_from_world, view.clip_from_view);
 
     var radiance: vec3<f32>;
     if surface.material.roughness > DIFFUSE_GI_REUSE_ROUGHNESS_THRESHOLD {
@@ -113,14 +113,19 @@ fn specular_gi(@builtin(global_invocation_id) global_id: vec3<u32>) {
     } else if settings.samples_per_pixel > 1u && surface.material.roughness <= MIRROR_ROUGHNESS_THRESHOLD {
         radiance = sample_reflection_footprint(global_id.xy, depth, surface, &rng);
     } else {
-        radiance = trace_primary_specular(global_id.xy, surface, wo, wo_length, 1.0, &rng);
+        let count = select(1u, lighting_sample_count(pixel_angle(view.clip_from_view, view.main_pass_viewport.w)),
+            settings.reconstruct != 0u && surface.material.roughness > MIRROR_ROUGHNESS_THRESHOLD);
+        let incident = raster_incident_medium(global_id.xy, settings.visibility_flags, dot(wo, surface.world_normal) > 0.0);
+        for (var i = 0u; i < count; i++) {
+            radiance += trace_primary_specular(global_id.xy, surface, wo, wo_length, 1.0, incident, &rng);
+        }
+        radiance /= f32(count);
     }
     radiance *= view.exposure;
 
     var pixel_color = textureLoad(view_output, attachment_pixel(global_id.xy));
     pixel_color += vec4(radiance, 0.0);
     textureStore(view_output, attachment_pixel(global_id.xy), pixel_color);
-    if scene_has_solid_media() { retain_opaque_radiance(global_id.xy, pixel_color.rgb / view.exposure); }
 
 @if(VISUALIZE_WORLD_CACHE) {
     textureStore(view_output, attachment_pixel(global_id.xy), vec4(query_world_cache(surface.world_position, surface.world_normal, view.world_position, ray_max_distance(), WORLD_CACHE_CELL_LIFETIME, &rng) * view.exposure, 1.0));
@@ -171,25 +176,31 @@ fn sample_reflection_footprint(pixel: vec2u, depth: f32, center: ResolvedGPixel,
                 outgoing = -direction;
             }
         }
-        sum += trace_primary_specular(pixel, surface, outgoing, distance(view.world_position, surface.world_position), 2.0, rng);
+        sum += trace_primary_specular(pixel, surface, outgoing, distance(view.world_position, surface.world_position), 2.0, vec4f(0.0), rng);
     }
     return sum * 0.25;
 }
 
-fn trace_primary_specular(pixel: vec2u, surface: ResolvedGPixel, wo: vec3f, distance: f32, samples_per_axis: f32, rng: ptr<function, u32>) -> vec3f {
+fn trace_primary_specular(pixel: vec2u, surface: ResolvedGPixel, wo: vec3f, distance: f32, samples_per_axis: f32, incident: vec4f, rng: ptr<function, u32>) -> vec3f {
     let next = sample_specular_brdf(wo, surface.world_normal, surface.material, rng);
     if all(next.throughput <= vec3(0.0)) { return vec3(0.0); }
-    return next.throughput * trace_glossy_path(pixel, surface, distance, next.wi,
-        next.solid_angle_pdf, next.is_delta, samples_per_axis, rng);
+    return next.throughput * trace_glossy_in_medium(pixel, surface, distance, next.wi,
+        next.solid_angle_pdf, next.is_delta, samples_per_axis, incident, rng);
 }
 
 fn trace_glossy_path(pixel_id: vec2<u32>, primary_surface: ResolvedGPixel, initial_ray_t: f32, initial_wi: vec3<f32>, initial_p_bounce: f32, initial_is_delta: bool, samples_per_axis: f32, rng: ptr<function, u32>) -> vec3<f32> {
+    return trace_glossy_in_medium(pixel_id, primary_surface, initial_ray_t, initial_wi,
+        initial_p_bounce, initial_is_delta, samples_per_axis, vec4f(0.0), rng);
+}
+
+fn trace_glossy_in_medium(pixel_id: vec2<u32>, primary_surface: ResolvedGPixel, initial_ray_t: f32, initial_wi: vec3<f32>, initial_p_bounce: f32, initial_is_delta: bool, samples_per_axis: f32, incident: vec4f, rng: ptr<function, u32>) -> vec3<f32> {
     var radiance = vec3(0.0);
     var throughput = vec3(1.0);
 
     var ray_origin = primary_surface.world_position + (primary_surface.world_normal * RAY_T_MIN);
     var wi = initial_wi;
-    var medium = medium_at(ray_origin);
+    var medium = incident;
+    if medium.w == 0.0 { medium = medium_at(ray_origin); }
     var minimum = RAY_T_MIN;
     var p_bounce = initial_p_bounce;
     var previous_scatter_position = primary_surface.world_position;
@@ -255,6 +266,12 @@ fn trace_glossy_path(pixel_id: vec2<u32>, primary_surface: ResolvedGPixel, initi
 }
             continue;
         }
+@if(UNTEXTURED_TRIANGLES && !DLSS_RR_GUIDE_BUFFERS) {
+        if delta_reflection && constant_absorber(material) {
+            radiance += throughput * material.emissive;
+            break;
+        }
+}
 @if(RAY_MATERIAL_FOOTPRINTS) {
         let ray_hit = resolve_ray_hit_filtered(ray, wi, cone);
 }
@@ -416,17 +433,11 @@ fn sample_glossy_direct(hit: ResolvedRayHitFull, wo: vec3f, specular_only: bool,
 
 fn emissive_mis_weight(delta: bool, i: u32, initial_roughness: f32, p_bounce: f32, ray_hit: ResolvedRayHitFull, previous_position: vec3<f32>) -> f32 {
     if delta { return 1.0; }
-    if i != 0u {
-        let p_light = random_emissive_light_solid_angle_pdf(ray_hit, previous_position);
-        return power_heuristic(p_bounce, p_light);
-    } else {
-        // The first bounce gets MIS weight 0.0 or 1.0 depending on if ReSTIR DI shaded using the specular lobe or not
-        if initial_roughness <= SPECULAR_GI_FOR_DI_ROUGHNESS_THRESHOLD {
-            return 1.0;
-        } else {
-            return 0.0;
-        }
+    if i == 0u {
+        if initial_roughness <= SPECULAR_GI_FOR_DI_ROUGHNESS_THRESHOLD { return 1.0; }
+        if initial_roughness > DIFFUSE_GI_REUSE_ROUGHNESS_THRESHOLD { return 0.0; }
     }
+    return power_heuristic(p_bounce, random_emissive_light_solid_angle_pdf(ray_hit, previous_position));
 }
 
 // https://en.wikipedia.org/wiki/Householder_transformation

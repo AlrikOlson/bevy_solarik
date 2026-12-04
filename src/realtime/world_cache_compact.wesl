@@ -16,13 +16,22 @@ var<workgroup> w2: array<u32, 1024u>;
 @if(WORLD_CACHE_NON_ATOMIC_LIFE_BUFFER)
 @compute @workgroup_size(1024, 1, 1)
 fn decay_world_cache(@builtin(global_invocation_id) global_id: vec3<u32>) {
-    let geometry = world_cache.geometry_data[global_id.x];
-    var valid = cache_support_is_valid(geometry.world_position, geometry.support_radius, constants.stable_radius);
-    if (constants.reset & 4u) != 0u {
-        valid = scene_support_is_valid(geometry.world_position, geometry.support_radius);
+    let cell = global_id.x;
+    var reset = (constants.reset & 1u) != 0u;
+    if reset && cell == 0u {
+        world_cache_active_cells_count = 0u;
+        world_cache_active_cells_dispatch = vec3u(0u, 1u, 1u);
     }
-    let reset = (constants.reset & 1u) != 0u || ((constants.reset & 2u) != 0u && !valid);
-    decay_world_cache_cell(global_id.x, reset);
+    if world_cache.life[cell] == 0u { return; }
+    if !reset && (constants.reset & 2u) != 0u {
+        let geometry = world_cache.geometry_data[cell];
+        if (constants.reset & 4u) != 0u {
+            reset = !scene_support_is_valid(geometry.world_position, geometry.support_radius);
+        } else {
+            reset = !cache_support_is_valid(geometry.world_position, geometry.support_radius, constants.stable_radius);
+        }
+    }
+    decay_world_cache_cell(cell, reset);
 }
 
 // Strict containment rejects nonfinite/unknown support and boundary contact.
@@ -32,7 +41,7 @@ fn cache_support_is_valid(position: vec3<f32>, support_radius: f32, stable_radiu
 }
 
 // A reset discards world-space history too, including after coordinate rebasing.
-// Reuse the allocation; the following compaction rebuilds an empty active list.
+// An expired cell has no checksum, accumulated radiance or luminance history.
 @if(WORLD_CACHE_NON_ATOMIC_LIFE_BUFFER)
 fn decay_world_cache_cell(index: u32, reset: bool) {
     var life = select(world_cache.life[index], 1u, reset);
@@ -67,9 +76,17 @@ fn compact_world_cache_single_block(
     if t < 512u { world_cache.work_indices[cell_id.x] = w2[t]; } else { world_cache.work_indices[cell_id.x] = w2[t] + w2[t - 512u]; }
 }
 
+@if(WORLD_CACHE_NON_ATOMIC_LIFE_BUFFER)
 @compute @workgroup_size(1024, 1, 1)
 fn compact_world_cache_blocks(@builtin(local_invocation_index) t: u32) {
-    if t == 0u { w1[0u] = 0u; } else { w1[t] = world_cache.work_indices[t * 1024u - 1u]; }; workgroupBarrier();
+    w1[t] = 0u;
+    if t != 0u {
+        // Each cell holds an exclusive prefix. Include the previous block's
+        // final cell when it is live or the two blocks would overlap.
+        let last = t * 1024u - 1u;
+        w1[t] = world_cache.work_indices[last] + u32(world_cache.life[last] != 0u);
+    }
+    workgroupBarrier();
     if t < 1u { w2[t] = w1[t]; } else { w2[t] = w1[t] + w1[t - 1u]; } workgroupBarrier();
     if t < 2u { w1[t] = w2[t]; } else { w1[t] = w2[t] + w2[t - 2u]; } workgroupBarrier();
     if t < 4u { w2[t] = w1[t]; } else { w2[t] = w1[t] + w1[t - 4u]; } workgroupBarrier();
@@ -99,6 +116,6 @@ fn compact_world_cache_write_active_cells(
     if thread_index == 1023u && workgroup_id.x == 1023u {
         let active_cell_count = compacted_index + u32(cell_active);
         world_cache_active_cells_count = active_cell_count;
-        world_cache_active_cells_dispatch = vec3((active_cell_count + 63u) / 64u, 1u, 1u);
+        world_cache_active_cells_dispatch = vec3((active_cell_count + 255u) / 256u, 1u, 1u);
     }
 }

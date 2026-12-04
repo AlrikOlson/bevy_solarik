@@ -145,7 +145,7 @@ impl Dependencies {
         materials: &StandardMaterialAssets,
         images: &RenderAssets<GpuImage>,
         extensions: Extensions<'_>,
-        global_images: [Option<AssetId<Image>>; 3],
+        global_images: [Option<AssetId<Image>>; 2],
     ) -> Changes {
         let mut mesh_ids: HashSet<AssetId<Mesh>> = HashSet::default();
         let mut material_ids: HashSet<AssetId<StandardMaterial>> = HashSet::default();

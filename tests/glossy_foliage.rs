@@ -7,10 +7,7 @@ use wgpu::util::DeviceExt;
 
 fn shader_body(source: &str, rr: bool) -> String {
     // Replace fixture I/O before WESL formatting changes the source spelling.
-    let source = source.replace("arrayLength(&light_sources)", "arrayLength(&config)")
-        .replace(
-            "return textureSampleLevel(brdf_dfg_lut, brdf_dfg_lut_sampler, vec2<f32>(NdotV, perceptual_roughness), 0.0).rg;",
-            "return vec2(1.0 - pow(1.0 - NdotV, 5.0), pow(1.0 - NdotV, 5.0));");
+    let source = source.replace("arrayLength(&light_sources)", "arrayLength(&config)");
     preprocess::select(&source, if rr { &["DLSS_RR_GUIDE_BUFFERS"] } else { &[] })
         .lines()
         // This fixture supplies deterministic scene I/O and does not issue ray queries.
@@ -39,7 +36,8 @@ fn glossy_foliage_gpu() {
             let glossy = glossy_transport::source(rr);
             let surface = shader_body(include_str!("../src/realtime/surface_path.wesl"), rr);
             let brdf = format!(
-                "{}\n{}\n{}",
+                "{}\n{}\n{}\n{}",
+                include_str!("support/coating_fixture.wgsl"),
                 shader_body(include_str!("../src/lommel_math.wesl"), rr),
                 shader_body(include_str!("../src/gaussian_math.wesl"), rr),
                 shader_body(include_str!("../src/scene/brdf.wesl"), rr)
@@ -73,27 +71,16 @@ fn glossy_foliage_gpu() {
                 mapped_at_creation: false,
             });
             // transmission, primary roughness, leaf emission, scene mode; expected diffuse energy multiplier.
-            let cases: [(&str, [f32; 4], f32); 8] = [
+            let cases: [(&str, [f32; 4], f32); 9] = [
                 ("opaque control", [0.0, 0.001, 0.0, 0.0], 0.0),
-                (
-                    "half transmission",
-                    [0.5, 0.001, 0.0, 0.0],
-                    0.5 * 20.0 / 21.0,
-                ),
-                ("full transmission", [1.0, 0.001, 0.0, 0.0], 20.0 / 21.0),
+                ("half transmission", [0.5, 0.001, 0.0, 0.0], 0.5),
+                ("full transmission", [1.0, 0.001, 0.0, 0.0], 1.0),
                 ("backlit NEE", [0.5, 0.001, 0.0, 1.0], 0.5),
                 ("emission owned once", [1.0, 0.001, 3.0, 2.0], 0.0),
-                ("emission owned by DI", [1.0, 0.1, 3.0, 2.0], 0.0),
-                (
-                    "rough path bypasses cache",
-                    [1.0, 0.6, 0.0, 3.0],
-                    20.0 / 21.0,
-                ),
-                (
-                    "glass before foliage",
-                    [1.0, 0.001, 0.0, 4.0],
-                    0.5 * 20.0 / 21.0,
-                ),
+                ("equal mesh and BSDF densities", [1.0, 0.1, 3.0, 2.0], 0.0),
+                ("broad reflection uses DI", [1.0, 0.6, 3.0, 2.0], 0.0),
+                ("rough path bypasses cache", [1.0, 0.6, 0.0, 3.0], 1.0),
+                ("glass before foliage", [1.0, 0.001, 0.0, 4.0], 0.5),
             ];
             for (name, config, energy) in cases {
                 let input = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -159,7 +146,16 @@ fn glossy_foliage_gpu() {
                         *sum += f64::from(value);
                     }
                 }
-                let emission = if config[1] <= 0.0225 { config[2] } else { 0.0 };
+                // The fixture supplies 0.5 / sr for each proposal. The power
+                // heuristic therefore assigns half the continuous endpoint to this ray.
+                let emission = config[2]
+                    * if config[1] <= 0.0225 {
+                        1.0
+                    } else if config[1] <= 0.4 {
+                        0.5
+                    } else {
+                        0.0
+                    };
                 for (sum, color) in mean.into_iter().zip([0.2, 0.5, 0.8]) {
                     let actual = sum / samples as f64;
                     let expected = f64::from(color * energy + emission);

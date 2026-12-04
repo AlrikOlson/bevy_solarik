@@ -28,7 +28,7 @@ use bevy_image::Image;
 use bevy_material::AlphaMode;
 use bevy_math::{Affine3A, Mat4, UVec4, Vec3, Vec4, ops::cos};
 use bevy_mesh::Mesh;
-use bevy_pbr::{DfgLut, ExtractedDirectionalLight, ExtractedPointLight, StandardMaterial};
+use bevy_pbr::{ExtractedDirectionalLight, ExtractedPointLight, StandardMaterial};
 use bevy_platform::{
     collections::{HashMap, HashSet},
     hash::FixedHasher,
@@ -119,6 +119,7 @@ pub struct RaytracingSceneBindings {
     pub(crate) glass_entities: HashSet<Entity>,
     /// The published triangles all have full coverage; no any-hit material tests.
     full_coverage_triangles: bool,
+    untextured_materials: bool,
     /// Whether this frame's TLAS contains explicitly transmissive foliage.
     pub(crate) has_foliage: bool,
     pub(crate) has_canopy: bool,
@@ -135,9 +136,22 @@ pub struct RaytracingSceneBindings {
     pub debug: super::graphics_debug::SceneSnapshot,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RaySceneVariant {
+    General,
+    FullCoverage,
+    UntexturedTriangles,
+}
+
 impl RaytracingSceneBindings {
-    pub(crate) fn has_only_full_coverage_triangles(&self) -> bool {
-        self.full_coverage_triangles && !self.has_canopy
+    pub(crate) fn shader_variant(&self) -> RaySceneVariant {
+        if self.has_canopy || !self.full_coverage_triangles {
+            RaySceneVariant::General
+        } else if self.untextured_materials {
+            RaySceneVariant::UntexturedTriangles
+        } else {
+            RaySceneVariant::FullCoverage
+        }
     }
 }
 
@@ -204,7 +218,6 @@ struct SceneInputs {
     alpha_testing: bool,
     medium: GpuLightMedium,
     weather: Option<AssetId<Image>>,
-    dfg: AssetId<Image>,
     rings: crate::rings::RingData,
 }
 
@@ -408,7 +421,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
     ),
     texture_assets: Res<RenderAssets<GpuImage>>,
     fallback_texture: Res<FallbackImage>,
-    dfg_lut: Res<DfgLut>,
+    coating: Res<super::coating::CoatingTable>,
     sky_light: Res<SolarikSkyLight>,
     (alpha_testing, ray_settings, planet, atmosphere, rings, readiness, canopy): (
         Res<SolarikAlphaTesting>,
@@ -524,7 +537,6 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         )
         .history_key(),
         weather: weather.map(Handle::id),
-        dfg: dfg_lut.texture.id(),
         rings: rings.0.clone(),
     };
     let blas_changed = scene_cache.blas_generation != blas_manager.generation;
@@ -555,7 +567,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
             &material_assets,
             &texture_assets,
             (&detailed, &gaussian, &lommel),
-            [inputs.sky, inputs.weather, Some(inputs.dfg)],
+            [inputs.sky, inputs.weather],
         )
     };
     drop(dependency_profile);
@@ -908,6 +920,9 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         return;
     }
 
+    // Test prepared materials before adding required fallback bindings. This
+    // includes normal, emission, roughness, Gaussian mask and detail textures.
+    let untextured_materials = textures.is_empty() && scan_textures.is_empty();
     if textures.is_empty() {
         textures.vec.push(fallback_texture.d2.texture_view.deref());
         samplers.push(fallback_texture.d2.sampler.deref());
@@ -924,6 +939,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
     let mut material_transport_flags = 0;
     let mut medium_min = Vec3::splat(f32::MAX);
     let mut medium_max = -medium_min;
+    let mut medium_index = super::medium_index::MediumIndex::default();
     // Invocation-local: allocator slabs and BLAS handles cannot outlive this
     // resource snapshot. Missing sources are cached only until the next call.
     let mut mesh_sources: HashMap<AssetId<Mesh>, Option<(&Blas, GpuInstanceGeometryIds)>> =
@@ -991,7 +1007,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
                         index_buffer_id,
                         index_buffer_offset: index_slice.range.start,
                         triangle_count: (index_slice.range.len() / 3) as u32,
-                        light_probability: 0.0,
+                        ..Default::default()
                     },
                 ))
             })
@@ -1008,6 +1024,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
                 .unwrap_or((Vec3::splat(-f32::MAX), Vec3::splat(f32::MAX)));
             medium_min = medium_min.min(min);
             medium_max = medium_max.max(max);
+            medium_index.add(slot.index, min, max);
         }
         material_transport_flags |= material.flags;
         prepared.transport.add(material.flags);
@@ -1018,33 +1035,14 @@ pub(crate) fn prepare_raytracing_scene_bindings(
                 .insert(entity.entity);
         }
         assert!(slot.index < (1 << 24), "TLAS custom slot capacity");
-        let changed = publication_rows::write(
-            index,
-            input,
-            (geometry, material_id),
-            (
-                transforms.get_mut(),
-                previous_frame_transforms.get_mut(),
-                geometry_ids.get_mut(),
-                material_ids.get_mut(),
-            ),
-            initialize_transforms || dirty_transforms.contains(slot.index),
-        );
-        if changed.geometry {
-            geometry_dirty_indices.push(slot.index);
-        }
-        if changed.material {
-            material_dirty_indices.push(slot.index);
-        }
-        let transform = transforms.get()[index];
-        slots.activate(slot);
-
-        if material.emissive != Vec3::ZERO {
+        let emitter_geometry = (material.emissive != Vec3::ZERO).then(|| {
             // Texture-average emission is not available on the CPU. The
             // material factor is a power estimate; PDFs remain exact.
+            let (area, max_triangle_area) =
+                blas_manager.mesh_world_areas(&mesh, Mat4::from(input.transform));
             light_fluxes.push(
                 luminance(material.emissive)
-                    * blas_manager.mesh_world_area(&mesh, transform)
+                    * area
                     * f64::from(PI)
                     * if material.emission_cone.w > 0.0 {
                         let radius = f64::from(material.emission_cone.w);
@@ -1064,7 +1062,34 @@ pub(crate) fn prepare_raytracing_scene_bindings(
             raytracing_scene_bindings
                 .previous_frame_light_entities
                 .push(entity);
+            GpuInstanceGeometryIds {
+                // The alias table publishes the updated probability after all sources have been visited.
+                light_probability: geometry_ids.get()[index].light_probability,
+                emitter_area: area as f32,
+                max_triangle_area,
+                ..geometry.clone()
+            }
+        });
+        let geometry = emitter_geometry.as_ref().unwrap_or(geometry);
+        let changed = publication_rows::write(
+            index,
+            input,
+            (geometry, material_id),
+            (
+                transforms.get_mut(),
+                previous_frame_transforms.get_mut(),
+                geometry_ids.get_mut(),
+                material_ids.get_mut(),
+            ),
+            initialize_transforms || dirty_transforms.contains(slot.index),
+        );
+        if changed.geometry {
+            geometry_dirty_indices.push(slot.index);
         }
+        if changed.material {
+            material_dirty_indices.push(slot.index);
+        }
+        slots.activate(slot);
 
         instance_id += 1;
     }
@@ -1086,7 +1111,13 @@ pub(crate) fn prepare_raytracing_scene_bindings(
                 blas,
                 tlas_transform(&transforms.get()[index as usize]),
                 index,
-                instance_mask(materials.get()[material_ids.get()[index as usize] as usize].flags),
+                super::medium_index::mask(
+                    index,
+                    instance_mask(
+                        materials.get()[material_ids.get()[index as usize] as usize].flags,
+                    ),
+                    &medium_index.bodies[..medium_index.indexed_count()],
+                ),
             )),
         );
     }
@@ -1333,14 +1364,6 @@ pub(crate) fn prepare_raytracing_scene_bindings(
     span.end(&mut command_encoder);
     render_queue.submit([command_encoder.finish()]);
 
-    let (dfg_view, dfg_sampler) = texture_assets
-        .get(&dfg_lut.texture)
-        .map(|img| (&img.texture_view, &img.sampler))
-        .unwrap_or((
-            &fallback_texture.d2.texture_view,
-            &fallback_texture.d2.sampler,
-        ));
-
     let sky_image = sky_light
         .image
         .as_ref()
@@ -1363,6 +1386,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
             &fallback_texture.cube.texture_view,
             &fallback_texture.cube.sampler,
         ));
+    raytracing_scene_bindings.untextured_materials = untextured_materials;
     raytracing_scene_bindings.full_coverage_triangles = material_transport_flags
         & (MATERIAL_FLAG_ALPHA_MASK | MATERIAL_FLAG_ALPHA_BLEND | MATERIAL_FLAG_DIFFUSE_BLEND)
         == 0;
@@ -1375,7 +1399,10 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         ray_max_distance: ray_settings.max_distance(),
         relative_ray_min: ray_settings.relative_min_distance(),
         material_transport_flags,
-        solid_min: (medium_min - pad).extend(0.0),
+        solid_min: (medium_min - pad).extend(medium_index.indexed_count() as f32),
+        solid_bodies: medium_index.bodies,
+        local_light_count: local_lights.get().len() as u32,
+        directional_light_count: directional_lights.get().len() as u32,
         solid_max: (medium_max + pad).extend(0.0),
         medium: GpuLightMedium::new(
             planet.as_deref(),
@@ -1412,8 +1439,8 @@ pub(crate) fn prepare_raytracing_scene_bindings(
                 directional_lights.binding().unwrap(),
                 local_lights.binding().unwrap(),
                 previous_frame_light_id_translations.binding().unwrap(),
-                dfg_view,
-                dfg_sampler,
+                &coating.view,
+                &coating.sampler,
                 sky_view,
                 sky_sampler,
                 sky_buffer.binding().unwrap(),
@@ -1465,7 +1492,7 @@ impl RaytracingSceneBindings {
                         storage_buffer_read_only_sized(false, None),
                         storage_buffer_read_only_sized(false, None),
                         storage_buffer_read_only_sized(false, None),
-                        texture_2d(TextureSampleType::Float { filterable: true }),
+                        texture_3d(TextureSampleType::Float { filterable: true }),
                         sampler(SamplerBindingType::Filtering),
                         texture_cube(TextureSampleType::Float { filterable: true }),
                         sampler(SamplerBindingType::Filtering),
@@ -1490,6 +1517,7 @@ impl RaytracingSceneBindings {
             debug: super::graphics_debug::SceneSnapshot::default(),
             glass_entities: HashSet::default(),
             full_coverage_triangles: false,
+            untextured_materials: false,
             has_foliage: false,
             has_canopy: false,
             history_stable_radius: 0.0,
@@ -1550,6 +1578,8 @@ struct GpuInstanceGeometryIds {
     index_buffer_offset: u32,
     triangle_count: u32,
     light_probability: f32,
+    emitter_area: f32,
+    max_triangle_area: f32,
 }
 
 #[derive(ShaderType, Clone, Copy)]
@@ -1809,6 +1839,9 @@ struct GpuSkyLight {
     medium: GpuLightMedium,
     solid_min: Vec4,
     solid_max: Vec4,
+    solid_bodies: [super::medium_index::MediumBounds; super::medium_index::CAPACITY],
+    local_light_count: u32,
+    directional_light_count: u32,
 }
 
 /// Mirrors `LightMedium` in `light_medium.wesl`. Metres.

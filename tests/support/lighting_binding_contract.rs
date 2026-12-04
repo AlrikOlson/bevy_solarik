@@ -1,11 +1,18 @@
 #[path = "shader_graph.rs"]
 mod shader_graph;
-use super::{CACHE_BINDINGS, DIRECT_BINDINGS, INDIRECT_BINDINGS, PRIMARY_BINDINGS};
+use super::{
+    CACHE_BINDINGS, DIRECT_BINDINGS, INDIRECT_BINDINGS, PRIMARY_BINDINGS, VISIBILITY_BINDINGS,
+};
 use bevy_shader::ShaderDefVal;
 
 #[test]
 fn every_lighting_entry_point_fits_its_view_layout() {
     let mut graph = shader_graph::Graph::load();
+    let mut optical_layouts = std::collections::HashMap::new();
+    super::super::optical_reconstruction::Pipelines::new(|entry, layout| {
+        optical_layouts.insert(entry, layout.clone());
+        Default::default()
+    });
     let stages = &[
         ("sky_sampling", DIRECT_BINDINGS),
         ("presample_light_tiles", DIRECT_BINDINGS),
@@ -15,7 +22,11 @@ fn every_lighting_entry_point_fits_its_view_layout() {
         ("restir_di", DIRECT_BINDINGS),
         ("restir_gi", INDIRECT_BINDINGS),
         ("specular_gi", INDIRECT_BINDINGS),
+        ("opaque_filter", &[][..]),
+        ("opaque_sampling", &[0, 7, 8, 10, 12, 25, 27, 28][..]),
+        ("camera_visibility", VISIBILITY_BINDINGS),
         ("primary_glass", PRIMARY_BINDINGS),
+        ("optical_reconstruction", PRIMARY_BINDINGS),
         ("primary_foliage", PRIMARY_BINDINGS),
         ("resolve_dlss_rr_textures", INDIRECT_BINDINGS),
     ];
@@ -44,6 +55,13 @@ fn every_lighting_entry_point_fits_its_view_layout() {
                     .map(Into::into),
                 );
             }
+            if stage == "optical_reconstruction" {
+                defs.retain(|d| *d != ShaderDefVal::from("DLSS_RR_GUIDE_BUFFERS"));
+                defs.extend(["DEFER_OPTICAL_LIGHTING", "FULL_COVERAGE_TRIANGLES"].map(Into::into));
+                if !extended {
+                    defs.push("UNTEXTURED_TRIANGLES".into());
+                }
+            }
             if matches!(stage, "world_cache_priority" | "world_cache_update") {
                 defs.push("WORLD_CACHE_PRIORITY_ATOMIC_BUFFER".into());
             }
@@ -59,13 +77,40 @@ fn every_lighting_entry_point_fits_its_view_layout() {
             let (module, info) = graph.validate(&format!("bevy_solarik::realtime::{stage}"), &defs);
             for (idx, ep) in module.entry_points.iter().enumerate() {
                 let uses = info.get_entry_point(idx);
+                let view_slots = if stage == "opaque_sampling" {
+                    match ep.name.as_str() {
+                        "classify_samples" => super::SHADING_MAP_BINDINGS,
+                        "publish_samples" => super::SHADING_COPY_BINDINGS,
+                        other => panic!("missing sampling layout for {other}"),
+                    }
+                } else {
+                    slots
+                };
+                let scratch =
+                    (stage == "optical_reconstruction").then(|| &optical_layouts[ep.name.as_str()]);
                 for (handle, global) in module.global_variables.iter() {
                     let Some(binding) = global.binding else {
                         continue;
                     };
-                    if binding.group == 1 && !uses[handle].is_empty() {
+                    if uses[handle].is_empty() {
+                        continue;
+                    }
+                    if binding.group == 2
+                        && let Some(layout) = scratch
+                    {
                         assert!(
-                            slots.contains(&binding.binding),
+                            layout
+                                .entries
+                                .iter()
+                                .any(|slot| slot.binding == binding.binding),
+                            "{stage} {} needs scratch binding {}",
+                            ep.name,
+                            binding.binding
+                        );
+                    }
+                    if binding.group == 1 {
+                        assert!(
+                            view_slots.contains(&binding.binding),
                             "{stage} {} needs view binding {}",
                             ep.name,
                             binding.binding

@@ -61,8 +61,14 @@ struct WorldCacheStorage {
 
 // frame_index retains the renderer's scrambled RNG seed. It is not a clock.
 // reset bit 0: all history; bit 1: geometry changed; bit 2: regional support available.
+// The primary glass pass uses bit 31 for camera-owned optical reconstruction.
 // A finite stable_radius bounds the region untouched by changed occluders.
-struct PushConstants { frame_index: u32, reset: u32, render_frame: u32, stable_radius: f32 }
+struct PushConstants {
+    frame_index: u32, reset: u32, render_frame: u32, stable_radius: f32,
+    @if(DEFER_OPTICAL_LIGHTING) band_y: u32,
+    @if(DEFER_OPTICAL_LIGHTING) geometry_width: u32,
+    @if(DEFER_OPTICAL_LIGHTING) shading_width: u32,
+}
 var<immediate> constants: PushConstants;
 
 // Don't adjust the size of this struct without also adjusting `prepare::RESOLVED_LIGHT_SAMPLE_STRUCT_SIZE`.

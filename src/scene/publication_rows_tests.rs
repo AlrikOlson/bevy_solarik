@@ -131,7 +131,7 @@ fn full_forest_rows_match_dense_reference_through_remaps_motion_and_settling() {
                     vertex_stride_words: 3 + part % 2,
                     index_buffer_offset: part * 30,
                     triangle_count: 10,
-                    light_probability: 0.0,
+                    ..Default::default()
                 },
                 part + 1,
             )

@@ -47,6 +47,10 @@ impl Mode {
 }
 
 #[cfg(test)]
+#[path = "denoising_tests.rs"]
+mod denoising_tests;
+
+#[cfg(test)]
 #[path = "motion_tests.rs"]
 mod motion_tests;
 
@@ -65,6 +69,7 @@ pub struct Renderer {
     device: RenderDevice,
     queue: RenderQueue,
     pub adapter: Value,
+    pub denoising: bevy_solarik::realtime::SolarikDenoising,
     errors: mpsc::Receiver<String>,
     timer: Option<crate::gpu_time::LightingGpuTimer>,
 }
@@ -205,6 +210,7 @@ impl Renderer {
             device,
             queue,
             adapter,
+            denoising: Default::default(),
             errors,
             timer,
         })
@@ -224,6 +230,20 @@ impl Renderer {
         Ok(start.elapsed().as_secs_f64() * 1000.0)
     }
 
+    fn primary_ready(&self, run: &CameraRun) -> bool {
+        use bevy_solarik::realtime::{
+            SolarikDenoising,
+            graphics_debug::{denoised_signal, primary_glass_ready},
+        };
+        run.mode == Mode::Reference
+            || self.render_entity(run.camera).is_some_and(|view| {
+                let world = self.app.sub_app(RenderApp).world();
+                primary_glass_ready(world, view)
+                    && (self.denoising == SolarikDenoising::Raw
+                        || denoised_signal(world, view).is_some())
+            })
+    }
+
     pub fn start(
         &mut self,
         subject: Subject,
@@ -241,6 +261,9 @@ impl Renderer {
         target.texture_descriptor.usage |= TextureUsages::COPY_SRC;
         let target = world.resource_mut::<Assets<Image>>().add(target);
         let camera = spawn_camera(world, subject, mode, target.clone(), warm_seed, coverage);
+        if mode == Mode::Realtime {
+            world.entity_mut(camera).insert(self.denoising);
+        }
         let mut run = CameraRun {
             camera,
             mode,
@@ -271,7 +294,18 @@ impl Renderer {
                     elapsed
                 );
             }
+            let optical_ready = subject != Subject::Kitchen
+                || mode != Mode::Realtime
+                || self.denoising == bevy_solarik::realtime::SolarikDenoising::Raw
+                || self
+                    .render_entity(camera)
+                    .and_then(|view| {
+                        bevy_solarik::realtime::graphics_debug::optical_shading(world, view)
+                    })
+                    .is_some_and(|(_, separate)| separate);
             if scene.bind_group.is_some()
+                && optical_ready
+                && self.primary_ready(&run)
                 && scene.debug.tlas_active == mesh_count
                 && self.sample_count(&run).unwrap_or(0) > 0
             {
@@ -503,7 +537,12 @@ fn read_texture(
             }
         });
         if values.iter().any(|v| !v.is_finite()) {
-            return Err(format!("non-finite radiance at pixel {}", pixels.len()).into());
+            return Err(format!(
+                "non-finite {values:?} at pixel {} of {:?} readback",
+                pixels.len(),
+                texture.format()
+            )
+            .into());
         }
         pixels.push(values);
     }

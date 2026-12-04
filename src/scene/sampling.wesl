@@ -30,6 +30,7 @@ import bevy_solarik::scene::raytracing_scene_bindings::LightSource;
 import bevy_solarik::scene::raytracing_scene_bindings::LIGHT_SOURCE_KIND_DIRECTIONAL;
 import bevy_solarik::scene::raytracing_scene_bindings::light_source_is_emissive_mesh;
 import bevy_solarik::scene::raytracing_scene_bindings::resolve_triangle_data_full;
+import bevy_solarik::scene::raytracing_scene_bindings::{geometry_ids, transforms, load_vertices, transformed_triangle_area, emitter_trial_acceptance};
 import bevy_solarik::scene::raytracing_scene_bindings::materials;
 import bevy_solarik::scene::raytracing_scene_bindings::material_ids;
 import bevy_solarik::scene::raytracing_scene_bindings::resolve_material_alpha;
@@ -191,27 +192,33 @@ fn random_emissive_light_solid_angle_pdf(hit: ResolvedRayHitFull, previous_posit
     let distance_squared = dot(delta, delta);
     if distance_squared <= 0.0 { return 0.0; }
     let cosine = dot(-delta / sqrt(distance_squared), hit.triangle_world_normal);
+    if cosine <= 0.0 { return 0.0; }
     return area_to_solid_angle_pdf(random_emissive_light_pdf(hit), distance_squared, cosine);
 }
 
 fn random_emissive_light_pdf(hit: ResolvedRayHitFull) -> f32 {
-    let area = f32(hit.triangle_count) * hit.triangle_area;
-    if area <= 0.0 { return 0.0; }
-    return hit.light_probability / area;
+    if hit.triangle_area <= 0.0 { return 0.0; }
+    return hit.light_probability * hit.triangle_probability / hit.triangle_area;
 }
 
 fn generate_random_light_sample(rng: ptr<function, u32>) -> GenerateRandomLightSampleResult {
     let light_count = arrayLength(&light_sources);
+    if light_count == 0u {
+        return GenerateRandomLightSampleResult(LightSample(NULL_LIGHT_ID, 0u), ResolvedLightSample());
+    }
     let bin_id = rand_range_u(light_count, rng);
     let bin = light_sources[bin_id];
     let light_id = select(bin.alias_index, bin_id, rand_f(rng) < bin.alias_threshold);
 
     let light_source = light_sources[light_id];
+    // The minimum-sized storage binding holds a zero record in a dark scene.
+    if light_source.selection_probability <= 0.0 {
+        return GenerateRandomLightSampleResult(LightSample(NULL_LIGHT_ID, 0u), ResolvedLightSample());
+    }
 
     var triangle_id = 0u;
     if light_source_is_emissive_mesh(light_source) {
-        let triangle_count = light_source.kind >> 1u;
-        triangle_id = rand_range_u(triangle_count, rng);
+        triangle_id = sample_emitter_triangle(light_source.id, rng);
     }
 
     let seed = rand_u(rng);
@@ -221,6 +228,21 @@ fn generate_random_light_sample(rng: ptr<function, u32>) -> GenerateRandomLightS
     resolved_light_sample.inverse_pdf /= light_source.selection_probability;
 
     return GenerateRandomLightSampleResult(light_sample, resolved_light_sample);
+}
+
+fn sample_emitter_triangle(slot: u32, rng: ptr<function, u32>) -> u32 {
+    let g = geometry_ids[slot];
+    let acceptance = emitter_trial_acceptance(g);
+    if acceptance >= 0.01 && acceptance <= 0.99 {
+        let transform = transforms[slot];
+        let linear = mat3x3f(transform[0].xyz, transform[1].xyz, transform[2].xyz);
+        for (var attempt = 0u; attempt < 4u; attempt++) {
+            let triangle = rand_range_u(g.triangle_count, rng);
+            let area = transformed_triangle_area(linear, load_vertices(g, triangle));
+            if rand_f(rng) < area / g.max_triangle_area { return triangle; }
+        }
+    }
+    return rand_range_u(g.triangle_count, rng);
 }
 
 fn resolve_light_sample(light_sample: LightSample, light_source: LightSource) -> ResolvedLightSample {
@@ -280,7 +302,6 @@ fn resolve_light_sample(light_sample: LightSample, light_source: LightSource) ->
             light.range,
         );
     } else {
-        let triangle_count = light_source.kind >> 1u;
         let triangle_id = light_sample.light_id & 0xFFFFu;
         let barycentrics = triangle_barycentrics(light_sample.seed);
         let triangle_data = resolve_triangle_data_full(light_source.id, triangle_id, barycentrics);
@@ -300,7 +321,7 @@ fn resolve_light_sample(light_sample: LightSample, light_source: LightSource) ->
             vec4(triangle_data.world_position, LIGHT_SAMPLE_EMISSIVE_MESH),
             triangle_data.triangle_world_normal,
             emission,
-            f32(triangle_count) * triangle_data.triangle_area,
+            triangle_data.triangle_area / max(triangle_data.triangle_probability, 1e-30),
             raw_material.emission_cone.xyz,
             vec2(raw_material.emission_cone.w, 0.0),
             select(0.0, -2.0, raw_material.emission_cone.w > 0.0),
@@ -312,6 +333,7 @@ fn calculate_resolved_light_contribution(resolved_light_sample: ResolvedLightSam
     let positional = resolved_light_sample.world_position.w != LIGHT_SAMPLE_DIRECTIONAL;
     let ray = resolved_light_sample.world_position.xyz - select(vec3(0.0), ray_origin, positional);
     let light_distance = length(ray);
+    if light_distance <= 0.0 || resolved_light_sample.inverse_pdf <= 0.0 { return LightContribution(); }
     let wi = ray / light_distance;
 
     let cos_theta_light = saturate(dot(-wi, resolved_light_sample.world_normal));
@@ -360,7 +382,7 @@ fn local_light_attenuation(sample: ResolvedLightSample, wi: vec3<f32>, light_dis
 fn analytic_light_radiance(origin: vec3<f32>, wi: vec3<f32>, limit: f32, owned: bool, scatter_position: vec3<f32>, extinction: vec3f) -> vec3<f32> {
     if !owned || limit <= RAY_T_MIN { return vec3(0.0); }
     var radiance = vec3(0.0);
-    for (var i = 0u; i < arrayLength(&local_lights); i += 1u) {
+    for (var i = 0u; i < sky_light.local_light_count; i += 1u) {
         let light = local_lights[i];
         let offset = origin - light.position;
         let b = dot(offset, wi);
@@ -382,7 +404,7 @@ fn analytic_light_radiance(origin: vec3<f32>, wi: vec3<f32>, limit: f32, owned: 
         }
     }
     if limit == ray_max_distance() {
-        for (var i = 0u; i < arrayLength(&directional_lights); i += 1u) {
+        for (var i = 0u; i < sky_light.directional_light_count; i += 1u) {
             let light = directional_lights[i];
             if light.cos_theta_max < 1.0 && dot(wi, light.direction_to_light) >= light.cos_theta_max {
                 radiance += exp(-extinction * limit) * light.luminance;
@@ -417,6 +439,7 @@ struct TransmittedLightContribution {
 fn sample_random_light_transmitted(ray_origin: vec3<f32>, world_normal: vec3<f32>, geometric_normal: vec3<f32>, rng: ptr<function, u32>) -> TransmittedLightContribution {
     let sample = generate_random_light_sample(rng).resolved_light_sample;
     var light = calculate_resolved_light_contribution(sample, ray_origin, world_normal);
+    if light.inverse_pdf <= 0.0 { return TransmittedLightContribution(light, 0.0); }
     let side = select(-1.0, 1.0, dot(geometric_normal, light.wi) >= 0.0);
     let origin = ray_origin + geometric_normal * (side * RAY_T_MIN);
     let transmission = trace_light_transmission(origin, sample.world_position);

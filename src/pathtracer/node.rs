@@ -37,7 +37,7 @@ pub fn init_pathtracer_pipelines(
                 texture_storage_2d(TextureFormat::Rgba32Float, StorageTextureAccess::ReadWrite),
                 texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
                 uniform_buffer::<ViewUniform>(true),
-                uniform_buffer::<bevy_math::UVec2>(false),
+                uniform_buffer::<bevy_math::UVec4>(false),
             ),
         ),
     );

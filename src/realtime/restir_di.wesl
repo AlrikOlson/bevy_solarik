@@ -1,15 +1,19 @@
+import bevy_solarik::realtime::opaque_sampling::{shading_pixel, spatial_source};
+import bevy_solarik::realtime::gbuffer_utils::previous_sample_pixel;
+import bevy_solarik::realtime::camera_visibility::raster_hidden;
+import bevy_solarik::realtime::direct_receiver::{DirectReceiver, direct_receiver, light_target};
 import bevy_solarik::scene::brdf::has_zero_scattering;
 import bevy_solarik::filtered_canopy_scene::forest_set_seed;
-import bevy_core_pipeline::tonemapping::tonemapping_luminance as luminance;
 import bevy_pbr::prepass::bindings::PreviousViewUniforms;
 import bevy_pbr::render::utils::rand_f;
 import bevy_pbr::render::utils::rand_range_u;
 import bevy_pbr::render::utils::sample_disk;
-import bevy_render::maths::PI;
 import bevy_render::view::View;
 import bevy_solarik::scene::brdf::evaluate_diffuse_brdf;
-import bevy_solarik::scene::brdf::evaluate_specular_brdf;
-import bevy_solarik::realtime::gbuffer_utils::gpixel_resolve;
+import bevy_solarik::scene::brdf::{evaluate_specular_brdf, specular_brdf_pdf, view_facing_normal};
+import bevy_solarik::scene::sampling::power_heuristic;
+import bevy_solarik::realtime::specular_gi::DIFFUSE_GI_REUSE_ROUGHNESS_THRESHOLD;
+import bevy_solarik::realtime::gbuffer_utils::{gpixel_resolve, camera_outgoing, pixel_angle, lighting_sample_count};
 import bevy_solarik::realtime::gbuffer_utils::pixel_dissimilar;
 import bevy_solarik::realtime::gbuffer_utils::permute_pixel;
 import bevy_solarik::realtime::gbuffer_utils::raster_reconstruction_error;
@@ -37,7 +41,7 @@ import bevy_solarik::realtime::realtime_bindings::gbuffer;
 import bevy_solarik::realtime::realtime_bindings::depth_buffer;
 import bevy_solarik::realtime::realtime_bindings::motion_vectors;
 import bevy_solarik::realtime::gbuffer_utils::matching_previous_surface;
-import bevy_solarik::realtime::realtime_bindings::view;
+import bevy_solarik::realtime::realtime_bindings::{view, previous_view};
 import bevy_solarik::realtime::realtime_bindings::attachment_pixel;
 import bevy_solarik::realtime::realtime_bindings::constants as lighting_constants;
 import bevy_solarik::realtime::realtime_bindings::ResolvedLightSamplePacked;
@@ -58,7 +62,8 @@ const RASTER_SUBPIXEL_STEP = 1.0 / f32(1u << constants::RASTER_SUBPIXEL_BITS);
 const RASTER_SUBPIXEL_STEP = 1.0 / 16.0;
 
 @compute @workgroup_size(8, 8, 1)
-fn initial_and_temporal(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(global_invocation_id) global_id: vec3<u32>) {
+fn initial_and_temporal(@builtin(global_invocation_id) dispatch: vec3<u32>) {
+    let global_id = vec3u(shading_pixel(dispatch.xy, lighting_constants.reset), 0u);
     if any(global_id.xy >= vec2u(view.main_pass_viewport.zw)) { return; }
 
     let pixel_index = global_id.x + global_id.y * u32(view.main_pass_viewport.z);
@@ -66,7 +71,7 @@ fn initial_and_temporal(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin
     forest_set_seed(vec2u(pixel_index,lighting_constants.frame_index));
 
     let depth = textureLoad(depth_buffer, attachment_pixel(global_id.xy), 0);
-    if depth == 0.0 {
+    if depth == 0.0 || raster_hidden(global_id.xy, lighting_constants.reset) {
         store_reservoir_b(global_id.xy, empty_reservoir());
         return;
     }
@@ -76,17 +81,20 @@ fn initial_and_temporal(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin
         store_reservoir_b(global_id.xy, empty_reservoir());
         return;
     }
-    let diffuse_brdf = surface.material.base_color / PI;
-    let initial_reservoir = generate_initial_reservoir(surface.world_position, surface.world_normal, diffuse_brdf, workgroup_id.xy, &rng);
+    let receiver = direct_receiver(surface.world_position, surface.world_normal, surface.material, camera_outgoing(surface.world_position, view.view_from_world, view.clip_from_view));
+    // A wider angular pixel covers more incident directions. Draw more of the
+    // existing emitter candidates while retaining a single shadow connection.
+    let samples = INITIAL_SAMPLES * lighting_sample_count(pixel_angle(view.clip_from_view, view.main_pass_viewport.w));
+    let initial_reservoir = generate_initial_reservoir(receiver, global_id.xy / 8u, samples, &rng);
     let temporal = load_temporal_reservoir(global_id.xy, depth, surface.world_position, surface.world_normal);
-    let merge_result = merge_reservoirs(initial_reservoir, surface.world_position, surface.world_normal, diffuse_brdf,
-        temporal.reservoir, temporal.world_position, temporal.world_normal, temporal.diffuse_brdf, &rng);
+    let merge_result = merge_reservoirs(NeighborInfo(initial_reservoir, receiver), temporal, &rng);
 
     store_reservoir_b(global_id.xy, merge_result.merged_reservoir);
 }
 
 @compute @workgroup_size(8, 8, 1)
-fn spatial_and_shade(@builtin(global_invocation_id) global_id: vec3<u32>) {
+fn spatial_and_shade(@builtin(global_invocation_id) dispatch: vec3<u32>) {
+    let global_id = vec3u(shading_pixel(dispatch.xy, lighting_constants.reset), 0u);
     if any(global_id.xy >= vec2u(view.main_pass_viewport.zw)) { return; }
 
     let pixel_index = global_id.x + global_id.y * u32(view.main_pass_viewport.z);
@@ -96,6 +104,11 @@ fn spatial_and_shade(@builtin(global_invocation_id) global_id: vec3<u32>) {
     let depth = textureLoad(depth_buffer, attachment_pixel(global_id.xy), 0);
     if depth == 0.0 {
         store_reservoir_a(global_id.xy, empty_reservoir());
+        return;
+    }
+    if raster_hidden(global_id.xy, lighting_constants.reset) {
+        store_reservoir_a(global_id.xy, empty_reservoir());
+        textureStore(view_output, attachment_pixel(global_id.xy), vec4f(0.0, 0.0, 0.0, 1.0));
         return;
     }
     let surface = gpixel_resolve(textureLoad(gbuffer, attachment_pixel(global_id.xy), 0), depth, global_id.xy, view.main_pass_viewport.zw, view.world_from_clip);
@@ -105,23 +118,16 @@ fn spatial_and_shade(@builtin(global_invocation_id) global_id: vec3<u32>) {
         textureStore(view_output, attachment_pixel(global_id.xy), vec4f(surface.material.emissive * view.exposure, 1.0));
         return;
     }
-    let diffuse_brdf = surface.material.base_color / PI;
+    let wo = camera_outgoing(surface.world_position, view.view_from_world, view.clip_from_view);
+    let receiver = direct_receiver(surface.world_position, surface.world_normal, surface.material, wo);
     let input_reservoir = load_reservoir_b(global_id.xy);
     let spatial = load_spatial_reservoir(global_id.xy, depth, surface.world_position, surface.world_normal, &rng);
-    let merge_result = merge_reservoirs(input_reservoir, surface.world_position, surface.world_normal, diffuse_brdf,
-        spatial.reservoir, spatial.world_position, spatial.world_normal, spatial.diffuse_brdf, &rng);
+    let merge_result = merge_reservoirs(NeighborInfo(input_reservoir, receiver), spatial, &rng);
     let combined_reservoir = merge_result.merged_reservoir;
 
     // Reusable weights use an unoccluded target in both resampling modes.
     // RGB connection transport belongs only to this receiver's shading.
     store_reservoir_a(global_id.xy, combined_reservoir);
-
-    let wo = normalize(view.world_position - surface.world_position);
-    var brdf = evaluate_diffuse_brdf(wo, merge_result.wi, surface.world_normal, surface.material);
-    // Only consider the specular lobe if the surface is not smooth, else leave it for the specular GI pass to handle
-    if surface.material.roughness > SPECULAR_GI_FOR_DI_ROUGHNESS_THRESHOLD {
-        brdf += evaluate_specular_brdf(wo, merge_result.wi, surface.world_normal, surface.material);
-    }
 
     var raster_error = 0.0;
     // Finite-canopy and Gaussian primary surfaces write analytic intersection
@@ -130,36 +136,48 @@ fn spatial_and_shade(@builtin(global_invocation_id) global_id: vec3<u32>) {
         raster_error = raster_reconstruction_error(global_id.xy, depth, surface.world_normal,
             view.main_pass_viewport.zw, view.world_from_clip, RASTER_SUBPIXEL_STEP);
     }
-    var pixel_color = shade_di_reservoir(merge_result, surface.world_position, surface.world_normal, raster_error);
-    pixel_color *= brdf;
+    let connection = shade_di_reservoir(merge_result, surface.world_position, surface.world_normal, raster_error);
+    var brdf = evaluate_diffuse_brdf(wo, merge_result.wi, surface.world_normal, surface.material);
+    if surface.material.roughness > SPECULAR_GI_FOR_DI_ROUGHNESS_THRESHOLD {
+        var weight = 1.0;
+        // The independent glossy ray also sees mesh emitters. Partition their
+        // common integrand even when the light proposal has been resampled.
+        if merge_result.mesh_pdf > 0.0 && surface.material.roughness <= DIFFUSE_GI_REUSE_ROUGHNESS_THRESHOLD {
+            let normal = view_facing_normal(surface.world_normal, wo);
+            let bsdf_pdf = specular_brdf_pdf(wo, merge_result.wi, normal, surface.material.roughness);
+            weight = power_heuristic(merge_result.mesh_pdf, bsdf_pdf * connection.a);
+        }
+        brdf += weight * evaluate_specular_brdf(wo, merge_result.wi, surface.world_normal, surface.material);
+    }
+    var pixel_color = connection.rgb * brdf;
     pixel_color += surface.material.emissive;
     pixel_color *= view.exposure;
     textureStore(view_output, attachment_pixel(global_id.xy), vec4(pixel_color, 1.0));
 }
 
-fn shade_di_reservoir(result: ReservoirMergeResult, world_position: vec3<f32>, world_normal: vec3<f32>, raster_error: f32) -> vec3<f32> {
-    if !reservoir_valid(result.merged_reservoir) { return vec3(0.0); }
+fn shade_di_reservoir(result: ReservoirMergeResult, world_position: vec3<f32>, world_normal: vec3<f32>, raster_error: f32) -> vec4f {
+    if !reservoir_valid(result.merged_reservoir) { return vec4f(0.0); }
     let transmission = trace_light_transmission(offset_surface_ray(world_position, world_normal, view.world_position, raster_error),
         result.selected_light_world_position);
-    return result.selected_sample_radiance * result.merged_reservoir.unbiased_contribution_weight * transmission.rgb;
+    return vec4f(result.selected_sample_radiance * result.merged_reservoir.unbiased_contribution_weight * transmission.rgb, transmission.a);
 }
 
-fn generate_initial_reservoir(world_position: vec3<f32>, world_normal: vec3<f32>, diffuse_brdf: vec3<f32>, workgroup_id: vec2<u32>, rng: ptr<function, u32>) -> Reservoir {
+fn generate_initial_reservoir(receiver: DirectReceiver, workgroup_id: vec2<u32>, samples: u32, rng: ptr<function, u32>) -> Reservoir {
     var workgroup_rng = (workgroup_id.x * 5782582u) + workgroup_id.y;
     let light_tile_start = rand_range_u(128u, &workgroup_rng) * 1024u;
 
     var reservoir = empty_reservoir();
     var weight_sum = 0.0;
-    let mis_weight = 1.0 / f32(INITIAL_SAMPLES);
+    let mis_weight = 1.0 / f32(samples);
 
     var reservoir_target_function = 0.0;
     var selected_tile_sample = 0u;
-    for (var i = 0u; i < INITIAL_SAMPLES; i++) {
+    for (var i = 0u; i < samples; i++) {
         let tile_sample = light_tile_start + rand_range_u(1024u, rng);
         let resolved_light_sample = unpack_resolved_light_sample(light_tile_resolved_samples[tile_sample], view.exposure);
-        let light_contribution = calculate_resolved_light_contribution(resolved_light_sample, world_position, world_normal);
+        let light_contribution = calculate_resolved_light_contribution(resolved_light_sample, receiver.position, receiver.normal);
 
-        let target_function = luminance(light_contribution.radiance * diffuse_brdf * saturate(dot(light_contribution.wi, world_normal)));
+        let target_function = light_target(receiver, light_contribution.radiance, light_contribution.wi);
         let resampling_weight = mis_weight * (target_function * light_contribution.inverse_pdf);
 
         weight_sum += resampling_weight;
@@ -191,7 +209,7 @@ fn load_temporal_reservoir(pixel_id: vec2<u32>, depth: f32, world_position: vec3
     // DI reservoirs retain unoccluded weights; final visibility is traced now.
     // Global events and the legacy radius path keep their full fallback.
     if (lighting_constants.reset & 1u) != 0u || (lighting_constants.reset & 6u) == 2u {
-        return NeighborInfo(empty_reservoir(), vec3(0.0), vec3(0.0), vec3(0.0));
+        return NeighborInfo(empty_reservoir(), DirectReceiver());
     }
 
     if any(temporal_pixel_id_float < vec2(0.0)) || any(temporal_pixel_id_float >= view.main_pass_viewport.zw) {
@@ -199,7 +217,7 @@ fn load_temporal_reservoir(pixel_id: vec2<u32>, depth: f32, world_position: vec3
     }
 
     let permuted_temporal_pixel_id = permute_pixel(point_temporal_pixel_id, lighting_constants.frame_index, view.main_pass_viewport.zw);
-    var temporal = load_temporal_reservoir_inner(permuted_temporal_pixel_id, depth, world_position, world_normal);
+    var temporal = load_temporal_reservoir_inner(previous_sample_pixel(permuted_temporal_pixel_id), depth, world_position, world_normal);
 
     // An empty receiver has no previous light to look up.
     if !reservoir_valid(temporal.reservoir) { return temporal; }
@@ -209,7 +227,7 @@ fn load_temporal_reservoir(pixel_id: vec2<u32>, depth: f32, world_position: vec3
     let triangle_id = temporal.reservoir.sample.light_id & 0xFFFFu;
     let light_id = previous_frame_light_id_translations[previous_light_id];
     if light_id == LIGHT_NOT_PRESENT_THIS_FRAME {
-        return NeighborInfo(empty_reservoir(), vec3(0.0), vec3(0.0), vec3(0.0));
+        return NeighborInfo(empty_reservoir(), DirectReceiver());
     }
     temporal.reservoir.sample.light_id = (light_id << 16u) | triangle_id;
 
@@ -221,29 +239,32 @@ fn load_temporal_reservoir(pixel_id: vec2<u32>, depth: f32, world_position: vec3
 fn load_temporal_reservoir_inner(temporal_pixel_id: vec2<u32>, depth: f32, world_position: vec3<f32>, world_normal: vec3<f32>) -> NeighborInfo {
     let temporal_surface = matching_previous_surface(temporal_pixel_id, depth, world_position, world_normal);
     if !temporal_surface.valid {
-        return NeighborInfo(empty_reservoir(), vec3(0.0), vec3(0.0), vec3(0.0));
+        return NeighborInfo(empty_reservoir(), DirectReceiver());
     }
 
     let temporal_reservoir = load_reservoir_a(temporal_pixel_id);
-    return NeighborInfo(temporal_reservoir, temporal_surface.world_position, temporal_surface.world_normal, temporal_surface.diffuse_brdf);
+    let wo = camera_outgoing(temporal_surface.world_position, previous_view.view_from_world, previous_view.clip_from_view);
+    return NeighborInfo(temporal_reservoir, direct_receiver(temporal_surface.world_position, temporal_surface.world_normal, temporal_surface.material, wo));
 }
 
 fn load_spatial_reservoir(pixel_id: vec2<u32>, depth: f32, world_position: vec3<f32>, world_normal: vec3<f32>, rng: ptr<function, u32>) -> NeighborInfo {
     for (var i = 0u; i < 5u; i++) {
-        let spatial_pixel_id = get_neighbor_pixel_id(pixel_id, SPATIAL_REUSE_RADIUS_PIXELS, rng);
+        let spatial_pixel_id = spatial_source(get_neighbor_pixel_id(pixel_id, SPATIAL_REUSE_RADIUS_PIXELS, rng), lighting_constants.reset);
 
+        if any(spatial_pixel_id >= vec2u(view.main_pass_viewport.zw)) { continue; }
         let spatial_depth = textureLoad(depth_buffer, attachment_pixel(spatial_pixel_id), 0);
         let spatial_surface = gpixel_resolve(textureLoad(gbuffer, attachment_pixel(spatial_pixel_id), 0), spatial_depth, spatial_pixel_id, view.main_pass_viewport.zw, view.world_from_clip);
-        let spatial_diffuse_brdf = spatial_surface.material.base_color / PI;
+        if spatial_depth == 0.0 { continue; }
         if pixel_dissimilar(depth, world_position, spatial_surface.world_position, world_normal, spatial_surface.world_normal, view) {
             continue;
         }
 
         let spatial_reservoir = load_reservoir_b(spatial_pixel_id);
-        return NeighborInfo(spatial_reservoir, spatial_surface.world_position, spatial_surface.world_normal, spatial_diffuse_brdf);
+        return NeighborInfo(spatial_reservoir, direct_receiver(spatial_surface.world_position, spatial_surface.world_normal, spatial_surface.material,
+            camera_outgoing(spatial_surface.world_position, view.view_from_world, view.clip_from_view)));
     }
 
-    return NeighborInfo(empty_reservoir(), world_position, world_normal, vec3(0.0));
+    return NeighborInfo(empty_reservoir(), DirectReceiver());
 }
 
 fn get_neighbor_pixel_id(center_pixel_id: vec2<u32>, search_radius: f32, rng: ptr<function, u32>) -> vec2<u32> {
@@ -252,12 +273,7 @@ fn get_neighbor_pixel_id(center_pixel_id: vec2<u32>, search_radius: f32, rng: pt
     return vec2<u32>(spatial_id);
 }
 
-struct NeighborInfo {
-    reservoir: Reservoir,
-    world_position: vec3<f32>,
-    world_normal: vec3<f32>,
-    diffuse_brdf: vec3<f32>,
-}
+struct NeighborInfo { reservoir: Reservoir, receiver: DirectReceiver }
 
 struct Reservoir {
     sample: LightSample,
@@ -308,19 +324,12 @@ struct ReservoirMergeResult {
     selected_sample_radiance: vec3<f32>,
     wi: vec3<f32>,
     selected_light_world_position: vec4<f32>,
+    mesh_pdf: f32,
 }
 
-fn merge_reservoirs(
-    canonical_reservoir: Reservoir,
-    canonical_world_position: vec3<f32>,
-    canonical_world_normal: vec3<f32>,
-    canonical_diffuse_brdf: vec3<f32>,
-    other_reservoir: Reservoir,
-    other_world_position: vec3<f32>,
-    other_world_normal: vec3<f32>,
-    other_diffuse_brdf: vec3<f32>,
-    rng: ptr<function, u32>,
-) -> ReservoirMergeResult {
+fn merge_reservoirs(canonical: NeighborInfo, other: NeighborInfo, rng: ptr<function, u32>) -> ReservoirMergeResult {
+    let canonical_reservoir = canonical.reservoir;
+    let other_reservoir = other.reservoir;
     // Resolve each light sample once, then evaluate at both positions
     var canonical_resolved: ResolvedLightSample;
     if reservoir_valid(canonical_reservoir) {
@@ -332,12 +341,12 @@ fn merge_reservoirs(
     }
 
     // Contributions for resampling (evaluate resolved samples at canonical position)
-    let canonical_contribution_canonical_sample = resolved_reservoir_contribution(canonical_reservoir, canonical_resolved, canonical_world_position, canonical_world_normal, canonical_diffuse_brdf);
-    let canonical_contribution_other_sample = resolved_reservoir_contribution(other_reservoir, other_resolved, canonical_world_position, canonical_world_normal, canonical_diffuse_brdf);
+    let canonical_contribution_canonical_sample = resolved_reservoir_contribution(canonical_reservoir, canonical_resolved, canonical.receiver);
+    let canonical_contribution_other_sample = resolved_reservoir_contribution(other_reservoir, other_resolved, canonical.receiver);
 
     // Extra contributions for MIS (evaluate resolved samples at other position)
-    let other_contribution_canonical_sample = resolved_reservoir_contribution(canonical_reservoir, canonical_resolved, other_world_position, other_world_normal, other_diffuse_brdf);
-    let other_contribution_other_sample = resolved_reservoir_contribution(other_reservoir, other_resolved, other_world_position, other_world_normal, other_diffuse_brdf);
+    let other_contribution_canonical_sample = resolved_reservoir_contribution(canonical_reservoir, canonical_resolved, other.receiver);
+    let other_contribution_other_sample = resolved_reservoir_contribution(other_reservoir, other_resolved, other.receiver);
 
     // Resampling weight for canonical sample
     let canonical_sample_mis_weight = balance_heuristic(
@@ -364,14 +373,14 @@ fn merge_reservoirs(
         let inverse_target_function = select(0.0, 1.0 / canonical_contribution_other_sample.target_function, canonical_contribution_other_sample.target_function > 0.0);
         combined_reservoir.unbiased_contribution_weight = weight_sum * inverse_target_function;
 
-        return ReservoirMergeResult(combined_reservoir, canonical_contribution_other_sample.radiance, canonical_contribution_other_sample.wi, other_resolved.world_position);
+        return ReservoirMergeResult(combined_reservoir, canonical_contribution_other_sample.radiance, canonical_contribution_other_sample.wi, other_resolved.world_position, canonical_contribution_other_sample.mesh_pdf);
     } else {
         combined_reservoir.sample = canonical_reservoir.sample;
 
         let inverse_target_function = select(0.0, 1.0 / canonical_contribution_canonical_sample.target_function, canonical_contribution_canonical_sample.target_function > 0.0);
         combined_reservoir.unbiased_contribution_weight = weight_sum * inverse_target_function;
 
-        return ReservoirMergeResult(combined_reservoir, canonical_contribution_canonical_sample.radiance, canonical_contribution_canonical_sample.wi, canonical_resolved.world_position);
+        return ReservoirMergeResult(combined_reservoir, canonical_contribution_canonical_sample.radiance, canonical_contribution_canonical_sample.wi, canonical_resolved.world_position, canonical_contribution_canonical_sample.mesh_pdf);
     }
 }
 
@@ -379,11 +388,13 @@ struct ReservoirContribution {
     radiance: vec3<f32>,
     target_function: f32,
     wi: vec3<f32>,
+    mesh_pdf: f32,
 }
 
-fn resolved_reservoir_contribution(reservoir: Reservoir, resolved: ResolvedLightSample, world_position: vec3<f32>, world_normal: vec3<f32>, diffuse_brdf: vec3<f32>) -> ReservoirContribution {
-    if !reservoir_valid(reservoir) { return ReservoirContribution(vec3(0.0), 0.0, vec3(0.0)); }
-    let light_contribution = calculate_resolved_light_contribution(resolved, world_position, world_normal);
-    let target_function = luminance(light_contribution.radiance * diffuse_brdf * saturate(dot(light_contribution.wi, world_normal)));
-    return ReservoirContribution(light_contribution.radiance, target_function, light_contribution.wi);
+fn resolved_reservoir_contribution(reservoir: Reservoir, resolved: ResolvedLightSample, receiver: DirectReceiver) -> ReservoirContribution {
+    if !reservoir_valid(reservoir) { return ReservoirContribution(vec3(0.0), 0.0, vec3(0.0), 0.0); }
+    let light_contribution = calculate_resolved_light_contribution(resolved, receiver.position, receiver.normal);
+    let target_function = light_target(receiver, light_contribution.radiance, light_contribution.wi);
+    let pdf = light_contribution.solid_angle_pdf * light_sources[reservoir.sample.light_id >> 16u].selection_probability;
+    return ReservoirContribution(light_contribution.radiance, target_function, light_contribution.wi, pdf);
 }

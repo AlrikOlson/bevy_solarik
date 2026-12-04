@@ -47,11 +47,7 @@ fn analytic_lights_gpu() {
             .expect("types end");
         let mut source = sampling[types_start..types_end].to_owned();
         for name in ["analytic_light_radiance", "local_light_attenuation"] {
-            source.push_str(
-                &function(sampling, name)
-                    .replace("arrayLength(&local_lights)", "1u")
-                    .replace("arrayLength(&directional_lights)", "1u"),
-            );
+            source.push_str(&function(sampling, name));
         }
         source.push_str(include_str!("analytic_lights_fixture.wgsl"));
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {

@@ -1,11 +1,10 @@
 import bevy_pbr::deferred::types::unpack_24bit_normal;
-import bevy_pbr::render::rgb9e5::{rgb9e5_to_vec3_, vec3_to_rgb9e5_, MAX_RGB9E5_};
+import bevy_pbr::render::rgb9e5::rgb9e5_to_vec3_;
 import bevy_render::utils::octahedral_decode;
 import bevy_render::view::View;
-import bevy_render::maths::PI;
-import bevy_solarik::realtime::realtime_bindings::{attachment_pixel, gbuffer, previous_surface, previous_view, view};
+import bevy_solarik::realtime::realtime_bindings::{previous_surface, previous_view, view};
 import bevy_render::view::depth_ndc_to_view_z;
-import bevy_solarik::scene::raytracing_scene_bindings::{ResolvedMaterial, ResolvedRayHitFull};
+import bevy_solarik::scene::raytracing_scene_bindings::ResolvedMaterial;
 
 
 
@@ -41,6 +40,27 @@ fn reconstruct_world_position(pixel_id: vec2<u32>, depth: f32, view_size: vec2<f
     return world_pos.xyz / world_pos.w;
 }
 
+// Approximate angular size of a central pixel in a perspective view. Parallel
+// cameras use one shading sample per receiver and the world-space surface test.
+fn pixel_angle(clip_from_view: mat4x4f, height: f32) -> f32 {
+    if clip_from_view[3][3] != 0.0 { return 0.0; }
+    return 2.0 / (abs(clip_from_view[1][1]) * height);
+}
+
+// Nominal 2.4 mrad sample spacing for broad scattering. Coverage stays native.
+fn lighting_sample_count(angle: f32) -> u32 {
+    let ratio = angle / 0.0024;
+    return clamp(u32(ceil(ratio * ratio)), 1u, 8u);
+}
+
+// Direction from the shaded point toward its camera, including parallel projections.
+fn camera_outgoing(point: vec3f, view_from_world: mat4x4f, clip_from_view: mat4x4f) -> vec3f {
+    let view_ray = select(-(view_from_world * vec4f(point, 1.0)).xyz, vec3f(0.0, 0.0, 1.0),
+        clip_from_view[3][3] != 0.0);
+    let rotation = mat3x3f(view_from_world[0].xyz, view_from_world[1].xyz, view_from_world[2].xyz);
+    return normalize(transpose(rotation) * view_ray);
+}
+
 // Rasterized vertices have quantized framebuffer XY. Interpolating their depth
 // and unprojecting the exact pixel centre can therefore fall below the surface.
 // Propagate one subpixel step through the homogeneous quotient, onto the normal.
@@ -70,69 +90,24 @@ struct TemporalSurface {
     valid: bool,
     world_position: vec3f,
     world_normal: vec3f,
-    diffuse_brdf: vec3f,
+    material: ResolvedMaterial,
 }
 
 fn matching_previous_surface(pixel: vec2u, depth: f32, position: vec3f, normal: vec3f) -> TemporalSurface {
     let saved = textureLoad(previous_surface, pixel);
     if saved.x == 0u { return TemporalSurface(); }
-    let prev = gpixel_resolve(vec4u(saved.y, 0u, 0u, saved.z), bitcast<f32>(saved.x),
+    let prev = gpixel_resolve(vec4u(saved.y, 0u, saved.w, saved.z), bitcast<f32>(saved.x),
         pixel, view.main_pass_viewport.zw, previous_view.world_from_clip);
     let valid = !pixel_dissimilar(depth, position, prev.world_position, normal, prev.world_normal, view);
-    return TemporalSurface(valid, prev.world_position, prev.world_normal, prev.material.base_color / PI);
+    return TemporalSurface(valid, prev.world_position, prev.world_normal, prev.material);
 }
 
 // GI spatial shading runs after both temporal passes have finished reading.
 fn retain_surface(pixel: vec2u, depth: f32, gbuffer: vec4u) {
-    textureStore(previous_surface, pixel, vec4u(bitcast<u32>(depth), gbuffer.r, gbuffer.a, 0u));
+    if depth == 0.0 { textureStore(previous_surface, pixel, vec4u(0u)); return; }
+    textureStore(previous_surface, pixel, vec4u(bitcast<u32>(depth), gbuffer.r, gbuffer.a, gbuffer.b));
 }
 
-// The fourth word has no temporal consumers. The final opaque pass fills it,
-// after GI has saved the current geometry. Primary refraction reads this
-// immutable radiance while continuing to write the HDR target.
-fn retain_opaque_radiance(pixel: vec2u, radiance: vec3f) {
-    let surface = textureLoad(previous_surface, pixel);
-    if all(radiance >= vec3f(0.0)) && all(radiance <= vec3f(MAX_RGB9E5_)) {
-        textureStore(previous_surface, pixel, vec4u(surface.xyz, vec3_to_rgb9e5_(radiance)));
-    }
-}
-
-fn reproject_opaque_radiance(hit: ResolvedRayHitFull, wo: vec3f) -> vec4f {
-    if view.clip_from_view[3][3] != 0.0 { return vec4f(0.0); }
-    let clip = view.clip_from_world * vec4f(hit.world_position, 1.0);
-    if clip.w <= 0.0 { return vec4f(0.0); }
-    let uv = clip.xy / clip.w * vec2f(0.5, -0.5) + 0.5;
-    if any(uv < vec2f(0.0)) || any(uv >= vec2f(1.0)) { return vec4f(0.0); }
-    let size = view.main_pass_viewport.zw;
-    let pixel = vec2u(uv * size);
-    let record = textureLoad(previous_surface, pixel);
-    if record.w == 0u || record.x == 0u { return vec4f(0.0); }
-
-    let packed = textureLoad(gbuffer, attachment_pixel(pixel), 0);
-    let surface = gpixel_resolve(packed, bitcast<f32>(record.x), pixel, size, view.world_from_clip);
-    let pixel_width = max(2.0 * clip.w / (size * abs(vec2f(view.clip_from_view[0][0], view.clip_from_view[1][1]))), vec2f(1e-7));
-    let delta = surface.world_position - hit.world_position;
-    if abs(dot(delta, hit.triangle_world_normal)) > 0.15 * length(pixel_width)
-        || length(delta) > 2.0 * length(pixel_width)
-        || dot(surface.world_normal, hit.world_normal) < 0.99
-        || any(abs(surface.material.base_color - hit.material.base_color) > vec3f(0.025))
-        || abs(surface.material.perceptual_roughness - hit.material.perceptual_roughness) > 0.01
-        || abs(surface.material.metallic - hit.material.metallic) > 0.01
-        || abs(surface.material.reflectance - hit.material.reflectance) > 0.01
-        || abs(surface.material.diffuse_transmission - hit.material.diffuse_transmission) > 0.01
-        || abs(surface.material.gaussian_weight - hit.material.gaussian_weight) > 0.01
-        || surface.material.lommel != hit.material.lommel
-        || any(hit.material.emissive != vec3f(0.0)) || any(surface.material.emissive != vec3f(0.0)) {
-        return vec4f(0.0);
-    }
-    // Reusing outgoing radiance is directional. Require the angular separation
-    // to be smaller than half the material's microfacet slope width.
-    let raster_wo = normalize(view.world_position - surface.world_position);
-    if 2.0 * (1.0 - dot(raster_wo, wo)) > 0.25 * hit.material.roughness * hit.material.roughness {
-        return vec4f(0.0);
-    }
-    return vec4f(rgb9e5_to_vec3_(record.w), 1.0);
-}
 
 fn permute_pixel(pixel_id: vec2<u32>, frame_index: u32, view_size: vec2<f32>) -> vec2<u32> {
     let r = frame_index;
@@ -141,4 +116,18 @@ fn permute_pixel(pixel_id: vec2<u32>, frame_index: u32, view_size: vec2<f32>) ->
     shifted_pixel_id ^= vec2(3u);
     shifted_pixel_id -= offset;
     return min(shifted_pixel_id, vec2<u32>(view_size - 1.0));
+}
+
+// A borrowed pixel has no reservoir of its own. Keep the actual previous
+// sampling location so temporal resampling evaluates its original receiver.
+fn retain_sample_address(pixel: vec2u, address: u32) {
+    textureStore(previous_surface, pixel, vec4u(0u, address, 0xffffffffu, 0u));
+}
+
+fn previous_sample_pixel(pixel: vec2u) -> vec2u {
+    let saved = textureLoad(previous_surface, pixel);
+    if saved.x != 0u || saved.z != 0xffffffffu || saved.y == 0u { return pixel; }
+    let width = u32(view.main_pass_viewport.z);
+    let index = saved.y - 1u;
+    return vec2u(index % width, index / width);
 }

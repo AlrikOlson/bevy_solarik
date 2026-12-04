@@ -204,7 +204,7 @@ fn primary_control(@builtin(global_invocation_id) id: vec3u) {
     var rng = initialize(id.xy);
     let hit = receiver();
     let primary = ResolvedGPixel(hit.world_position,hit.world_normal,hit.material);
-    write_control(id.xy,trace_primary_specular(id.xy,primary,UP,0.5,1.0,&rng));
+    write_control(id.xy,trace_primary_specular(id.xy,primary,UP,0.5,1.0,vec4f(0.0),&rng));
 }
 @compute @workgroup_size(8,8)
 fn cache_directional_control(@builtin(global_invocation_id) id: vec3u) {

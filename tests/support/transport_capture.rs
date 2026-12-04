@@ -107,7 +107,7 @@ pub async fn render(
                 .to_vec();
         let restart = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("first reference sample"),
-            contents: bytemuck::cast_slice(&[1u32, 0]),
+            contents: bytemuck::cast_slice(&[1u32, 0, 1, 0]),
             usage: wgpu::BufferUsages::UNIFORM,
         });
         if entry == "pathtrace" {

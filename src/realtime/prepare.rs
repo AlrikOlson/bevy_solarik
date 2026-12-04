@@ -7,6 +7,7 @@ use bevy_camera::{CameraMainTextureUsages, MainPassResolutionOverride};
 #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
 use bevy_ecs::query::Has;
 use bevy_ecs::{
+    change_detection::DetectChanges,
     component::Component,
     entity::Entity,
     query::With,
@@ -67,12 +68,14 @@ pub struct SolarikLightingResources {
     pub di_reservoirs_a: TextureView,
     pub di_reservoirs_b: TextureView,
     pub(super) previous_surface: TextureView,
+    pub(super) camera_hits: super::camera_visibility::CameraHits,
     pub gi_reservoirs_a: Buffer,
     pub gi_reservoirs_b: Buffer,
     pub world_cache: Buffer,
     pub world_cache_b: Buffer,
     pub world_cache_active_cells_count: Buffer,
     pub world_cache_active_cells_dispatch: Buffer,
+    pub(super) world_cache_priority_dispatch: Buffer,
     pub view_size: UVec2,
     pub(crate) seed: Option<u32>,
     pub(crate) completed_frames: core::sync::atomic::AtomicU32,
@@ -82,36 +85,44 @@ pub struct SolarikLightingResources {
 }
 
 pub fn prepare_solari_lighting_resources(
-    #[cfg(any(not(feature = "dlss"), feature = "force_disable_dlss"))] query: Query<
+    #[cfg(any(not(feature = "dlss"), feature = "force_disable_dlss"))] mut query: Query<
         (
             Entity,
             &ExtractedCamera,
-            Option<&SolarikLightingResources>,
+            Option<&mut SolarikLightingResources>,
             Option<&MainPassResolutionOverride>,
             Option<&crate::SolarikSamplingSeed>,
         ),
         With<SolarikLighting>,
     >,
-    #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))] query: Query<
+    #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))] mut query: Query<
         (
             Entity,
             &ExtractedCamera,
-            Option<&SolarikLightingResources>,
+            Option<&mut SolarikLightingResources>,
             Option<&MainPassResolutionOverride>,
             Option<&crate::SolarikSamplingSeed>,
             Has<Dlss<DlssRayReconstructionFeature>>,
+            Has<ViewDlssRayReconstructionTextures>,
         ),
         With<SolarikLighting>,
     >,
     render_device: Res<RenderDevice>,
     mut commands: Commands,
 ) {
-    for query_item in &query {
+    for query_item in &mut query {
         #[cfg(any(not(feature = "dlss"), feature = "force_disable_dlss"))]
         let (entity, camera, solarik_lighting_resources, resolution_override, seed) = query_item;
         #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
-        let (entity, camera, solarik_lighting_resources, resolution_override, seed, has_dlss_rr) =
-            query_item;
+        let (
+            entity,
+            camera,
+            solarik_lighting_resources,
+            resolution_override,
+            seed,
+            has_dlss_rr,
+            has_rr_textures,
+        ) = query_item;
 
         let Some(mut view_size) = camera.physical_viewport_size else {
             continue;
@@ -121,7 +132,20 @@ pub fn prepare_solari_lighting_resources(
         }
 
         let seed = seed.map(|s| s.offset());
-        if solarik_lighting_resources.is_some_and(|r| r.view_size == view_size && r.seed == seed) {
+        #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
+        let provider_changed = has_dlss_rr != has_rr_textures;
+        #[cfg(any(not(feature = "dlss"), feature = "force_disable_dlss"))]
+        let provider_changed = false;
+        if let Some(mut resources) = solarik_lighting_resources
+            && resources.view_size == view_size
+            && !render_device.is_changed()
+            && !provider_changed
+        {
+            if resources.seed != seed {
+                resources.seed = seed;
+                *resources.completed_frames.get_mut() = 0;
+                resources.history.invalidate();
+            }
             continue;
         }
 
@@ -198,18 +222,20 @@ pub fn prepare_solari_lighting_resources(
             mapped_at_creation: false,
         });
 
-        let world_cache_active_cells_dispatch = render_device.create_buffer(&BufferDescriptor {
-            label: Some("solarik_lighting_world_cache_active_cells_dispatch"),
-            size: size_of::<[u32; 3]>() as u64,
-            usage: BufferUsages::INDIRECT
-                | BufferUsages::STORAGE
-                | if cfg!(feature = "graphics_debug") {
-                    BufferUsages::COPY_SRC
-                } else {
-                    BufferUsages::empty()
-                },
-            mapped_at_creation: false,
-        });
+        let indirect = |label| {
+            render_device.create_buffer(&BufferDescriptor {
+                label: Some(label),
+                size: size_of::<[u32; 3]>() as u64,
+                usage: BufferUsages::INDIRECT
+                    | BufferUsages::STORAGE
+                    | if cfg!(feature = "graphics_debug") {
+                        BufferUsages::COPY_SRC
+                    } else {
+                        BufferUsages::empty()
+                    },
+                mapped_at_creation: false,
+            })
+        };
 
         commands.entity(entity).insert(SolarikLightingResources {
             sky_distribution,
@@ -218,12 +244,14 @@ pub fn prepare_solari_lighting_resources(
             di_reservoirs_a,
             di_reservoirs_b,
             previous_surface,
+            camera_hits: Default::default(),
             gi_reservoirs_a,
             gi_reservoirs_b,
             world_cache,
             world_cache_b,
             world_cache_active_cells_count,
-            world_cache_active_cells_dispatch,
+            world_cache_active_cells_dispatch: indirect("solarik_world_cache_selected_dispatch"),
+            world_cache_priority_dispatch: indirect("solarik_world_cache_active_dispatch"),
             view_size,
             seed,
             completed_frames: Default::default(),
@@ -322,6 +350,10 @@ pub fn prepare_solari_lighting_resources(
                         default_view: specular_motion_vectors_view,
                     },
                 });
+        } else if has_rr_textures {
+            commands
+                .entity(entity)
+                .remove::<ViewDlssRayReconstructionTextures>();
         }
     }
 }

@@ -6,6 +6,7 @@ mod output;
 use solarik_reference::scene;
 
 use bevy::prelude::UVec2;
+use bevy_solarik::realtime::SolarikDenoising;
 use capture::{EXPOSURE, Mode, Renderer};
 use coverage::Coverage;
 use output::Replicates;
@@ -24,7 +25,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const USAGE: &str = concat!(
     "solarik-reference --out DIRECTORY [--scene calibration|desk|vanity|kitchen|kitchen-panes|kitchen-counter|all] ",
     "[--mode reference|realtime|both|geometry] [--coverage fixed|grid|taa|spatial] [--size WIDTHxHEIGHT] [--samples N | --gpu-ms N] ",
-    "[--seeds 17,811,...] [--replay]\nDefaults: calibration and desk, both renderers, 256x160, ",
+    "[--seeds 17,811,...] [--replay] [--motion-reference-spp N] [--denoising raw|spatiotemporal]\nDefaults: calibration and desk, both renderers, 256x160, ",
     "16 samples, two seeds (17,811). Output must be a new directory."
 );
 
@@ -38,6 +39,8 @@ struct Options {
     out: PathBuf,
     scenes: Vec<Subject>,
     replay: bool,
+    motion_reference_spp: std::num::NonZeroU32,
+    denoising: SolarikDenoising,
     modes: Vec<Mode>,
     coverage: Coverage,
     size: UVec2,
@@ -49,6 +52,8 @@ impl Options {
         let mut args = env::args().skip(1);
         let mut out = None;
         let mut replay = false;
+        let mut denoising = SolarikDenoising::default();
+        let mut motion_reference_spp = std::num::NonZeroU32::MIN;
         let mut scenes = vec![Subject::Calibration, Subject::Desk];
         let mut modes = vec![Mode::Reference, Mode::Realtime];
         let mut size = UVec2::new(256, 160);
@@ -95,6 +100,19 @@ impl Options {
                         _ => return Err("unknown renderer".into()),
                     }
                 }
+                "--denoising" => {
+                    denoising = match value.as_str() {
+                        "raw" => SolarikDenoising::Raw,
+                        "spatiotemporal" => SolarikDenoising::Spatiotemporal,
+                        _ => return Err("expected raw or spatiotemporal denoising".into()),
+                    }
+                }
+                "--motion-reference-spp" => {
+                    motion_reference_spp = value.parse()?;
+                    if motion_reference_spp.get() > 65536 {
+                        return Err("motion reference samples must be in 1..=65536".into());
+                    }
+                }
                 "--coverage" => coverage = Coverage::parse(&value)?,
                 "--size" => {
                     let (w, h) = value.split_once('x').ok_or("expected WIDTHxHEIGHT")?;
@@ -138,8 +156,13 @@ impl Options {
         if (replay || modes.is_empty()) && scenes != [Subject::Kitchen] {
             return Err("replay and geometry export require --scene kitchen".into());
         }
+        if motion_reference_spp.get() > 1 && (!replay || !modes.contains(&Mode::Reference)) {
+            return Err("--motion-reference-spp applies to reference replays".into());
+        }
         Ok(Some(Self {
             replay,
+            motion_reference_spp,
+            denoising,
             out,
             scenes,
             modes,
@@ -190,6 +213,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let mut renderer = Renderer::new(&options.modes)?;
+    renderer.denoising = options.denoising;
     let mut images = Vec::new();
     let mut uncertainty = Vec::new();
     let revision = checkout_revision();
@@ -204,6 +228,7 @@ fn main() -> Result<()> {
                     options.size,
                     &options.seeds,
                     options.budget,
+                    options.motion_reference_spp,
                     staging.path(),
                 )?;
                 renderer.finish(run)?;
@@ -262,6 +287,9 @@ fn main() -> Result<()> {
         "budget": budget,
         "adapter": renderer.adapter,
         "replay": options.replay,
+        "realtime_denoising": match options.denoising {
+            SolarikDenoising::Raw => "raw", SolarikDenoising::Spatiotemporal => "spatiotemporal",
+        },
         "scenes": options.scenes.iter().map(|subject| subject.name()).collect::<Vec<_>>(),
         "source_checkout": revision,
         "dimensions": options.size.to_array(),

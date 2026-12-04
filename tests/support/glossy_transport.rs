@@ -14,6 +14,7 @@ pub fn source(with_guides: bool) -> String {
         defines,
         &[
             "trace_glossy_path",
+            "trace_glossy_in_medium",
             "emissive_mis_weight",
             "cached_diffuse_scattering",
             "sample_glossy_direct",

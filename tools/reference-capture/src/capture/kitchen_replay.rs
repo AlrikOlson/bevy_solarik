@@ -64,25 +64,34 @@ impl Renderer {
         transform
     }
 
-    pub(crate) fn kitchen_replay(
+    fn kitchen_trajectory(
         &mut self,
         run: &CameraRun,
-        size: UVec2,
-        seeds: &[u32],
-        budget: SamplingBudget,
-        out: &Path,
-    ) -> Result<()> {
+        seed: u32,
+        spp: u32,
+        suffix: &str,
+        captures: &mut Vec<(String, Film)>,
+    ) -> Result<Value> {
         let mut frames = Vec::new();
         let mut times = Vec::new();
         let mut peak_bytes = 0;
         let mut memory_source = None;
-        let mut moving = Vec::new();
-        let mut previous = self
-            .sample_count(run)
-            .ok_or("missing warm camera receipt")?;
+        let mut images = Vec::new();
+        let mut previous = 0;
+        self.app
+            .world_mut()
+            .entity_mut(run.camera)
+            .insert(bevy_solarik::SolarikSamplingSeed(seed));
         for frame in 0..FRAMES {
             let start = Instant::now();
             self.kitchen_pose(run.camera, frame);
+            if run.mode == Mode::Reference {
+                self.app
+                    .world_mut()
+                    .get_mut::<bevy_solarik::pathtracer::Pathtracer>(run.camera)
+                    .ok_or("missing reference camera")?
+                    .reset = true;
+            }
             if run.mode == Mode::Realtime {
                 run.coverage
                     .prepare_frame(&mut self.app.world_mut().entity_mut(run.camera), frame);
@@ -92,7 +101,11 @@ impl Renderer {
             let count = self
                 .sample_count(run)
                 .ok_or("camera stopped reporting completed work")?;
-            if count == 0 || (run.mode == Mode::Realtime && count != previous + 1) {
+            if !self.primary_ready(run)
+                || count == 0
+                || (run.mode == Mode::Realtime && count != previous + 1)
+                || (run.mode == Mode::Reference && count != spp)
+            {
                 return Err(format!(
                     "camera missed motion frame {frame}, completed {previous} then {count}"
                 )
@@ -104,13 +117,29 @@ impl Renderer {
                 peak_bytes = peak_bytes.max(bytes);
                 bytes
             });
-            frames.push(
-                json!({"frame":frame, "completed":count, "frame_ms":ms, "device_bytes":bytes}),
-            );
+            let passes = if let Some(timer) = &self.timer {
+                timer.pass_milliseconds(&self.device, &self.queue, run.mode == Mode::Realtime)?
+            } else {
+                [None; 2]
+            };
+            let optics = if run.mode == Mode::Realtime {
+                let view = self
+                    .render_entity(run.camera)
+                    .ok_or("camera lost its render view")?;
+                let render_world = self.app.sub_app(bevy::render::RenderApp).world();
+                Some(
+                    bevy_solarik::realtime::graphics_debug::optical_shading(render_world, view)
+                        .ok_or("kitchen primary glass did not dispatch this frame")?,
+                )
+            } else {
+                None
+            };
+            frames.push(json!({"frame":frame, "completed":count, "frame_ms":ms,
+                "optical_shading_cell_width":optics.map(|v| v.0), "optical_separate_passes":optics.map(|v| v.1), "device_bytes":bytes, "lighting_gpu_ms":passes[0], "primary_gpu_ms":passes[1]}));
             times.push(ms);
             if let Some(&(name, _)) = POSES.iter().find(|(_, index)| *index == frame) {
-                // Read the actual moving frame after queue completion. Encoding
-                // waits until the clock has stopped on the entire trajectory.
+                // Retain the actual frame after GPU completion. Files are written
+                // only after both independent trajectories in this pair have finished.
                 let film = Film {
                     pixels: self.linear_frame(run, count)?,
                     display_rgba: self.display_frame(run)?,
@@ -118,14 +147,69 @@ impl Renderer {
                     lighting_gpu_ms: None,
                     last_realtime: None,
                 };
-                moving.push((name, film));
+                let stem = format!("kitchen-{name}-{}-motion{suffix}", run.mode.name());
+                images.push(json!({"pose":name, "frame":frame, "image":format!("{stem}.exr")}));
+                captures.push((stem, film));
             }
         }
         times.sort_by(f64::total_cmp);
         let quantile = |p: f64| times[(p * FRAMES as f64).ceil() as usize - 1];
-        for (name, film) in moving {
-            let stem = format!("kitchen-{name}-{}-motion", run.mode.name());
-            output::save(out, &stem, size, &film)?;
+        Ok(json!({
+            "seed":seed, "samples_per_moving_frame":spp, "frames":frames, "motion_images":images,
+            "frame_ms_p50":quantile(0.50), "frame_ms_p95":quantile(0.95), "frame_ms_p99":quantile(0.99),
+            "peak_device_bytes":memory_source.map(|_|peak_bytes), "memory_source":memory_source,
+        }))
+    }
+
+    pub(crate) fn kitchen_replay(
+        &mut self,
+        run: &CameraRun,
+        size: UVec2,
+        seeds: &[u32],
+        budget: SamplingBudget,
+        reference_spp: std::num::NonZeroU32,
+        out: &Path,
+    ) -> Result<()> {
+        use bevy_solarik::pathtracer::PathtracerSamplesPerFrame;
+        let spp = if run.mode == Mode::Reference {
+            self.app
+                .world_mut()
+                .entity_mut(run.camera)
+                .insert(PathtracerSamplesPerFrame(reference_spp));
+            reference_spp.get()
+        } else {
+            1
+        };
+        let mut trajectories = Vec::new();
+        // Complete the independent pair before image encoding. Long custom
+        // seed lists can reuse the same eight-image working set.
+        for pair in seeds.chunks(2) {
+            let mut captures = Vec::new();
+            for &seed in pair {
+                let suffix = if trajectories.is_empty() {
+                    String::new()
+                } else {
+                    format!("-{seed}")
+                };
+                trajectories.push(self.kitchen_trajectory(
+                    run,
+                    seed,
+                    spp,
+                    &suffix,
+                    &mut captures,
+                )?);
+            }
+            for (stem, film) in captures {
+                output::save(out, &stem, size, &film)?;
+            }
+        }
+        if run.mode == Mode::Reference {
+            let mut world_camera = self.app.world_mut().entity_mut(run.camera);
+            world_camera.remove::<PathtracerSamplesPerFrame>();
+            world_camera
+                .get_mut::<bevy_solarik::pathtracer::Pathtracer>()
+                .ok_or("missing reference camera")?
+                .reset = false;
         }
         let mut shots = Vec::new();
         for (name, frame) in POSES {
@@ -142,16 +226,19 @@ impl Renderer {
                 export_scene(self.app.world_mut(), camera, size, frame, &scene)?;
             }
         }
-        let motion = json!({
-            "dimensions": size.to_array(), "frames":frames, "shots":shots,
-            "warmup_frame_ms": run.warmup_frame_ms,
-            "motion_images":POSES.map(|(name, frame)|json!({"frame":frame, "image":format!("kitchen-{name}-{}-motion.exr",run.mode.name())})),
-            "timing":"Game transforms, Bevy update, rendering and GPU queue completion into an offscreen image. Memory queries and image readback are outside the timer.",
-            "renderer":run.mode.name(), "frame_ms_p50":quantile(0.50), "frame_ms_p95":quantile(0.95), "frame_ms_p99":quantile(0.99),
-            "peak_device_bytes": memory_source.map(|_|peak_bytes), "memory_source":memory_source,
-            "realtime_budget_ms": match (run.mode, size.x, size.y) {
-                (Mode::Realtime,1280,720) => Some(1000.0/30.0), (Mode::Realtime,1920,1080) => Some(1000.0/60.0), _ => None
-            },
+        let mut motion = trajectories[0].clone();
+        motion["trajectories"] = json!(trajectories);
+        motion["dimensions"] = json!(size.to_array());
+        motion["renderer"] = json!(run.mode.name());
+        motion["shots"] = json!(shots);
+        motion["warmup_frame_ms"] = json!(run.warmup_frame_ms);
+        motion["timing"] = json!(
+            "One game pose, Bevy update and completed offscreen GPU frame. Timestamp and image readbacks are outside the timer."
+        );
+        motion["realtime_budget_ms"] = json!(match (run.mode, size.x, size.y) {
+            (Mode::Realtime, 1280, 720) => Some(1000.0 / 30.0),
+            (Mode::Realtime, 1920, 1080) => Some(1000.0 / 60.0),
+            _ => None,
         });
         fs::write(
             out.join(format!("motion-{}.json", run.mode.name())),

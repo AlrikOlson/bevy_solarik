@@ -35,6 +35,8 @@ struct InstanceGeometryIds {
     index_buffer_offset: u32,
     triangle_count: u32,
     light_probability: f32,
+    emitter_area: f32,
+    max_triangle_area: f32,
 }
 
 struct VertexBuffer { words: array<vec4f> }
@@ -128,6 +130,7 @@ struct LocalLight {
 
 // The sky: a cubemap in the scene's radiance units, scaled by `intensity`
 // (0 when the scene has no sky).
+struct MediumBounds { lower: vec4f, upper: vec4f }
 struct SkyLight {
     intensity: f32,
     ray_max_distance: f32,
@@ -138,6 +141,9 @@ struct SkyLight {
     medium: LightMedium,
     solid_min: vec4f,
     solid_max: vec4f,
+    solid_bodies: array<MediumBounds, 6>,
+    local_light_count: u32,
+    directional_light_count: u32,
 }
 
 struct DirectionalLight {
@@ -163,7 +169,7 @@ const LIGHT_NOT_PRESENT_THIS_FRAME = 0xFFFFFFFFu;
 @group(0) @binding(11) var<storage> directional_lights: array<DirectionalLight>;
 @group(0) @binding(12) var<storage> local_lights: array<LocalLight>;
 @group(0) @binding(13) var<storage> previous_frame_light_id_translations: array<u32>;
-@group(0) @binding(14) var brdf_dfg_lut: texture_2d<f32>;
+@group(0) @binding(14) var brdf_dfg_lut: texture_3d<f32>;
 @group(0) @binding(15) var brdf_dfg_lut_sampler: sampler;
 @group(0) @binding(16) var sky_texture: texture_cube<f32>;
 @group(0) @binding(17) var sky_sampler: sampler;
@@ -453,11 +459,19 @@ struct ResolvedRayHitFull {
     triangle_area: f32,
     // Actual triangle normal for area/solid-angle Jacobians, never normal-mapped.
     triangle_world_normal: vec3<f32>,
-    triangle_count: u32,
+    triangle_probability: f32,
     light_probability: f32,
     material: ResolvedMaterial,
     @if((RAY_MATERIAL_FOOTPRINTS)) ray_cone: vec2f, 
     @if((RAY_MATERIAL_FOOTPRINTS)) normal_spread: f32, 
+}
+
+// A constant emitter on a black, nonreflecting triangle is independent of its
+// UVs, tangent frame and view direction. Textured or collimated emission must
+// resolve the hit before evaluating radiance.
+fn constant_absorber(m: Material) -> bool {
+    return all(m.base_color == vec3f(0.0)) && m.reflectance == 0.0 && m.metallic == 0.0
+        && m.gaussian.z == 0.0 && m.emissive_texture_id == TEXTURE_MAP_NONE && m.emission_cone.w == 0.0;
 }
 
 fn resolve_material(material: Material, uv: vec2<f32>) -> ResolvedMaterial {
@@ -467,15 +481,19 @@ fn resolve_material_filtered(material: Material, uv: vec2f, uv_width: vec2f) -> 
     var m: ResolvedMaterial;
 
     m.base_color = material.base_color.rgb;
+@if(!UNTEXTURED_TRIANGLES) {
     if material.base_color_texture_id != TEXTURE_MAP_NONE {
         m.base_color *= sample_texture_filtered(material.base_color_texture_id, uv, uv_width);
     }
+}
 
     m.emission_cone = material.emission_cone;
     m.emissive = material.emissive.rgb;
+@if(!UNTEXTURED_TRIANGLES) {
     if material.emissive_texture_id != TEXTURE_MAP_NONE {
         m.emissive *= sample_texture_filtered(material.emissive_texture_id, uv, uv_width);
     }
+}
 
     m.reflectance = material.reflectance;
     m.lommel = (material.flags & 32u) != 0u;
@@ -489,18 +507,22 @@ fn resolve_material_filtered(material: Material, uv: vec2f, uv_width: vec2f) -> 
 
     m.perceptual_roughness = material.perceptual_roughness;
     m.metallic = material.metallic;
+@if(!UNTEXTURED_TRIANGLES) {
     if material.metallic_roughness_texture_id != TEXTURE_MAP_NONE {
         let metallic_roughness = sample_texture_filtered(material.metallic_roughness_texture_id, uv, uv_width);
         m.perceptual_roughness *= metallic_roughness.g;
         m.metallic *= metallic_roughness.b;
     }
+}
 
     m.gaussian_weight = 0.0;
+@if(!UNTEXTURED_TRIANGLES) {
     if material.gaussian.z > 0.0 {
         m.gaussian_weight = sample_texture_alpha(u32(material.gaussian.w), uv);
         m.reflectance = mix(m.reflectance, material.gaussian.x, m.gaussian_weight);
         m.perceptual_roughness = mix(m.perceptual_roughness, material.gaussian.y, m.gaussian_weight);
     }
+}
     m.roughness = m.perceptual_roughness * m.perceptual_roughness;
 
     return m;
@@ -566,18 +588,30 @@ fn resolve_ray_hit_filtered(ray_hit: SceneHit, direction: vec3f, cone: vec2f) ->
     return hit;
 }
 
-fn load_vertices(instance_geometry_ids: InstanceGeometryIds, triangle_id: u32) -> array<Vertex, 3> {
-    let index_buffer = &index_buffers[instance_geometry_ids.index_buffer_id].indices;
-    let words = &vertex_buffers[instance_geometry_ids.vertex_buffer_id].words;
+fn triangle_vertex_words(g: InstanceGeometryIds, primitive: u32) -> vec3u {
+    let indices = &index_buffers[g.index_buffer_id].indices;
+    let first = primitive * 3u + g.index_buffer_offset;
+    let vertices = vec3u((*indices)[first], (*indices)[first + 1u], (*indices)[first + 2u]);
+    return (vertices + g.vertex_buffer_offset) * g.vertex_stride_words;
+}
 
-    let indices_i = (triangle_id * 3u) + vec3(0u, 1u, 2u) + instance_geometry_ids.index_buffer_offset;
-    let indices = vec3((*index_buffer)[indices_i.x], (*index_buffer)[indices_i.y], (*index_buffer)[indices_i.z]) + instance_geometry_ids.vertex_buffer_offset;
+// Closed interfaces only need the three positions when finding the physical face.
+fn triangle_face_normal(g: InstanceGeometryIds, primitive: u32) -> vec3f {
+    let offsets = triangle_vertex_words(g, primitive);
+    let words = &vertex_buffers[g.vertex_buffer_id].words;
+    let a = (*words)[offsets.x].xyz;
+    return cross((*words)[offsets.y].xyz - a, (*words)[offsets.z].xyz - a);
+}
+
+fn load_vertices(instance_geometry_ids: InstanceGeometryIds, triangle_id: u32) -> array<Vertex, 3> {
+    let offsets = triangle_vertex_words(instance_geometry_ids, triangle_id);
+    let words = &vertex_buffers[instance_geometry_ids.vertex_buffer_id].words;
 
     // Vertex offsets count whole vertices within the Bevy slab. Each painted
     // vertex adds its RGBA after the ordinary position, normal, UV and tangent.
     var vertices: array<Vertex, 3>;
     for (var i = 0u; i < 3u; i++) {
-        let first = indices[i] * instance_geometry_ids.vertex_stride_words;
+        let first = offsets[i];
         let a = (*words)[first];
         let b = (*words)[first + 1u];
         var color = vec4f(1.0);
@@ -587,6 +621,26 @@ fn load_vertices(instance_geometry_ids: InstanceGeometryIds, triangle_id: u32) -
         vertices[i] = Vertex(a.xyz, vec3f(a.w, b.xy), b.zw, (*words)[first + 2u], color);
     }
     return vertices;
+}
+
+fn transformed_triangle_area(linear: mat3x3f, v: array<Vertex, 3>) -> f32 {
+    return 0.5 * length(cross(linear * (v[1].position - v[0].position), linear * (v[2].position - v[0].position)));
+}
+
+fn emitter_trial_acceptance(g: InstanceGeometryIds) -> f32 {
+    return select(0.0, saturate(g.emitter_area / f32(g.triangle_count) / g.max_triangle_area),
+        g.emitter_area > 0.0 && g.emitter_area < 3.402823e38 && g.max_triangle_area > 0.0);
+}
+
+// Four independent area-rejection draws, followed by one uniform fallback.
+// This marginal PMF applies to both light samples and BSDF hits.
+fn emitter_triangle_probability(g: InstanceGeometryIds, area: f32) -> f32 {
+    let uniform = 1.0 / f32(g.triangle_count);
+    let acceptance = emitter_trial_acceptance(g);
+    if acceptance < 0.01 || acceptance > 0.99 { return uniform; }
+    let reject = 1.0 - acceptance;
+    let fallback = reject * reject * reject * reject;
+    return mix(area / g.emitter_area, uniform, fallback);
 }
 
 fn transform_positions(transform: mat4x4<f32>, vertices: array<Vertex, 3>) -> array<vec3<f32>, 3> {
@@ -651,6 +705,7 @@ fn resolve_triangle_data_filtered(instance_id: u32, triangle_id: u32, barycentri
     normal_spread = sqrt(curvature_squared) * footprint;
     normal_variance = min(normal_spread*normal_spread/12.0, 1.0);
 }
+@if(!UNTEXTURED_TRIANGLES) {
     if material.normal_map_texture_id != TEXTURE_MAP_NONE {
         let TBN = calculate_tbn_mikktspace(world_normal, world_tangent);
         let T = TBN[0];
@@ -666,14 +721,16 @@ fn resolve_triangle_data_filtered(instance_id: u32, triangle_id: u32, barycentri
         Nt.z = sqrt(max(1.0 - dot(Nt.xy, Nt.xy), 0.0)); // Reconstruct Z to support two-channel normal maps
         world_normal = normalize(Nt.x * T + Nt.y * B + Nt.z * N);
     }
+}
 
     let triangle_edge0 = world_vertices[0] - world_vertices[1];
     let triangle_edge1 = world_vertices[0] - world_vertices[2];
-    let triangle_area = length(cross(triangle_edge0, triangle_edge1)) / 2.0;
+    let triangle_area = transformed_triangle_area(object_linear, vertices);
 
     var resolved_material = resolve_material_filtered(material, uv, uv_width);
     let color = vertex_color(vertices, barycentrics);
     resolved_material.base_color *= color.rgb;
+@if(!UNTEXTURED_TRIANGLES) {
     let detail = surface_details[material_id];
     if detail.textures.x != TEXTURE_MAP_NONE {
         let rotation = mat3x3(transform[0].xyz, transform[1].xyz, transform[2].xyz);
@@ -693,6 +750,7 @@ fn resolve_triangle_data_filtered(instance_id: u32, triangle_id: u32, barycentri
         resolved_material.roughness = resolved_material.perceptual_roughness * resolved_material.perceptual_roughness;
         world_normal = normalize(normal_matrix * detail_normal(n, sampled.gradient));
     }
+}
 @if(RAY_MATERIAL_FOOTPRINTS) {
     // Add unresolved normal variance in GGX alpha-squared space.
     resolved_material.roughness = sqrt(min(1.0,
@@ -714,7 +772,7 @@ fn resolve_triangle_data_filtered(instance_id: u32, triangle_id: u32, barycentri
     resolved.vertex_alpha = color.a;
     resolved.triangle_area = triangle_area;
     resolved.triangle_world_normal = normalize(cross(triangle_edge0, triangle_edge1));
-    resolved.triangle_count = instance_geometry_ids.triangle_count;
+    resolved.triangle_probability = emitter_triangle_probability(instance_geometry_ids, triangle_area);
     resolved.light_probability = instance_geometry_ids.light_probability;
     resolved.material = resolved_material;
 @if(RAY_MATERIAL_FOOTPRINTS) {

@@ -1,3 +1,4 @@
+@if(UNTEXTURED_TRIANGLES) import bevy_solarik::scene::raytracing_scene_bindings::constant_absorber;
 import bevy_solarik::scene::brdf::has_zero_scattering;
 import bevy_solarik::scene::solid_boundary::{medium_at, sample_solid};
 import bevy_solarik::scene::dielectric::medium_transmission;
@@ -11,7 +12,8 @@ import bevy_solarik::scene::raytracing_scene_bindings::scene_hit_alpha;
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::resolve_ray_hit_filtered;
 @if((PRIMARY_CANOPY_DIRECT_ONLY)) import bevy_solarik::realtime::primary_light_trace::light_trace_set;
 @if((PRIMARY_CANOPY_DIRECT_ONLY)) import bevy_solarik::realtime::primary_light_trace::light_trace_set_u;
-import bevy_pbr::render::utils::rand_f;
+import bevy_pbr::render::utils::{rand_f, rand_u};
+import bevy_solarik::scene::path_roulette::apply_russian_roulette;
 import bevy_solarik::scene::brdf::evaluate_brdf;
 import bevy_solarik::scene::brdf::evaluate_and_sample_brdf;
 import bevy_solarik::scene::brdf::evaluate_brdf_pdf;
@@ -58,12 +60,17 @@ fn shade_surface_path(initial: ResolvedRayHitFull, initial_wo: vec3<f32>, rng: p
 // point adds only scattering, so a secondary handoff cannot count it twice.
 fn shade_surface_scattering(initial: ResolvedRayHitFull, initial_wo: vec3<f32>, rng: ptr<function, u32>) -> vec3<f32> {
     if has_zero_scattering(initial.material) { return vec3f(0.0); }
+    let medium = medium_at(initial.world_position + initial_wo * RAY_T_MIN);
+    return scatter_in_medium(initial, initial_wo, medium, false, rng);
+}
+
+fn scatter_in_medium(initial: ResolvedRayHitFull, initial_wo: vec3f, incident_medium: vec4f, first_direct_sampled: bool, rng: ptr<function, u32>) -> vec3f {
     var hit = initial;
 @if(RAY_MATERIAL_FOOTPRINTS) {
     var cone = initial.ray_cone;
 }
     var wo = initial_wo;
-    var medium = medium_at(initial.world_position + initial_wo * RAY_T_MIN);
+    var medium = incident_medium;
     var throughput = vec3(1.0);
     var radiance = vec3(0.0);
 @if(PRIMARY_CANOPY_DIRECT_ONLY) {
@@ -75,7 +82,7 @@ fn shade_surface_scattering(initial: ResolvedRayHitFull, initial_wo: vec3<f32>, 
 }
     for (var bounce = 0u; bounce < vertex_count; bounce += 1u) {
         let last = bounce + 1u == vertex_count;
-        if has_continuous_scattering(hit.material) && arrayLength(&light_sources) > 0u {
+        if (!first_direct_sampled || bounce != 0u) && has_continuous_scattering(hit.material) && arrayLength(&light_sources) > 0u {
             let shadow = sample_random_light_transmitted(hit.world_position,
                 hit.world_normal, hit.geometric_world_normal, rng);
             let light = shadow.light;
@@ -93,7 +100,13 @@ fn shade_surface_scattering(initial: ResolvedRayHitFull, initial_wo: vec3<f32>, 
         if last { break; }
         let next = evaluate_and_sample_brdf(wo, hit.world_normal, hit.material, rng);
         throughput *= next.throughput;
-        if all(throughput <= vec3(0.0)) { break; }
+        // A hidden receiver can see a bright source only after another
+        // refraction. Give its first nonzero BSDF connection a real ray.
+        if first_direct_sampled && bounce == 0u {
+            if all(throughput <= vec3f(0.0)) { return radiance; }
+        } else if !apply_russian_roulette(&throughput, bounce + 1u, rand_u(rng)) {
+            return radiance;
+        }
 @if(RAY_MATERIAL_FOOTPRINTS) {
         cone = scatter_ray_cone(cone, hit.normal_spread, next.sampled_roughness);
 }
@@ -130,6 +143,13 @@ fn shade_surface_scattering(initial: ResolvedRayHitFull, initial_wo: vec3<f32>, 
                 previous_position = position;
                 continue;
             }
+@if(UNTEXTURED_TRIANGLES) {
+            // A delta path owns emission at this hit without a competing light
+            // sample. A constant emitter needs neither UVs nor a surface frame.
+            if delta && constant_absorber(raw) {
+                return radiance + throughput * raw.emissive;
+            }
+}
 @if(RAY_MATERIAL_FOOTPRINTS) {
             let candidate = resolve_ray_hit_filtered(ray, wi, cone);
 }

@@ -1,3 +1,7 @@
+@if(UNTEXTURED_TRIANGLES) import bevy_solarik::scene::raytracing_scene_bindings::{constant_absorber, scene_hit_material};
+import bevy_solarik::realtime::opaque_sampling::{shading_pixel, spatial_source};
+import bevy_solarik::realtime::gbuffer_utils::previous_sample_pixel;
+import bevy_solarik::realtime::camera_visibility::raster_hidden;
 import bevy_solarik::scene::brdf::has_zero_scattering;
 import bevy_solarik::filtered_canopy_scene::forest_set_seed;
 import bevy_solarik::scene::scene_hit::scene_hit_is_miss;
@@ -13,7 +17,7 @@ import bevy_render::view::View;
 import bevy_solarik::scene::brdf::evaluate_diffuse_brdf;
 import bevy_solarik::realtime::surface_path::shade_surface_scattering;
 import bevy_solarik::realtime::sky_sampling::sample_sky_mixture;
-import bevy_solarik::realtime::gbuffer_utils::gpixel_resolve;
+import bevy_solarik::realtime::gbuffer_utils::{gpixel_resolve, camera_outgoing};
 import bevy_solarik::realtime::gbuffer_utils::pixel_dissimilar;
 import bevy_solarik::realtime::gbuffer_utils::permute_pixel;
 import bevy_solarik::scene::sampling::sample_random_light_transmitted;
@@ -58,7 +62,8 @@ const MAX_GI_SAMPLE_AGE = 16.0;
 const SKY_SAMPLE_DISTANCE = 10000.0;
 
 @compute @workgroup_size(8, 8, 1)
-fn initial_and_temporal(@builtin(global_invocation_id) global_id: vec3<u32>) {
+fn initial_and_temporal(@builtin(global_invocation_id) dispatch: vec3<u32>) {
+    let global_id = vec3u(shading_pixel(dispatch.xy, constants.reset), 0u);
     if any(global_id.xy >= vec2u(view.main_pass_viewport.zw)) { return; }
 
     let pixel_index = global_id.x + global_id.y * u32(view.main_pass_viewport.z);
@@ -66,7 +71,7 @@ fn initial_and_temporal(@builtin(global_invocation_id) global_id: vec3<u32>) {
     forest_set_seed(vec2u(pixel_index,constants.frame_index^0x7a78b931u));
 
     let depth = textureLoad(depth_buffer, attachment_pixel(global_id.xy), 0);
-    if depth == 0.0 {
+    if depth == 0.0 || raster_hidden(global_id.xy, constants.reset) {
         gi_reservoirs_b[pixel_index] = empty_reservoir();
         return;
     }
@@ -85,7 +90,8 @@ fn initial_and_temporal(@builtin(global_invocation_id) global_id: vec3<u32>) {
 }
 
 @compute @workgroup_size(8, 8, 1)
-fn spatial_and_shade(@builtin(global_invocation_id) global_id: vec3<u32>) {
+fn spatial_and_shade(@builtin(global_invocation_id) dispatch: vec3<u32>) {
+    let global_id = vec3u(shading_pixel(dispatch.xy, constants.reset), 0u);
     if any(global_id.xy >= vec2u(view.main_pass_viewport.zw)) { return; }
 
     let pixel_index = global_id.x + global_id.y * u32(view.main_pass_viewport.z);
@@ -94,8 +100,9 @@ fn spatial_and_shade(@builtin(global_invocation_id) global_id: vec3<u32>) {
 
     let depth = textureLoad(depth_buffer, attachment_pixel(global_id.xy), 0);
     let packed_surface = textureLoad(gbuffer, attachment_pixel(global_id.xy), 0);
-    retain_surface(global_id.xy, depth, packed_surface);
-    if depth == 0.0 {
+    let visible_depth = select(depth, 0.0, raster_hidden(global_id.xy, constants.reset));
+    retain_surface(global_id.xy, visible_depth, packed_surface);
+    if visible_depth == 0.0 {
         gi_reservoirs_a[pixel_index] = empty_reservoir();
         return;
     }
@@ -114,7 +121,7 @@ fn spatial_and_shade(@builtin(global_invocation_id) global_id: vec3<u32>) {
     // Endpoint radiance, age and unoccluded weights survive spatial reuse.
     gi_reservoirs_a[pixel_index] = combined_reservoir;
 
-    let wo = normalize(view.world_position - surface.world_position);
+    let wo = camera_outgoing(surface.world_position, view.view_from_world, view.clip_from_view);
     let brdf = evaluate_diffuse_brdf(wo, merge_result.wi, surface.world_normal, surface.material);
 
     var pixel_color = textureLoad(view_output, attachment_pixel(global_id.xy));
@@ -155,6 +162,12 @@ fn generate_initial_reservoir(world_position: vec3<f32>, world_normal: vec3<f32>
         return reservoir;
     }
 
+@if(UNTEXTURED_TRIANGLES) {
+    // Direct lighting owns an emissive mesh. A black absorbing surface
+    // with no emission still supplies a real, zero-radiance GI endpoint.
+    let raw = scene_hit_material(ray);
+    if constant_absorber(raw) && any(raw.emissive > vec3f(0.0)) { return reservoir; }
+}
 @if(RAY_MATERIAL_FOOTPRINTS) {
     let cone = primary_ray_cone(view.clip_from_view, view.main_pass_viewport.zw, distance(world_position, view.world_position) + ray.t);
     let sample_point = resolve_ray_hit_filtered(ray, ray_direction, cone);
@@ -241,7 +254,7 @@ fn load_temporal_reservoir(pixel_id: vec2<u32>, depth: f32, world_position: vec3
     }
 
     let permuted_temporal_pixel_id = permute_pixel(point_temporal_pixel_id, constants.frame_index, view.main_pass_viewport.zw);
-    var temporal = load_temporal_reservoir_inner(permuted_temporal_pixel_id, depth, world_position, world_normal);
+    var temporal = load_temporal_reservoir_inner(previous_sample_pixel(permuted_temporal_pixel_id), depth, world_position, world_normal);
 
     temporal.reservoir = age_temporal_reservoir(temporal.reservoir);
 
@@ -272,13 +285,14 @@ fn load_temporal_reservoir_inner(temporal_pixel_id: vec2<u32>, depth: f32, world
     }
 }
 
-    return NeighborInfo(temporal_reservoir, temporal_surface.world_position, temporal_surface.world_normal, temporal_surface.diffuse_brdf);
+    return NeighborInfo(temporal_reservoir, temporal_surface.world_position, temporal_surface.world_normal, temporal_surface.material.base_color / PI);
 }
 
 fn load_spatial_reservoir(pixel_id: vec2<u32>, depth: f32, world_position: vec3<f32>, world_normal: vec3<f32>, rng: ptr<function, u32>) -> NeighborInfo {
     for (var i = 0u; i < 5u; i++) {
-        let spatial_pixel_id = get_neighbor_pixel_id(pixel_id, SPATIAL_REUSE_RADIUS_PIXELS, rng);
+        let spatial_pixel_id = spatial_source(get_neighbor_pixel_id(pixel_id, SPATIAL_REUSE_RADIUS_PIXELS, rng), constants.reset);
 
+        if any(spatial_pixel_id >= vec2u(view.main_pass_viewport.zw)) { continue; }
         let spatial_depth = textureLoad(depth_buffer, attachment_pixel(spatial_pixel_id), 0);
         let spatial_surface = gpixel_resolve(textureLoad(gbuffer, attachment_pixel(spatial_pixel_id), 0), spatial_depth, spatial_pixel_id, view.main_pass_viewport.zw, view.world_from_clip);
         let spatial_diffuse_brdf = spatial_surface.material.base_color / PI;

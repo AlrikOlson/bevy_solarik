@@ -36,7 +36,9 @@ fn primary_glass_gpu() {
             label: Some("primary glass transport"),
             source: preprocess::wgsl(
                 format!(
-                    "{glass}\n{}\n{}\n{}",
+                    "{glass}\n{}\n{}\n{}\n{}\n{}",
+                    preprocess::select(include_str!("../src/realtime/optical_denoise.wesl"), &[]),
+                    include_str!("../src/scene/path_roulette.wesl"),
                     solid_scene::solid_scene_fixture(),
                     preprocess::select(&production[start..], &[]),
                     include_str!("primary_glass_fixture.wgsl")
@@ -44,14 +46,18 @@ fn primary_glass_gpu() {
                 .into(),
             ),
         });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: None,
-            layout: None,
-            module: &shader,
-            entry_point: Some("probe"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        let pipeline = |entry| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: None,
+                layout: None,
+                module: &shader,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let primary = pipeline("probe");
+        let population = pipeline("check_endpoint_population");
         let output = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: 16,
@@ -183,8 +189,20 @@ fn primary_glass_gpu() {
                     [0.0, 0.2, 0.4, 0.6],
                     [0.4, 0.55, 0.7],
                 ),
-            ]);
+            ])
+            .chain([(
+                "optical receiver populations",
+                [0.25, 0.5, 0.75, 1.0],
+                [1.5, 0.5, 0.0, 1.0],
+                [0.0; 4],
+                [0.5, 0.375, 0.375],
+            )]);
         for (name, pane, config, hidden, expected) in cases {
+            let pipeline = if name == "optical receiver populations" {
+                &population
+            } else {
+                &primary
+            };
             let mode = [
                 if name.starts_with("diffuse") {
                     1.0
@@ -217,7 +235,7 @@ fn primary_glass_gpu() {
             let mut encoder = device.create_command_encoder(&Default::default());
             {
                 let mut pass = encoder.begin_compute_pass(&Default::default());
-                pass.set_pipeline(&pipeline);
+                pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &group, &[]);
                 pass.dispatch_workgroups(1, 1, 1);
             }

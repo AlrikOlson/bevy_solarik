@@ -52,6 +52,7 @@ impl Rig {
         ));
         app.add_plugins((
             ExtractComponentPlugin::<Pathtracer>::default(),
+            ExtractComponentPlugin::<super::PathtracerSamplesPerFrame>::default(),
             ExtractComponentPlugin::<crate::SolarikSamplingSeed>::default(),
             ExtractComponentPlugin::<CameraMainTextureUsages>::default(),
         ));
@@ -242,6 +243,25 @@ fn independent_camera_films() {
     rig.prepare();
     rig.sample(a, green);
     rig.expect("same sampling seed", a, green, 2.0);
+    rig.app
+        .world_mut()
+        .entity_mut(main)
+        .insert(super::PathtracerSamplesPerFrame(
+            core::num::NonZeroU32::new(4).unwrap(),
+        ));
+    rig.prepare();
+    rig.sample(a, green);
+    rig.expect(
+        "four paths in one frame preserve earlier samples",
+        a,
+        green,
+        6.0,
+    );
+    rig.app
+        .world_mut()
+        .entity_mut(main)
+        .remove::<super::PathtracerSamplesPerFrame>();
+    rig.prepare();
 
     // Pipeline or scene bindings can miss several frames. Run extraction and preparation normally without recording a dispatch.
     rig.app
@@ -256,7 +276,7 @@ fn independent_camera_films() {
         .unwrap()
         .reset = false;
     rig.prepare();
-    rig.expect("dispatch unavailable", a, green, 2.0);
+    rig.expect("dispatch unavailable", a, green, 6.0);
     rig.sample(a, BLUE);
     rig.expect("first dispatch after reset pulse", a, BLUE, 1.0);
     rig.render()

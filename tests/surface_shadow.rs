@@ -48,7 +48,8 @@ fn surface_shadow_gpu() {
             .collect::<Vec<_>>()
             .join("\n");
         let mut source = format!(
-            "{glass}\n{}\n{}",
+            "{glass}\n{}\n{}\n{}",
+            include_str!("../src/scene/path_roulette.wesl"),
             solid_scene::solid_scene_fixture(),
             include_str!("surface_shadow_fixture.wgsl")
         );
@@ -56,7 +57,11 @@ fn surface_shadow_gpu() {
             include_str!("../src/scene/brdf.wesl"),
             "has_zero_scattering",
         ));
-        for name in ["shade_surface_path", "shade_surface_scattering"] {
+        for name in [
+            "shade_surface_path",
+            "shade_surface_scattering",
+            "scatter_in_medium",
+        ] {
             source.push_str(
                 &function(surface, name)
                     .replace("arrayLength(&light_sources)", "arrayLength(&config)"),

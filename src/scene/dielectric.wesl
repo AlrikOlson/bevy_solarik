@@ -1,6 +1,16 @@
 // A medium is packed with the material: inverse-metre RGB extinction, absolute IOR.
 const AIR = vec4f(0.0, 0.0, 0.0, 1.0);
 
+// These four physical coefficients identify a homogeneous optical medium,
+// including when the same boundary is returned by either touching mesh.
+fn medium_key(volume: vec4f) -> u32 {
+    let v = bitcast<vec4u>(volume);
+    var hash = (2166136261u ^ v.x) * 16777619u;
+    hash = (hash ^ v.y) * 16777619u;
+    hash = (hash ^ v.z) * 16777619u;
+    return (hash ^ v.w) * 16777619u;
+}
+
 fn medium_transmission(medium: vec4f, metres: f32) -> vec3f {
     return exp(-medium.xyz * max(0.0, metres));
 }

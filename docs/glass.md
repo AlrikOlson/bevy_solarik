@@ -34,7 +34,7 @@ cargo build --locked -p solarik-reference --features playback --example kitchen_
 cargo run --release --locked -p solarik-reference -- --scene kitchen --replay --mode both --size 320x180 --samples 256 --seeds 17,811 --out target/kitchen
 ```
 
-The kitchen uses smooth interfaces. Rough refraction and focused sunlight on the counter remain open. The full-resolution motion also exceeds its current frame budgets on the M5 Max. [Independent reference and motion checks](reference-capture.md#kitchen-waterline).
+The kitchen uses smooth glass and water. The camera reconstructs noisy lighting on rough opaque surfaces and traces the changing direction through each smooth optical interface. On an M5 Max, the 1080p kitchen dives measured 12.04–13.71 ms p99 across both seeds and both run orders, with 1,276 MiB of peak Metal allocation. An earlier run on the shared GPU exceeded the 16.67 ms target. The native image comparison shows the grain remaining on the spoon. Rough refraction and focused sunlight have separate visual targets. [Independent reference and motion checks](reference-capture.md#kitchen-waterline) · [Per-camera reconstruction measurements](reference-capture.md#per-camera-reconstruction).
 
 ## Put a tinted window in a scene
 

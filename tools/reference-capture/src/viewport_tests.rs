@@ -330,3 +330,94 @@ fn game_cameras_own_their_viewport_pixels() -> Result<()> {
     );
     Ok(())
 }
+#[test]
+#[ignore = "requires a full offscreen ray-query adapter"]
+fn reconstructed_glass_uses_local_cells_at_an_odd_viewport_offset() -> Result<()> {
+    let mut renderer = Renderer::new(&[Mode::Realtime])?;
+    let run = renderer.start(
+        Subject::Kitchen,
+        Mode::Realtime,
+        TARGET,
+        811,
+        Coverage::Fixed,
+    )?;
+    let world = renderer.app.world_mut();
+    world.insert_resource(ClearColor(GUARD));
+    let second = spawn_camera(
+        world,
+        Subject::Kitchen,
+        Mode::Realtime,
+        run.display.clone(),
+        811,
+        Coverage::Fixed,
+    );
+    let cameras = [run.camera, second];
+    for camera in cameras {
+        let mut projection = world.get_mut::<Projection>(camera).unwrap();
+        let Projection::Perspective(lens) = &mut *projection else {
+            unreachable!()
+        };
+        // A narrow lens activates four-pixel cells even in this small test target.
+        lens.fov = 5.0_f32.to_radians();
+    }
+    let control = capture(
+        &mut renderer,
+        cameras,
+        &run.display,
+        Layout {
+            name: "optical-origin",
+            origins: [Some(UVec2::ZERO), None],
+            last: 0,
+            reduced: false,
+        },
+        None,
+    )?;
+    let offset = UVec2::new(265, 155);
+    let layout = Layout {
+        name: "optical-offset",
+        origins: [Some(UVec2::new(9, 11)), Some(offset)],
+        last: 1,
+        reduced: false,
+    };
+    let split = capture(&mut renderer, cameras, &run.display, layout, None)?;
+    for camera in cameras {
+        let view = renderer
+            .render_entity(camera)
+            .ok_or("missing optical camera")?;
+        assert_eq!(
+            bevy_solarik::realtime::graphics_debug::optical_shading(
+                renderer.app.sub_app(RenderApp).world(),
+                view
+            ),
+            Some((4, true))
+        );
+    }
+    let guard = control.hdr[index(TARGET - UVec2::ONE)];
+    let mut difference = 0.0;
+    let mut energy = 0.0;
+    for y in 0..TARGET.y {
+        for x in 0..TARGET.x {
+            let p = UVec2::new(x, y);
+            let observed = split.hdr[index(p)];
+            if let Some(q) = local(p, Some(offset), VIEW) {
+                let reference = control.hdr[index(q)];
+                for channel in 0..3 {
+                    difference += f64::from((observed[channel] - reference[channel]).abs());
+                    energy += f64::from(reference[channel].abs());
+                }
+            } else {
+                assert_eq!(
+                    observed, guard,
+                    "optical dispatch wrote outside its camera at {p}"
+                );
+            }
+        }
+    }
+    assert!(
+        energy > 0.0 && difference / energy < 0.035,
+        "split glass error {}",
+        difference / energy
+    );
+    renderer.finish(run)?;
+    Ok(())
+}

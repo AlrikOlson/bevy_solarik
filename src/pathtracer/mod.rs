@@ -46,7 +46,10 @@ impl Plugin for PathtracingPlugin {
         }
         app.init_resource::<crate::SolarikDeviceStatus>();
         embedded_asset!(app, "pathtracer.wesl");
-        app.add_plugins(ExtractComponentPlugin::<Pathtracer>::default());
+        app.add_plugins((
+            ExtractComponentPlugin::<Pathtracer>::default(),
+            ExtractComponentPlugin::<PathtracerSamplesPerFrame>::default(),
+        ));
     }
 
     fn finish(&self, app: &mut App) {
@@ -79,3 +82,9 @@ pub struct Pathtracer {
     /// Start a new estimate on the next dispatch. Set this after changing the scene.
     pub reset: bool,
 }
+
+/// Number of independent paths per pixel in one completed reference frame.
+/// An unconfigured camera traces one. Changing the batch preserves the current film.
+#[derive(Component, Clone, Copy, bevy_render::extract_component::ExtractComponent)]
+#[extract_app(RenderApp)]
+pub struct PathtracerSamplesPerFrame(pub core::num::NonZeroU32);

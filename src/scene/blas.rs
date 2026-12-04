@@ -1,4 +1,4 @@
-use super::light_sampling::{triangle_edges, world_area};
+use super::light_sampling::{triangle_edges, world_areas};
 use alloc::collections::VecDeque;
 use bevy_asset::AssetId;
 use bevy_ecs::{
@@ -47,10 +47,10 @@ impl BlasManager {
         self.vertex_words.get(mesh).copied()
     }
 
-    pub fn mesh_world_area(&self, mesh: &AssetId<Mesh>, transform: Mat4) -> f64 {
+    pub(super) fn mesh_world_areas(&self, mesh: &AssetId<Mesh>, transform: Mat4) -> (f64, f32) {
         self.triangle_edges
             .get(mesh)
-            .map_or(0.0, |edges| world_area(edges, transform))
+            .map_or((0.0, 0.0), |edges| world_areas(edges, transform))
     }
 
     pub fn get(&self, mesh: &AssetId<Mesh>) -> Option<&Blas> {

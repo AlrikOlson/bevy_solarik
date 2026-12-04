@@ -78,7 +78,7 @@ fn nested_sparse_and_touching_instances_use_the_medium_on_each_side() {
                 &blas,
                 rows[..12].try_into().unwrap(),
                 slot as u32,
-                2,
+                2 | (4 << i),
             ));
         }
         let ids = gpu.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -141,7 +141,7 @@ fn nested_sparse_and_touching_instances_use_the_medium_on_each_side() {
         let expected = [
             1.0, 1.52, 1.333, 1.52, 1.2, 1.7, 1.0, 1.52, 1.333, 1.2, 1.52, 1.0,
         ];
-        let bytes = (expected.len() * size_of::<f32>()) as u64;
+        let bytes = (2 * expected.len() * size_of::<f32>()) as u64;
         let buffer = |usage| {
             gpu.create_buffer(&wgpu::BufferDescriptor {
                 label: None,
@@ -191,7 +191,11 @@ fn nested_sparse_and_touching_instances_use_the_medium_on_each_side() {
         gpu.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         let mapped = readback.get_mapped_range(..).unwrap();
         let measured: &[f32] = bytemuck::cast_slice(&mapped);
-        for (i, (observed, target)) in measured.iter().zip(expected).enumerate() {
+        for (i, (observed, target)) in measured
+            .iter()
+            .zip(expected.into_iter().cycle())
+            .enumerate()
+        {
             assert!(
                 (observed - target).abs() < 1e-5,
                 "probe {i}: {observed} versus {target}; all {measured:?}"

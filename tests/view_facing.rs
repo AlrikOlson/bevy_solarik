@@ -29,12 +29,6 @@ fn run_probe() -> Vec<[f32; 4]> {
             .filter(|line| !line.starts_with('#') && !line.starts_with("enable "))
             .collect::<Vec<_>>()
             .join("\n");
-        // A stand-in table: the Fresnel limit for a smooth interface, and a
-        // constant directional albedo for a rough one.
-        let production = production.replace(
-            "return textureSampleLevel(brdf_dfg_lut, brdf_dfg_lut_sampler, vec2<f32>(NdotV, perceptual_roughness), 0.0).rg;",
-            "return select(vec2(1.0 - pow(1.0 - NdotV, 5.0), pow(1.0 - NdotV, 5.0)), vec2(0.5, 0.05), perceptual_roughness > 0.5);"
-        );
         let gaussian = include_str!("../src/gaussian_math.wesl")
             .lines()
             .filter(|l| !l.starts_with('#'))
@@ -46,7 +40,8 @@ fn run_probe() -> Vec<[f32; 4]> {
             .collect::<Vec<_>>()
             .join("\n");
         let production = preprocess::select(&production, &[]);
-        let production = format!("{lommel}\n{gaussian}\n{production}");
+        let coating = include_str!("support/coating_fixture.wgsl");
+        let production = format!("{lommel}\n{gaussian}\n{coating}\n{production}");
         let source = format!("{production}\n{}", include_str!("view_facing_fixture.wgsl"));
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("production BRDF, view-facing normals"),
@@ -114,11 +109,12 @@ fn view_facing_gpu() {
     // colour of 0.5 and F0 = 0.16 * 0.5^2 = 0.04. The specular layer takes
     // its directional albedo on the way in and on the way out.
     let lambert = 0.5 / core::f32::consts::PI;
-    // The fixture's rough table is constant: 0.04 * 0.5 + 0.05 either way.
-    let rough = lambert * (1.0 - 0.07) * (1.0 - 0.07);
-    // A smooth interface reflects its Fresnel reflectance.
-    let schlick = |cosine: f32| 0.04 + 0.96 * (1.0 - cosine).powi(5);
-    let smooth = lambert * (1.0 - schlick(1.0)) * (1.0 - schlick(0.02));
+    let rough = lambert * (1.0 - 0.07);
+    let cosine = 0.02_f32;
+    let transmitted = (1.0 - (1.0 - cosine * cosine) / 2.25).sqrt();
+    let rs = (cosine - 1.5 * transmitted) / (cosine + 1.5 * transmitted);
+    let rp = (1.5 * cosine - transmitted) / (1.5 * cosine + transmitted);
+    let smooth = lambert * 0.96 * (1.0 - (rs * rs + rp * rp) / 2.0) / (1.0 - 0.09177796);
     assert!(
         (samples[3][0] - rough).abs() < 1e-5,
         "rough diffuse at grazing view follows the table: {} against {rough}",

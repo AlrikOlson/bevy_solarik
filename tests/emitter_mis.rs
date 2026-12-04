@@ -58,6 +58,23 @@ fn emitter_mis_gpu() {
         ] {
             source.push_str(&function(sampling, name));
         }
+        for name in [
+            "transformed_triangle_area",
+            "emitter_trial_acceptance",
+            "emitter_triangle_probability",
+        ] {
+            source.push_str(&function(
+                include_str!("../src/scene/raytracing_scene_bindings.wesl"),
+                name,
+            ));
+        }
+        for name in ["rand_u", "rand_f", "rand_range_u"] {
+            source.push_str(&function(
+                include_str!("../vendor/bevy_pbr/src/render/utils.wesl"),
+                name,
+            ));
+        }
+        source.push_str(&function(sampling, "sample_emitter_triangle"));
         source.push_str(
             &include_str!("../src/scene/collimated.wesl")
                 .lines()
@@ -80,7 +97,7 @@ fn emitter_mis_gpu() {
         });
         let output = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: 65536 * 16,
+            size: 2 * 65536 * 16,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
@@ -141,6 +158,10 @@ fn emitter_mis_gpu() {
                 .get_mapped_range()
                 .expect("completed GPU readback range");
             let samples: &[[f32; 4]] = bytemuck::cast_slice(&data);
+            let (samples, distribution) = samples.split_at(65536);
+            if half_width == 1.0 && distance == 1.0 {
+                check_unequal_triangles(distribution);
+            }
             let mut radiance = 0.0f64;
             for (i, sample) in samples.iter().enumerate() {
                 let x = ((i % 256) as f64 + 0.5) / 256.0 * 2.0 - 1.0;
@@ -177,4 +198,40 @@ fn emitter_mis_gpu() {
             readback.unmap();
         }
     });
+}
+
+fn check_unequal_triangles(samples: &[[f32; 4]]) {
+    use bevy_math::{Mat3, Vec3};
+    let m = Mat3::from_cols(
+        Vec3::new(-2.0, 0.0, 0.0),
+        Vec3::new(0.5, 3.0, 0.0),
+        Vec3::new(0.0, 0.8, 1.0),
+    );
+    let areas = [
+        (2.0 * Vec3::X, Vec3::Y),
+        (2.0 * Vec3::Y, 2.0 * Vec3::Z),
+        (Vec3::Z, 0.5 * Vec3::X),
+        (Vec3::X, 2.0 * Vec3::X),
+    ]
+    .map(|(a, b)| 0.5 * f64::from((m * a).cross(m * b).length()));
+    let total: f64 = areas.iter().sum();
+    let largest = areas.iter().copied().fold(0.0, f64::max);
+    let fallback = (1.0 - total / (4.0 * largest)).powi(4);
+    let expected = areas.map(|area| (1.0 - fallback) * area / total + fallback / 4.0);
+    let mut counts = [0; 4];
+    for &[triangle, pdf, area, area_sum] in samples {
+        let t = triangle as usize;
+        counts[t] += 1;
+        assert!((areas[t] - f64::from(area)).abs() < 1e-5);
+        assert!((total - f64::from(area_sum)).abs() < 1e-5);
+        assert!((expected[t] - f64::from(pdf)).abs() < 1e-6);
+    }
+    let count = samples.len() as f64;
+    for (observed, probability) in counts.into_iter().zip(expected) {
+        let sigma = (count * probability * (1.0 - probability)).sqrt();
+        assert!(
+            (f64::from(observed) - count * probability).abs() < 6.0 * sigma + 1.0,
+            "observed {observed} of {count}, expected fraction {probability}"
+        );
+    }
 }

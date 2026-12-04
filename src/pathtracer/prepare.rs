@@ -1,4 +1,4 @@
-use super::Pathtracer;
+use super::{Pathtracer, PathtracerSamplesPerFrame};
 use bevy_camera::{CameraMainTextureUsages, NormalizedRenderTarget};
 use bevy_ecs::{
     change_detection::DetectChanges,
@@ -35,6 +35,7 @@ pub struct PathtracerHistory {
     size: UVec2,
     seed: Option<u32>,
     modes: [Buffer; 2],
+    batch: u32,
     #[cfg(feature = "graphics_debug")]
     pub(super) samples: u32,
     pub(super) reset_pending: bool,
@@ -52,9 +53,9 @@ impl PathtracerHistory {
         #[cfg(feature = "graphics_debug")]
         {
             self.samples = if self.reset_pending {
-                1
+                self.batch
             } else {
-                self.samples.saturating_add(1)
+                self.samples.saturating_add(self.batch)
             };
         }
         self.reset_pending = false;
@@ -69,17 +70,20 @@ pub fn prepare_pathtracer_history(
         &ExtractedView,
         &mut CameraMainTextureUsages,
         Option<&crate::SolarikSamplingSeed>,
+        Option<&PathtracerSamplesPerFrame>,
         Option<&mut PathtracerHistory>,
     )>,
     device: Res<RenderDevice>,
     mut commands: Commands,
 ) {
-    for (entity, settings, camera, view, mut target_usages, sampling_seed, history) in &mut cameras
+    for (entity, settings, camera, view, mut target_usages, sampling_seed, batch, history) in
+        &mut cameras
     {
         // Bevy allocates the shared HDR target from the extracted usage flags.
         target_usages.0.insert(TextureUsages::STORAGE_BINDING);
         let size = view.viewport.zw();
         let seed = sampling_seed.map(|s| s.offset());
+        let batch = batch.map_or(1, |value| value.0.get());
         if size.min_element() == 0 {
             commands.entity(entity).remove::<PathtracerHistory>();
             continue;
@@ -97,6 +101,10 @@ pub fn prepare_pathtracer_history(
         {
             history.reset_pending |= settings.reset || history.camera != state;
             history.camera = state;
+            if history.batch != batch {
+                history.batch = batch;
+                history.modes = sampling_buffers(&device, seed, batch);
+            }
             continue;
         }
 
@@ -114,16 +122,10 @@ pub fn prepare_pathtracer_history(
             },
             view_formats: &[],
         });
-        let modes = [0u32, 1].map(|restart| {
-            device.create_buffer_with_data(&BufferInitDescriptor {
-                label: Some("pathtracer sampling uniform"),
-                contents: bytemuck::cast_slice(&[restart, seed.unwrap_or(0)]),
-                usage: BufferUsages::UNIFORM,
-            })
-        });
         commands.entity(entity).insert(PathtracerHistory {
             seed,
-            modes,
+            modes: sampling_buffers(&device, seed, batch),
+            batch,
             #[cfg(feature = "graphics_debug")]
             samples: 0,
             view: texture.create_view(&Default::default()),
@@ -132,4 +134,14 @@ pub fn prepare_pathtracer_history(
             reset_pending: true,
         });
     }
+}
+
+fn sampling_buffers(device: &RenderDevice, seed: Option<u32>, batch: u32) -> [Buffer; 2] {
+    [0u32, 1].map(|restart| {
+        device.create_buffer_with_data(&BufferInitDescriptor {
+            label: Some("pathtracer sampling uniform"),
+            contents: bytemuck::cast_slice(&[restart, seed.unwrap_or(0), batch, 0]),
+            usage: BufferUsages::UNIFORM,
+        })
+    })
 }

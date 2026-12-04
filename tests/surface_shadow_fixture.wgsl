@@ -33,6 +33,10 @@ fn rand_f(rng:ptr<function,u32>)->f32 {
  var h=*rng; h=((h>>16u)^h)*0x45d9f3bu; h=((h>>16u)^h)*0x45d9f3bu; h=(h>>16u)^h;
  return f32(h>>8u)/16777216.0;
 }
+fn rand_u(rng: ptr<function, u32>) -> u32 {
+    let draw = u32(rand_f(rng) * 16777216.0);
+    return draw << 8u;
+}
 fn resolve_material_alpha(m:RawMaterial,uv:vec2<f32>)->f32 { return config[0].a; }
 fn resolve_ray_hit_full(r:Ray)->ResolvedRayHitFull {
  let pane=r.instance_custom_data==0u;

@@ -171,7 +171,7 @@ pub(super) fn try_publish(
                 index_buffer_id,
                 index_buffer_offset: index.range.start,
                 triangle_count: (index.range.len() / 3) as u32,
-                light_probability: old.light_probability,
+                ..old.clone()
             };
             // Relocation outside the dirty set needs the full publication.
             if next != *old && !dirty_meshes.contains(&mesh) {
@@ -250,7 +250,12 @@ pub(super) fn try_publish(
                     blas.get(&input.mesh)?,
                     tlas_transform(&Mat4::from(input.transform)),
                     index,
-                    instance_mask(flags),
+                    super::super::medium_index::mask(
+                        index,
+                        instance_mask(flags),
+                        &cache.storage.sky.get().solid_bodies
+                            [..cache.storage.sky.get().solid_min.w as usize],
+                    ),
                 ),
             ))
         })

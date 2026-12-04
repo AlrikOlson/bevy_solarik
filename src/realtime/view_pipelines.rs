@@ -1,4 +1,5 @@
 //! A view requests its own lighting variants; unused variants never enter the queue.
+use crate::scene::RaySceneVariant;
 use bevy_render::render_resource::{
     CachedComputePipelineId, ComputePipelineDescriptor, PipelineCache,
 };
@@ -53,36 +54,40 @@ impl DeferredPipeline {
 
 // A full-coverage triangle scene needs only hardware closest hits. Keep the
 // larger variant available for thin panes, cutouts and filtered geometry.
-pub(super) struct GlassPipelines {
+pub(super) struct ScenePipelines {
     general: DeferredPipeline,
     triangles: DeferredPipeline,
+    untextured: DeferredPipeline,
 }
 
-impl GlassPipelines {
+impl ScenePipelines {
     pub fn new(general: DeferredPipeline) -> Self {
         let mut descriptor = general.descriptor.clone();
         descriptor
             .shader_defs
             .push("FULL_COVERAGE_TRIANGLES".into());
+        let triangles = DeferredPipeline::new(descriptor.clone());
+        descriptor.shader_defs.push("UNTEXTURED_TRIANGLES".into());
         Self {
             general,
-            triangles: DeferredPipeline::new(descriptor),
+            triangles,
+            untextured: DeferredPipeline::new(descriptor),
         }
     }
 
-    pub fn select(&self, full_coverage_triangles: bool) -> &DeferredPipeline {
-        if full_coverage_triangles {
-            &self.triangles
-        } else {
-            &self.general
+    pub fn select(&self, variant: RaySceneVariant) -> &DeferredPipeline {
+        match variant {
+            RaySceneVariant::General => &self.general,
+            RaySceneVariant::FullCoverage => &self.triangles,
+            RaySceneVariant::UntexturedTriangles => &self.untextured,
         }
     }
 }
 
 pub(super) struct ViewPipelineSet {
     pub foliage: DeferredPipeline,
-    pub glass: GlassPipelines,
-    pub specular: DeferredPipeline,
+    pub glass: ScenePipelines,
+    pub specular: ScenePipelines,
     pub guides: Option<DeferredPipeline>,
 }
 
@@ -90,16 +95,17 @@ impl ViewPipelineSet {
     pub fn base_ids(
         &self,
         cache: &PipelineCache,
+        variant: RaySceneVariant,
     ) -> (CachedComputePipelineId, Option<CachedComputePipelineId>) {
         (
-            self.specular.id(cache),
+            self.specular.select(variant).id(cache),
             self.guides.as_ref().map(|pipeline| pipeline.id(cache)),
         )
     }
 
-    pub fn glass_ready(&self, cache: &PipelineCache, full_coverage_triangles: bool) -> bool {
+    pub fn glass_ready(&self, cache: &PipelineCache, variant: RaySceneVariant) -> bool {
         self.glass_ready_with(
-            full_coverage_triangles,
+            variant,
             |descriptor| cache.queue_compute_pipeline(descriptor),
             |id| cache.get_compute_pipeline(id).is_some(),
         )
@@ -107,17 +113,13 @@ impl ViewPipelineSet {
 
     fn glass_ready_with(
         &self,
-        full_coverage_triangles: bool,
+        variant: RaySceneVariant,
         mut queue: impl FnMut(ComputePipelineDescriptor) -> CachedComputePipelineId,
         mut ready: impl FnMut(CachedComputePipelineId) -> bool,
     ) -> bool {
         let ids = [
-            Some(self.specular.queue_with(&mut queue)),
-            Some(
-                self.glass
-                    .select(full_coverage_triangles)
-                    .queue_with(&mut queue),
-            ),
+            Some(self.specular.select(variant).queue_with(&mut queue)),
+            Some(self.glass.select(variant).queue_with(&mut queue)),
             self.guides
                 .as_ref()
                 .map(|pipeline| pipeline.queue_with(&mut queue)),

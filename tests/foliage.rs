@@ -25,12 +25,6 @@ fn foliage_gpu() {
             .filter(|line| !line.starts_with('#') && !line.starts_with("enable "))
             .collect::<Vec<_>>()
             .join("\n");
-        // The probe's interface is smooth: the table's zero-roughness limit,
-        // which is the Fresnel reflectance.
-        let production = production.replace(
-            "return textureSampleLevel(brdf_dfg_lut, brdf_dfg_lut_sampler, vec2<f32>(NdotV, perceptual_roughness), 0.0).rg;",
-            "return vec2(1.0 - pow(1.0 - NdotV, 5.0), pow(1.0 - NdotV, 5.0));"
-        );
         let math = include_str!("../src/realtime/foliage_math.wesl")
             .lines()
             .filter(|line| !line.starts_with('#'))
@@ -47,7 +41,8 @@ fn foliage_gpu() {
             .collect::<Vec<_>>()
             .join("\n");
         let production = preprocess::select(&production, &[]);
-        let production = format!("{lommel}\n{gaussian}\n{production}");
+        let coating = include_str!("support/coating_fixture.wgsl");
+        let production = format!("{lommel}\n{gaussian}\n{coating}\n{production}");
         let source = format!(
             "{production}\n{math}\n{}",
             include_str!("foliage_fixture.wgsl")
@@ -146,9 +141,9 @@ fn foliage_gpu() {
                 (back as f32 / 65536.0 - transmission).abs() < 0.01,
                 "hemisphere probability"
             );
-            // Schlick entry F=0; cosine-averaged exit transmission is 20/21.
+            // At a normal view with F0=0, a uniform sky returns the full base color.
             for (sum, color) in energy.into_iter().zip([0.2, 0.5, 0.8]) {
-                assert!((sum / 65536.0 - color * 20.0 / 21.0).abs() < 0.005);
+                assert!((sum / 65536.0 - color).abs() < 0.005);
             }
             drop(data);
             readback.unmap();

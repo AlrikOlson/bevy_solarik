@@ -13,6 +13,39 @@ pub fn completed_frames(world: &World, view: bevy_ecs::entity::Entity) -> Option
     )
 }
 
+/// Whether the realtime compositor can render every admitted glass material for this view.
+pub fn primary_glass_ready(world: &World, view: bevy_ecs::entity::Entity) -> bool {
+    let Some(scene) = world.get_resource::<crate::scene::RaytracingSceneBindings>() else {
+        return false;
+    };
+    if scene.glass_entities.is_empty() {
+        return true;
+    }
+    world
+        .get::<bevy_render::view::ExtractedView>(view)
+        .is_some_and(|v| {
+            world
+                .get_resource::<super::node::PrimaryGlassViews>()
+                .is_some_and(|p| p.ready.contains_key(&v.retained_view_entity))
+        })
+}
+
+/// Last reconstructed scene-linear signal. Alpha is its effective history length.
+pub fn denoised_signal(
+    world: &World,
+    view: bevy_ecs::entity::Entity,
+) -> Option<&bevy_render::render_resource::TextureView> {
+    world.get::<super::denoise::History>(view)?.signal()
+}
+
+/// Width of the dispatched shading cell in native pixels, and whether optical lighting used separate passes.
+pub fn optical_shading(world: &World, view: bevy_ecs::entity::Entity) -> Option<(u32, bool)> {
+    let resources = world.get::<super::prepare::SolarikLightingResources>(view)?;
+    resources
+        .camera_hits
+        .shading(world.get_resource::<bevy_diagnostic::FrameCount>()?.0)
+}
+
 /// Number of samples per sharp reflection pixel submitted in the latest base pass.
 pub fn reflection_samples(world: &World, view: bevy_ecs::entity::Entity) -> Option<u32> {
     let resources = world.get::<super::prepare::SolarikLightingResources>(view)?;

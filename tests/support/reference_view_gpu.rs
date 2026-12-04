@@ -48,8 +48,13 @@ impl Scene {
                 include_str!("reference_panorama.wgsl")
             );
         }
+        let absorption = glossy_transport::functions(
+            include_str!("../../src/scene/brdf.wesl"),
+            &[],
+            &["has_zero_scattering"],
+        );
         let shader = format!(
-            "{reference}\n{}\n{fixture}\n{sky_function}",
+            "{reference}\n{}\n{absorption}\n{fixture}\n{sky_function}",
             glossy_transport::source(false)
         );
         let compute = |source, entry| {

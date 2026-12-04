@@ -35,6 +35,7 @@ pub fn extract_solari_lighting(
             entity_commands.remove::<(
                 SolarikLighting,
                 SolarikLightingResources,
+                super::denoise::History,
                 SkipDeferredLighting,
             )>();
         }

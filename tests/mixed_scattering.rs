@@ -32,17 +32,13 @@ fn shader() -> String {
         .replace("arrayLength(&light_sources)", "arrayLength(&patches)");
     let mut surface = preprocess::selected_module(&surface, &[]);
     surface.global_directives.clear();
-    // At zero roughness the split-sum table represents the Schlick interface exactly.
-    let brdf = include_str!("../src/scene/brdf.wesl").replace(
-        "return textureSampleLevel(brdf_dfg_lut, brdf_dfg_lut_sampler, vec2<f32>(NdotV, perceptual_roughness), 0.0).rg;",
-        "let f = pow(1.0-NdotV,5.0); return vec2f(1.0-f,f);"
-    );
-    let mut brdf = preprocess::selected_module(&brdf, &[]);
+    let mut brdf = preprocess::selected_module(include_str!("../src/scene/brdf.wesl"), &[]);
     brdf.global_directives.clear();
     [
         reference.to_string(),
         surface.to_string(),
         brdf.to_string(),
+        include_str!("support/coating_fixture.wgsl").to_owned(),
         glossy_transport::source(false),
         functions(
             include_str!("../src/realtime/specular_gi.wesl"),
@@ -92,14 +88,30 @@ fn shader() -> String {
     .join("\n")
 }
 
-// Integral of 2 μ (1 − (1 − μ)^5) from μ to 1 for the diffuse exit interface.
-fn diffuse_cap(mu: f64) -> f64 {
-    let t = 1.0 - mu;
-    1.0 - mu * mu - t.powi(6) / 3.0 + 2.0 * t.powi(7) / 7.0
+fn dielectric(cosine: f64) -> f64 {
+    let transmitted = (1.0 - (1.0 - cosine * cosine) / 2.25).sqrt();
+    let rs = (cosine - 1.5 * transmitted) / (cosine + 1.5 * transmitted);
+    let rp = (1.5 * cosine - transmitted) / (1.5 * cosine + transmitted);
+    (rs * rs + rp * rp) / 2.0
+}
+
+fn mixed_fresnel(base: f64, metal: f64, cosine: f64) -> f64 {
+    let conductor = base + (1.0 - base) * (1.0 - cosine).powi(5);
+    (1.0 - metal) * dielectric(cosine) + metal * conductor
+}
+
+fn diffuse_cap(lower: f64, upper: f64) -> f64 {
+    let step = (upper - lower) / 1024.0;
+    (0..1024)
+        .map(|i| {
+            let mu = lower + (f64::from(i) + 0.5) * step;
+            2.0 * mu * (1.0 - dielectric(mu)) * step
+        })
+        .sum()
 }
 
 // Hemispherical integral of isotropic GGX with correlated Smith visibility at normal view.
-fn rough_specular_albedo(f0: f64, lower_cosine: f64, upper_cosine: f64) -> f64 {
+fn rough_specular_albedo(base: f64, metal: f64, lower_cosine: f64, upper_cosine: f64) -> f64 {
     const BINS: usize = 8192;
     let a2 = 0.25_f64.powi(2);
     (0..BINS)
@@ -108,7 +120,7 @@ fn rough_specular_albedo(f0: f64, lower_cosine: f64, upper_cosine: f64) -> f64 {
             let h2 = (1.0 + mu) / 2.0;
             let d_times_pi = a2 / (1.0 + (a2 - 1.0) * h2).powi(2);
             let visibility = 0.5 / (mu + ((1.0 - a2) * mu * mu + a2).sqrt());
-            let fresnel = f0 + (1.0 - f0) * (1.0 - h2.sqrt()).powi(5);
+            let fresnel = mixed_fresnel(base, metal, h2.sqrt());
             2.0 * d_times_pi * visibility * fresnel * mu * (upper_cosine - lower_cosine)
                 / BINS as f64
         })
@@ -121,11 +133,11 @@ fn oracle(metal: f64, lighting: usize, specular_only: bool) -> [f64; 3] {
         4 => (0.4, 0.8),
         _ => (0.8, 1.0),
     };
-    let diffuse = diffuse_cap(lower) - diffuse_cap(upper);
+    let diffuse = diffuse_cap(lower, upper) / diffuse_cap(0.0, 1.0);
     BASE.map(|color| {
         let f0 = (1.0 - metal) * 0.04 + metal * color;
         let specular = if lighting == ROUGH_SKY {
-            rough_specular_albedo(f0, 0.0, 1.0)
+            rough_specular_albedo(color, metal, 0.0, 1.0)
         } else if upper == 1.0 {
             f0
         } else {
@@ -134,14 +146,16 @@ fn oracle(metal: f64, lighting: usize, specular_only: bool) -> [f64; 3] {
         if specular_only {
             return specular;
         }
-        specular + color * (1.0 - metal) * (1.0 - f0).powi(2) * diffuse
+        specular + color * (1.0 - metal) * 0.96 * diffuse
     })
 }
 
 fn density_oracle(metal: f64, rough: bool) -> [f64; 3] {
     let f0 = BASE.map(|color| (1.0 - metal) * 0.04 + metal * color);
-    let reflected = f0[0] * 0.2126 + f0[1] * 0.7152 + f0[2] * 0.0722;
-    let diffuse_probability = (1.0 - metal) * (1.0 - reflected);
+    let base_luminance = BASE[0] * 0.2126 + BASE[1] * 0.7152 + BASE[2] * 0.0722;
+    let diffuse = (1.0 - metal) * 0.96 * base_luminance;
+    let reflected = (1.0 - metal) * 0.04 + metal * base_luminance;
+    let diffuse_probability = diffuse / (diffuse + reflected);
     let pi = core::f64::consts::PI;
     let a2 = 0.25_f64.powi(2);
     let ggx_pdf = if rough {
@@ -153,7 +167,7 @@ fn density_oracle(metal: f64, rough: bool) -> [f64; 3] {
     [
         ggx_pdf,
         diffuse_probability / pi + (1.0 - diffuse_probability) * ggx_pdf,
-        BASE[0] * (1.0 - metal) * (1.0 - f0[0]).powi(2) / pi + specular,
+        BASE[0] * (1.0 - metal) * 0.96_f64.powi(2) / (diffuse_cap(0.0, 1.0) * pi) + specular,
     ]
 }
 
@@ -284,9 +298,8 @@ fn glossy_cache_preserves_direction_and_material() {
             if relays >= limit {
                 return 0.0;
             }
-            let f0 = (1.0 - metallic) * 0.04 + metallic * base;
-            let fresnel = f0 + (1.0 - f0) * (1.0 - 0.75_f64.sqrt()).powi(5);
-            let diffuse = base * (1.0 - metallic) * (1.0 - fresnel) * (1.0 - f0) * 20.0 / 21.0;
+            let fresnel = mixed_fresnel(base, metallic, 0.75_f64.sqrt());
+            let diffuse = base * (1.0 - metallic) * (1.0 - dielectric(0.75_f64.sqrt()));
             diffuse + if sky == 0 { 2.0 * fresnel } else { 0.0 }
         });
         if max_queries != expected_queries
@@ -324,9 +337,9 @@ fn rough_cache_endpoint_owns_each_finite_light_once() {
         let metal = f64::from(f32::from_bits(metal_bits));
         let (lo, hi) = if source == 4 { (0.4, 0.8) } else { (0.8, 1.0) };
         for (channel, base) in BASE.into_iter().enumerate() {
-            let f0 = (1.0 - metal) * 0.04 + metal * base;
-            let diffuse = base * (1.0 - metal) * (1.0 - f0).powi(2) * 20.0 / 21.0;
-            let expected = diffuse * (hi * hi - lo * lo) + rough_specular_albedo(f0, lo, hi);
+            let diffuse = base * (1.0 - metal) * 0.96;
+            let expected =
+                diffuse * (hi * hi - lo * lo) + rough_specular_albedo(base, metal, lo, hi);
             let actual = pixels.iter().map(|p| f64::from(p[channel])).sum::<f64>() / count as f64;
             assert!(
                 (expected - actual).abs() < 0.012,

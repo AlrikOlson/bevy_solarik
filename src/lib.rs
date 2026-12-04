@@ -60,7 +60,7 @@ pub mod prelude {
         SolarikAvailability, SolarikCameraFrame, SolarikCameraStatus, SolarikCameraTarget,
         SolarikDeviceStatus, SolarikPlugins, SolarikSamplingSeed, SolarikViewState,
     };
-    pub use crate::realtime::{SolarikLighting, SolarikReflectionAntialiasing};
+    pub use crate::realtime::{SolarikDenoising, SolarikLighting, SolarikReflectionAntialiasing};
     pub use crate::scene::{
         RaytracingAssembly3d, RaytracingAssemblyPart, RaytracingMesh3d, SolarikAlphaTesting,
         SolarikRaySettings, SolarikSkyLight, prepare_raytracing_mesh,
@@ -89,7 +89,7 @@ pub struct SolarikPlugins;
 #[extract_app(bevy_render::RenderApp)]
 pub struct SolarikSamplingSeed(pub u32);
 
-/// Two timestamp slots for a diagnostic capture of this render-world view's lighting pass.
+/// Slots 0–1 time reference or opaque lighting. Optional slots 2–3 time the realtime primary compositor.
 /// Insert on the render entity when the device supports pass-boundary timestamps.
 #[cfg(feature = "graphics_debug")]
 #[derive(bevy_ecs::component::Component)]
@@ -98,10 +98,18 @@ pub struct SolarikPassTimestamps(pub wgpu::QuerySet);
 #[cfg(feature = "graphics_debug")]
 impl SolarikPassTimestamps {
     fn writes(&self) -> wgpu::ComputePassTimestampWrites<'_> {
+        self.pass_writes(0)
+    }
+
+    fn primary_writes(&self) -> Option<wgpu::ComputePassTimestampWrites<'_>> {
+        (self.0.count() >= 4).then(|| self.pass_writes(2))
+    }
+
+    fn pass_writes(&self, first: u32) -> wgpu::ComputePassTimestampWrites<'_> {
         wgpu::ComputePassTimestampWrites {
             query_set: &self.0,
-            beginning_of_pass_write_index: Some(0),
-            end_of_pass_write_index: Some(1),
+            beginning_of_pass_write_index: Some(first),
+            end_of_pass_write_index: Some(first + 1),
         }
     }
 }
