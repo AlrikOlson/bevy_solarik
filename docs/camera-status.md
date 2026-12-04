@@ -39,6 +39,33 @@ When replacing a rigid ray mesh in `Assets<Mesh>`, read `SolarikMeshRevisions::g
 
 In the fitting-room replay on an Apple M5 Max, paint, visibility and lighting reached both image targets on the first GPU-complete frame. At 1080p the single-camera p99 was 7.29–7.33 ms. Two cameras reached 13.83–13.89 ms p99 and used 1,316 MiB. Creating the second camera during the paint edit took 26.57–28.08 ms against a 16.67 ms frame budget. [Headless live-edit replay](../tools/reference-capture/src/live_scene_tests.rs) · [Matched Cycles image comparison](../tools/reference-capture/validation/compare_live_edits.py).
 
+## Stream a material library during play
+
+Keep the ordinary Bevy image and material handles. Register a sampled D2 image or D2 array with an authored mip chain when you load it. Set the game's upload budget once with `app.insert_resource(bevy::render::render_asset::RenderAssetBytesPerFrame::new(64 * 1024))`. The scene requests full detail for a mesh, an assembly member or a material explicitly requested for preparation.
+
+```rust
+use bevy::prelude::*;
+use bevy_solarik::scene::StreamedImageAssets;
+
+fn paint_prop(world: &mut World, prop: Entity) {
+    let paint: Handle<Image> = world.resource::<AssetServer>().load("materials/paint.ktx2");
+    world.resource_mut::<StreamedImageAssets>().0.insert(paint.id());
+    let material = world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial {
+        base_color_texture: Some(paint),
+        ..default()
+    });
+    world.entity_mut(prop).insert(MeshMaterial3d(material));
+}
+```
+
+A small complete mip chain can draw immediately. Bevy fills a separate full-resolution texture across frames and publishes it when every layer and mip is ready. Saving to the same image handle supersedes an unfinished transfer. Removing the last scene use releases full detail and retains the coarse image. A zero-byte budget holds the previous drawable. A positive budget smaller than the smallest complete array preview or texel block allows one minimum transfer to make progress.
+
+Read `latest().material_residency` on a camera to see the occupied texture and scan-array counts. If `capacity` reports a requested count and device limit, `deferred_materials` tells you how many complete materials are waiting. Sharing a map or removing a scene reference frees room on the next publication. The renderer keeps previously admitted materials drawable while the table is full.
+
+In the fitting room, the game loaded 5,001 unused materials, painted the head blue, then opened a second camera while painting it orange. Both cameras showed the edit on their first completed frame. At a 64 KiB upload budget the 512-pixel paint reached full detail 22 frames after each save. At 1080p, streaming saved 148 MiB of peak GPU allocation. Retaining source mips increased peak process RSS by 125 MiB in a separate run. The reflected floor and the back of the leaf still show substantial lighting noise. [GPU replay](../tools/reference-capture/src/material_approach_tests.rs) · [Image and frame-time comparison](../tools/reference-capture/validation/compare_material_approach.py).
+
+![Streamed and fully resident Solarik beside Cycles before the edit, on approaching the blue prop, and after repainting it orange](images/guides/material-approach.png)
+
 ## Follow a shader edit
 
 **1. Find the source of the error.** In this desk scene we switched the camera to progressive rendering and edited its shader. The desk was still visible. The camera reported `PipelineFailed` with the name `pathtracer_pipeline` and a compiler message pointing at the unfinished expression in `pathtracer.wesl`.

@@ -1,3 +1,5 @@
+@if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::sampling::trace_light_footprint;
+@if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::primary_ray_cone;
 import bevy_solarik::realtime::opaque_sampling::{shading_pixel, spatial_source};
 import bevy_solarik::realtime::gbuffer_utils::previous_sample_pixel;
 import bevy_solarik::realtime::camera_visibility::raster_hidden;
@@ -157,8 +159,14 @@ fn spatial_and_shade(@builtin(global_invocation_id) dispatch: vec3<u32>) {
 
 fn shade_di_reservoir(result: ReservoirMergeResult, world_position: vec3<f32>, world_normal: vec3<f32>, raster_error: f32) -> vec4f {
     if !reservoir_valid(result.merged_reservoir) { return vec4f(0.0); }
+@if(RAY_MATERIAL_FOOTPRINTS) {
+    let width = primary_ray_cone(view.clip_from_view, view.main_pass_viewport.zw, distance(view.world_position,world_position)).x;
+    let transmission = trace_light_footprint(offset_surface_ray(world_position,world_normal,view.world_position,raster_error), result.selected_light_world_position, width).energy;
+}
+@if(!RAY_MATERIAL_FOOTPRINTS) {
     let transmission = trace_light_transmission(offset_surface_ray(world_position, world_normal, view.world_position, raster_error),
         result.selected_light_world_position);
+}
     return vec4f(result.selected_sample_radiance * result.merged_reservoir.unbiased_contribution_weight * transmission.rgb, transmission.a);
 }
 

@@ -1,5 +1,6 @@
 import bevy_solarik::scene::solid_boundary::{medium_at, scene_has_solid_media, may_hit_primary_glass};
 import bevy_solarik::scene::dielectric::medium_transmission;
+@if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::{trace_shadow_ray_filtered, resolve_ray_hit_filtered, advance_ray_cone};
 import bevy_solarik::scene::raytracing_scene_bindings::trace_shadow_blocker;
 import bevy_solarik::scene::scene_hit::scene_hit_is_miss;
 import bevy_solarik::scene::raytracing_scene_bindings::scene_hit_material;
@@ -437,12 +438,20 @@ struct TransmittedLightContribution {
 
 // RGB transport is intentionally separate from scalar ReSTIR visibility.
 fn sample_random_light_transmitted(ray_origin: vec3<f32>, world_normal: vec3<f32>, geometric_normal: vec3<f32>, rng: ptr<function, u32>) -> TransmittedLightContribution {
+    return sample_light_footprint(ray_origin, world_normal, geometric_normal, 0.0, rng);
+}
+fn sample_light_footprint(ray_origin: vec3f, world_normal: vec3f, geometric_normal: vec3f, diameter: f32, rng: ptr<function, u32>) -> TransmittedLightContribution {
     let sample = generate_random_light_sample(rng).resolved_light_sample;
     var light = calculate_resolved_light_contribution(sample, ray_origin, world_normal);
     if light.inverse_pdf <= 0.0 { return TransmittedLightContribution(light, 0.0); }
     let side = select(-1.0, 1.0, dot(geometric_normal, light.wi) >= 0.0);
     let origin = ray_origin + geometric_normal * (side * RAY_T_MIN);
+@if(RAY_MATERIAL_FOOTPRINTS) {
+    let transmission = trace_light_footprint(origin, sample.world_position, diameter).energy;
+}
+@if(!RAY_MATERIAL_FOOTPRINTS) {
     let transmission = trace_light_transmission(origin, sample.world_position);
+}
 @if(PRIMARY_CANOPY_DIRECT_ONLY) {
     light_trace_set(10u,sample.world_position);
     light_trace_set(11u,vec4f(sample.radiance,sample.inverse_pdf));
@@ -478,6 +487,11 @@ fn trace_light_transmission(origin: vec3<f32>, light_position: vec4<f32>) -> vec
     return trace_light_transmission_with_support(origin, light_position).energy;
 }
 fn trace_light_transmission_with_support(origin: vec3<f32>, light_position: vec4<f32>) -> ShadowTransmission {
+    return trace_light_footprint(origin, light_position, 0.0);
+}
+
+// Parallel light rays retain the receiver footprint. A point-light connection converges at the emitter.
+fn trace_light_footprint(origin: vec3f, light_position: vec4f, diameter: f32) -> ShadowTransmission {
     var direction = light_position.xyz;
     var distance = ray_max_distance();
     if light_position.w != LIGHT_SAMPLE_DIRECTIONAL {
@@ -485,10 +499,10 @@ fn trace_light_transmission_with_support(origin: vec3<f32>, light_position: vec4
         distance = length(delta);
         if distance <= RAY_T_MIN { return ShadowTransmission(vec4(0.0), 0.0); }
         direction = delta / distance;
-        return trace_shadow_transmission_with_support(origin, direction, distance - RAY_T_MIN, true);
+        return trace_shadow_transmission_with_support(origin, direction, distance - RAY_T_MIN, true, vec2f(diameter, -diameter/distance));
     }
     // A directional light comes from beyond the air.
-    var shadow = trace_shadow_transmission_with_support(origin, direction, distance - RAY_T_MIN, true);
+    var shadow = trace_shadow_transmission_with_support(origin, direction, distance - RAY_T_MIN, true, vec2f(diameter, 0.0));
     shadow.energy = vec4(shadow.energy.rgb * directional_light_transmittance(origin, direction), shadow.energy.a);
     return shadow;
 }
@@ -501,9 +515,9 @@ fn trace_shadow_transmission(origin: vec3<f32>, direction: vec3<f32>, ray_t_max:
 
 // GI endpoint/visibility tracing already samples diffuse alpha coverage.
 fn trace_shadow_transmission_impl(origin: vec3<f32>, direction: vec3<f32>, ray_t_max: f32, include_coverage: bool) -> vec4<f32> {
-    return trace_shadow_transmission_with_support(origin, direction, ray_t_max, include_coverage).energy;
+    return trace_shadow_transmission_with_support(origin, direction, ray_t_max, include_coverage, vec2f(0.0)).energy;
 }
-fn trace_shadow_transmission_with_support(origin: vec3<f32>, direction: vec3<f32>, ray_t_max: f32, include_coverage: bool) -> ShadowTransmission {
+fn trace_shadow_transmission_with_support(origin: vec3<f32>, direction: vec3<f32>, ray_t_max: f32, include_coverage: bool, cone: vec2f) -> ShadowTransmission {
     // Only actual admitted TLAS materials decide this shortcut. Mixed panes
     // and diffuse coverage retain the complete ordered transport below.
     if !scene_requires_ordered_transport() {
@@ -513,7 +527,12 @@ fn trace_shadow_transmission_with_support(origin: vec3<f32>, direction: vec3<f32
         if ray_t_max < RAY_T_MIN || (!include_coverage && !has_shadow_only && (!scene_has_solid_media() || !may_hit_primary_glass(origin, direction, ray_t_max))) {
             return ShadowTransmission(vec4(1.0), max(ray_t_max, 0.0));
         }
+@if(RAY_MATERIAL_FOOTPRINTS) {
+        let hit = trace_shadow_ray_filtered(origin, direction, RAY_T_MIN, ray_t_max, RAY_FLAG_TERMINATE_ON_FIRST_HIT, true, cone);
+}
+@if(!RAY_MATERIAL_FOOTPRINTS) {
         let hit = trace_shadow_blocker(origin, direction, RAY_T_MIN, ray_t_max);
+}
         if !scene_hit_is_miss(hit) { return ShadowTransmission(vec4(0.0), hit.t); }
         return ShadowTransmission(vec4(medium_transmission(medium_at(origin), ray_t_max), 1.0), ray_t_max);
     }
@@ -521,14 +540,24 @@ fn trace_shadow_transmission_with_support(origin: vec3<f32>, direction: vec3<f32
     var ray_t_min = RAY_T_MIN;
     for (var panes = 0u; panes <= 32u; panes += 1u) {
         if ray_t_max < ray_t_min { return ShadowTransmission(transmission, max(ray_t_max, 0.0)); }
+@if(RAY_MATERIAL_FOOTPRINTS) {
+        let ray = trace_shadow_ray_filtered(origin, direction, ray_t_min, ray_t_max, RAY_FLAG_NONE, true, cone);
+}
+@if(!RAY_MATERIAL_FOOTPRINTS) {
         let ray = trace_shadow_ray(origin, direction, ray_t_min, ray_t_max, RAY_FLAG_NONE, true);
+}
         if scene_hit_is_miss(ray) { return ShadowTransmission(transmission, ray_t_max); }
         if panes == 32u { return ShadowTransmission(vec4(0.0), ray.t); }
         let raw_material = scene_hit_material(ray);
         if (raw_material.flags & (MATERIAL_FLAG_ALPHA_BLEND | MATERIAL_FLAG_DIFFUSE_BLEND)) == 0u {
             return ShadowTransmission(vec4(0.0), ray.t);
         }
+@if(RAY_MATERIAL_FOOTPRINTS) {
+        let hit = resolve_ray_hit_filtered(ray, direction, advance_ray_cone(cone, ray.t));
+}
+@if(!RAY_MATERIAL_FOOTPRINTS) {
         let hit = resolve_ray_hit_full(ray);
+}
         let alpha = clamp(scene_hit_alpha(ray, hit), 0.0, 1.0);
         if (raw_material.flags & MATERIAL_FLAG_ALPHA_BLEND) != 0u {
             let weights = thin_glass_weights(-direction, hit.geometric_world_normal,

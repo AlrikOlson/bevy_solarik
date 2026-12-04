@@ -1,3 +1,4 @@
+@if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::trace_glass_ray_filtered;
 import bevy_solarik::realtime::optical_denoise::{CameraTerminals, OpticalTerminal, OpticalReceiver, path_event, share_terminals, filtered_receiver};
 import bevy_solarik::scene::scene_hit::{SceneHit, scene_hit_is_triangle};
 import bevy_solarik::scene::raytracing_scene_bindings::ResolvedRayHitFull;
@@ -268,7 +269,10 @@ fn follow_interfaces(pixel_id: vec2u, initial_origin: vec3f, initial_direction: 
             ray = trace_glass_ray(origin, direction, minimum, remaining);
         }
 }
-@if(!FULL_COVERAGE_TRIANGLES) {
+@if(!FULL_COVERAGE_TRIANGLES && RAY_MATERIAL_FOOTPRINTS) {
+        ray = trace_glass_ray_filtered(origin, direction, minimum, remaining, cone);
+}
+@if(!FULL_COVERAGE_TRIANGLES && !RAY_MATERIAL_FOOTPRINTS) {
         ray = trace_glass_ray(origin, direction, minimum, remaining);
 }
         minimum = RAY_T_MIN;

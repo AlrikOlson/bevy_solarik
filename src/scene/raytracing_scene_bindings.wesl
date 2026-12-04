@@ -265,8 +265,17 @@ fn trace_ray(ray_origin: vec3<f32>, ray_direction: vec3<f32>, ray_t_min: f32, ra
     return trace_ray_impl(ray_origin, ray_direction, ray_t_min, ray_t_max, ray_flag, false);
 }
 
+// Indirect surface rays ignore dielectric interfaces while testing cutout coverage at their footprint.
+fn trace_surface_ray(origin: vec3f, direction: vec3f, maximum: f32, cone: vec2f) -> SceneHit {
+    return trace_ray_query(origin, direction, RAY_T_MIN, maximum, RAY_FLAG_NONE, 1u, false, cone);
+}
+
 // Camera and pathtracer bounce rays can interact with glass. Shadow and
 // realtime GI callers retain trace_ray's transparent-to-light behavior.
+fn trace_glass_ray_filtered(origin: vec3f, direction: vec3f, minimum: f32, maximum: f32, cone: vec2f) -> SceneHit {
+    return trace_ray_query(origin, direction, minimum, maximum, RAY_FLAG_NONE, RAY_VISIBLE, false, cone);
+}
+
 fn trace_glass_ray(ray_origin: vec3<f32>, ray_direction: vec3<f32>, ray_t_min: f32, ray_t_max: f32) -> SceneHit {
     return trace_ray_impl(ray_origin, ray_direction, ray_t_min, ray_t_max, RAY_FLAG_NONE, true);
 }
@@ -279,7 +288,12 @@ fn trace_shadow_blocker(origin: vec3f, direction: vec3f, minimum: f32, maximum: 
 
 fn trace_shadow_ray(origin: vec3f, direction: vec3f, minimum: f32, maximum: f32, flags: u32, include_glass: bool) -> SceneHit {
     let mask = select(1u, RAY_VISIBLE, include_glass) | RAY_SHADOW_ONLY;
-    return trace_ray_query(origin, direction, minimum, maximum, flags, mask, false);
+    return trace_ray_query(origin, direction, minimum, maximum, flags, mask, false, vec2f(0.0));
+}
+
+fn trace_shadow_ray_filtered(origin: vec3f, direction: vec3f, minimum: f32, maximum: f32, flags: u32, include_glass: bool, cone: vec2f) -> SceneHit {
+    let mask = select(1u, RAY_VISIBLE, include_glass) | RAY_SHADOW_ONLY;
+    return trace_ray_query(origin, direction, minimum, maximum, flags, mask, false, cone);
 }
 
 fn scene_hit_from_triangle(hit: RayIntersection) -> SceneHit {
@@ -292,28 +306,28 @@ fn scene_hit_from_triangle(hit: RayIntersection) -> SceneHit {
     return invalid;
 }
 fn trace_ray_impl(ray_origin: vec3<f32>, ray_direction: vec3<f32>, ray_t_min: f32, ray_t_max: f32, ray_flag: u32, include_glass: bool) -> SceneHit {
-    return trace_ray_query(ray_origin,ray_direction,ray_t_min,ray_t_max,ray_flag,select(1u, RAY_VISIBLE, include_glass),false);
+    return trace_ray_query(ray_origin,ray_direction,ray_t_min,ray_t_max,ray_flag,select(1u, RAY_VISIBLE, include_glass),false,vec2f(0.0));
 }
 fn trace_primary_ray(ray_origin:vec3f,ray_direction:vec3f,ray_t_min:f32,ray_t_max:f32,ray_flag:u32)->SceneHit {
-    return trace_ray_query(ray_origin,ray_direction,ray_t_min,ray_t_max,ray_flag,1u,true);
+    return trace_ray_query(ray_origin,ray_direction,ray_t_min,ray_t_max,ray_flag,1u,true,vec2f(0.0));
 }
 struct PrimaryCanopyRay { background:SceneHit, canopy:ForestConditioned, maximum:f32 }
 fn trace_primary_conditioned(origin:vec3f,direction:vec3f,minimum:f32,maximum:f32,flags:u32)->PrimaryCanopyRay {
-    let background=scene_hit_from_triangle(trace_triangle_ray_impl(origin,direction,minimum,maximum,flags,1u));
+    let background=scene_hit_from_triangle(trace_triangle_ray_impl(origin,direction,minimum,maximum,flags,1u,vec2f(0.0)));
     let clipped=select(min(maximum,ray_max_distance()),background.t,scene_hit_is_triangle(background));
     let canopy=forest_conditioned_primary(origin,direction,minimum,clipped,forest_next_seed());
     return PrimaryCanopyRay(background,canopy,clipped);
 }
-fn trace_ray_query(ray_origin:vec3f,ray_direction:vec3f,ray_t_min:f32,ray_t_max:f32,ray_flag:u32,mask:u32,primary:bool)->SceneHit {
-    let triangle=scene_hit_from_triangle(trace_triangle_ray_impl(ray_origin, ray_direction, ray_t_min, ray_t_max, ray_flag, mask));
-@if(!FULL_COVERAGE_TRIANGLES) {
+fn trace_ray_query(ray_origin:vec3f,ray_direction:vec3f,ray_t_min:f32,ray_t_max:f32,ray_flag:u32,mask:u32,primary:bool,cone:vec2f)->SceneHit {
+    let triangle=scene_hit_from_triangle(trace_triangle_ray_impl(ray_origin, ray_direction, ray_t_min, ray_t_max, ray_flag, mask, cone));
+@if(!FULL_COVERAGE_TRIANGLES && !TRIANGLES_ONLY) {
     let maximum=select(min(ray_t_max,ray_max_distance()),triangle.t,scene_hit_is_triangle(triangle));
     let event=forest_trace_scene_impl(ray_origin,ray_direction,ray_t_min,maximum,forest_next_seed(),primary);
     if event.event.normal_hit.w>0.0 {return scene_coarse(event);}
 }
     return triangle;
 }
-fn trace_triangle_ray_impl(ray_origin: vec3<f32>, ray_direction: vec3<f32>, ray_t_min: f32, ray_t_max: f32, ray_flag: u32, mask: u32) -> RayIntersection {
+fn trace_triangle_ray_impl(ray_origin: vec3<f32>, ray_direction: vec3<f32>, ray_t_min: f32, ray_t_max: f32, ray_flag: u32, mask: u32, cone: vec2f) -> RayIntersection {
     let minimum = max(ray_t_min, max(max(abs(ray_origin.x), abs(ray_origin.y)), abs(ray_origin.z)) * sky_light.relative_ray_min);
     let maximum = min(ray_t_max, ray_max_distance());
     if minimum > maximum {
@@ -341,7 +355,7 @@ fn trace_triangle_ray_impl(ray_origin: vec3<f32>, ray_direction: vec3<f32>, ray_
     while rayQueryProceed(&rq) {
 @if(!FULL_COVERAGE_TRIANGLES) {
         let candidate = rayQueryGetCandidateIntersection(&rq);
-        if candidate.kind == RAY_QUERY_INTERSECTION_TRIANGLE && candidate_is_solid(candidate, (mask & 0x7Eu) != 0u, ray_origin, ray_direction) {
+        if candidate.kind == RAY_QUERY_INTERSECTION_TRIANGLE && candidate_is_solid(candidate, (mask & 0x7Eu) != 0u, ray_origin, ray_direction, cone) {
             rayQueryConfirmIntersection(&rq);
         }
 }
@@ -350,7 +364,7 @@ fn trace_triangle_ray_impl(ray_origin: vec3<f32>, ray_direction: vec3<f32>, ray_
 }
 
 // Alpha test for a candidate hit on non-opaque geometry.
-fn candidate_is_solid(candidate: RayIntersection, include_glass: bool, origin: vec3f, direction: vec3f) -> bool {
+fn candidate_is_solid(candidate: RayIntersection, include_glass: bool, origin: vec3f, direction: vec3f, cone: vec2f) -> bool {
     let material = materials[material_ids[candidate.instance_custom_data]];
     if (material.flags & MATERIAL_FLAG_SOLID_DIELECTRIC) != 0u { return include_glass; }
     let glass = (material.flags & MATERIAL_FLAG_ALPHA_BLEND) != 0u;
@@ -360,7 +374,19 @@ fn candidate_is_solid(candidate: RayIntersection, include_glass: bool, origin: v
     let barycentrics = vec3(1.0 - candidate.barycentrics.x - candidate.barycentrics.y, candidate.barycentrics);
     let vertices = load_vertices(geometry_ids[candidate.instance_custom_data], candidate.primitive_index);
     let uv = mat3x2(vertices[0].uv, vertices[1].uv, vertices[2].uv) * barycentrics;
-    let alpha = resolve_material_alpha(material, uv) * vertex_color(vertices, barycentrics).a;
+    var alpha = material.base_color_alpha * vertex_color(vertices, barycentrics).a;
+    if material.base_color_texture_id != TEXTURE_MAP_NONE {
+@if(RAY_MATERIAL_FOOTPRINTS) {
+        let transform = transforms[candidate.instance_custom_data];
+        let positions = array<vec3f,3>((transform * vec4f(vertices[0].position,1.0)).xyz,
+            (transform * vec4f(vertices[1].position,1.0)).xyz, (transform * vec4f(vertices[2].position,1.0)).xyz);
+        let width = projected_uv_width(vertices, positions, direction, advance_ray_cone(cone,candidate.t).x);
+        alpha *= filtered_alpha(material.base_color_texture_id, uv, width);
+}
+@if(!RAY_MATERIAL_FOOTPRINTS) {
+        alpha *= sample_texture_alpha(material.base_color_texture_id, uv);
+}
+    }
     if diffuse {
         // Camera/glossy paths resolve coverage themselves. Other callers use
         // stochastic alpha with a stable hash of the ray and instance (PBRT style).
@@ -391,6 +417,7 @@ fn resolve_material_alpha(material: Material, uv: vec2<f32>) -> f32 {
 fn primary_ray_cone(projection: mat4x4f, pixels: vec2f, distance: f32) -> vec2f {
     let slope = max(2.0 / max(abs(projection[0][0]) * pixels.x, 1.0),
                     2.0 / max(abs(projection[1][1]) * pixels.y, 1.0));
+    if projection[3][3] != 0.0 { return vec2f(slope, 0.0); }
     return vec2f(max(distance, 0.0) * slope, slope);
 }
 fn advance_ray_cone(cone: vec2f, distance: f32) -> vec2f {
@@ -430,6 +457,13 @@ fn ray_uv_width(vertices: array<Vertex,3>, positions: array<vec3f,3>, width: f32
     let v = vertices[2].uv - vertices[0].uv;
     return width * vec2f(length(a*u.x + b*v.x), length(a*u.y + b*v.y));
 }
+fn projected_uv_width(vertices: array<Vertex,3>, positions: array<vec3f,3>, direction: vec3f, diameter: f32) -> vec2f {
+    let normal = normalize(cross(positions[1]-positions[0], positions[2]-positions[0]));
+    return ray_uv_width(vertices, positions, diameter / max(abs(dot(normal,direction)), 0.0001));
+}
+fn filtered_alpha(id: u32, uv: vec2f, width: vec2f) -> f32 {
+    return textureSampleLevel(textures[id], samplers[id], uv, ray_texture_lod(id, width)).a;
+}
 fn sample_texture(id: u32, uv: vec2<f32>) -> vec3<f32> {
     return textureSampleLevel(textures[id], samplers[id], uv, 0.0).rgb; // TODO: Mipmap
 }
@@ -463,6 +497,7 @@ struct ResolvedRayHitFull {
     world_tangent: vec4<f32>,
     uv: vec2<f32>,
     vertex_alpha: f32,
+    @if((RAY_MATERIAL_FOOTPRINTS)) uv_width: vec2f,
     triangle_area: f32,
     // Actual triangle normal for area/solid-angle Jacobians, never normal-mapped.
     triangle_world_normal: vec3<f32>,
@@ -557,7 +592,15 @@ fn scene_hit_material(ray_hit: SceneHit) -> Material {
 fn scene_hit_alpha(ray_hit: SceneHit, surface: ResolvedRayHitFull) -> f32 {
     if scene_hit_is_coarse(ray_hit) { return 1.0; }
     if !scene_hit_is_triangle(ray_hit) { return 0.0; }
+@if(RAY_MATERIAL_FOOTPRINTS) {
+    let m = scene_hit_material(ray_hit);
+    var alpha = m.base_color_alpha * surface.vertex_alpha;
+    if m.base_color_texture_id != TEXTURE_MAP_NONE { alpha *= filtered_alpha(m.base_color_texture_id, surface.uv, surface.uv_width); }
+    return alpha;
+}
+@if(!RAY_MATERIAL_FOOTPRINTS) {
     return resolve_material_alpha(scene_hit_material(ray_hit), surface.uv) * surface.vertex_alpha;
+}
 }
 fn resolve_ray_hit_filtered(ray_hit: SceneHit, direction: vec3f, cone: vec2f) -> ResolvedRayHitFull {
     if scene_hit_is_coarse(ray_hit) {
@@ -788,6 +831,7 @@ fn resolve_triangle_data_filtered(instance_id: u32, triangle_id: u32, barycentri
     resolved.light_probability = instance_geometry_ids.light_probability;
     resolved.material = resolved_material;
 @if(RAY_MATERIAL_FOOTPRINTS) {
+    resolved.uv_width = uv_width;
     resolved.ray_cone = cone;
     resolved.normal_spread = normal_spread;
 }

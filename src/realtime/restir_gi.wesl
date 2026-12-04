@@ -1,3 +1,5 @@
+@if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::{trace_surface_ray, advance_ray_cone};
+@if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::sampling::sample_light_footprint;
 import bevy_solarik::realtime::realtime_bindings::sky_changed;
 @if(UNTEXTURED_TRIANGLES) import bevy_solarik::scene::raytracing_scene_bindings::{constant_absorber, scene_hit_material};
 import bevy_solarik::realtime::opaque_sampling::{shading_pixel, spatial_source};
@@ -7,7 +9,6 @@ import bevy_solarik::scene::brdf::has_zero_scattering;
 import bevy_solarik::filtered_canopy_scene::forest_set_seed;
 import bevy_solarik::scene::scene_hit::scene_hit_is_miss;
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::primary_ray_cone;
-@if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::advance_ray_cone;
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::resolve_ray_hit_filtered;
 import bevy_core_pipeline::tonemapping::tonemapping_luminance as luminance;
 import bevy_pbr::prepass::bindings::PreviousViewUniforms;
@@ -148,7 +149,13 @@ fn generate_initial_reservoir(world_position: vec3<f32>, world_normal: vec3<f32>
         reservoir.sample_point_world_normal = -ray_direction;
         return reservoir;
     }
+@if(RAY_MATERIAL_FOOTPRINTS) {
+    let receiver_cone = primary_ray_cone(view.clip_from_view, view.main_pass_viewport.zw, distance(view.world_position,world_position));
+    let ray = trace_surface_ray(world_position + world_normal * RAY_T_MIN, ray_direction, ray_max_distance(), receiver_cone);
+}
+@if(!RAY_MATERIAL_FOOTPRINTS) {
     let ray = trace_ray(world_position + (world_normal * RAY_T_MIN), ray_direction, RAY_T_MIN, ray_max_distance(), RAY_FLAG_NONE);
+}
 
     if scene_hit_is_miss(ray) {
         // The ray left the scene: it sees the sky. The sample point is a far
@@ -170,7 +177,7 @@ fn generate_initial_reservoir(world_position: vec3<f32>, world_normal: vec3<f32>
     if constant_absorber(raw) && any(raw.emissive > vec3f(0.0)) { return reservoir; }
 }
 @if(RAY_MATERIAL_FOOTPRINTS) {
-    let cone = primary_ray_cone(view.clip_from_view, view.main_pass_viewport.zw, distance(world_position, view.world_position) + ray.t);
+    let cone = advance_ray_cone(receiver_cone, ray.t);
     let sample_point = resolve_ray_hit_filtered(ray, ray_direction, cone);
 }
 @if(!(RAY_MATERIAL_FOOTPRINTS)) {
@@ -224,7 +231,12 @@ fn generate_initial_reservoir(world_position: vec3<f32>, world_normal: vec3<f32>
 }
 }
 @if(NO_WORLD_CACHE) {
+@if(RAY_MATERIAL_FOOTPRINTS) {
+    let direct_lighting = sample_light_footprint(sample_point.world_position, sample_point.world_normal, sample_point.geometric_world_normal, sample_point.ray_cone.x, rng).light;
+}
+@if(!RAY_MATERIAL_FOOTPRINTS) {
     let direct_lighting = sample_random_light_transmitted(sample_point.world_position, sample_point.world_normal, sample_point.geometric_world_normal, rng).light;
+}
     let light_cosine = dot(direct_lighting.wi, sample_point.world_normal);
     var diffuse_cosine = saturate(light_cosine);
     if sample_point.material.diffuse_transmission > 0.0 {

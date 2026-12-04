@@ -125,6 +125,8 @@ pub struct SolarikCameraFrame {
     pub output: SolarikCameraTarget,
     /// The shared scene had a published geometry and material bind group for this frame.
     pub scene_ready: bool,
+    /// Active material and texture descriptors, including any surfaces deferred by capacity.
+    pub material_residency: crate::scene::SceneMaterialResidency,
     /// Scene edit generation available to this frame. Check the path state for a completed draw.
     pub scene_revision: Option<u64>,
     /// Realtime lighting work for this camera.
@@ -280,6 +282,9 @@ fn begin_frame(
             target,
             output,
             scene_ready: scene.as_ref().is_some_and(|s| s.bind_group.is_some()),
+            material_residency: scene
+                .as_ref()
+                .map_or_else(Default::default, |s| s.material_residency),
             scene_revision: scene
                 .as_ref()
                 .filter(|s| s.bind_group.is_some())

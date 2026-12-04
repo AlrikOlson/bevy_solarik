@@ -56,6 +56,7 @@ impl DeferredPipeline {
 // larger variant available for thin panes, cutouts and filtered geometry.
 pub(super) struct ScenePipelines {
     general: DeferredPipeline,
+    masked: DeferredPipeline,
     triangles: DeferredPipeline,
     untextured: DeferredPipeline,
 }
@@ -63,13 +64,19 @@ pub(super) struct ScenePipelines {
 impl ScenePipelines {
     pub fn new(general: DeferredPipeline) -> Self {
         let mut descriptor = general.descriptor.clone();
+        descriptor.shader_defs.push("TRIANGLES_ONLY".into());
+        let masked = DeferredPipeline::new(descriptor.clone());
         descriptor
             .shader_defs
             .push("FULL_COVERAGE_TRIANGLES".into());
         let triangles = DeferredPipeline::new(descriptor.clone());
+        descriptor
+            .shader_defs
+            .retain(|def| def != &"RAY_MATERIAL_FOOTPRINTS".into());
         descriptor.shader_defs.push("UNTEXTURED_TRIANGLES".into());
         Self {
             general,
+            masked,
             triangles,
             untextured: DeferredPipeline::new(descriptor),
         }
@@ -78,6 +85,7 @@ impl ScenePipelines {
     pub fn select(&self, variant: RaySceneVariant) -> &DeferredPipeline {
         match variant {
             RaySceneVariant::General => &self.general,
+            RaySceneVariant::MaskedTriangles => &self.masked,
             RaySceneVariant::FullCoverage => &self.triangles,
             RaySceneVariant::UntexturedTriangles => &self.untextured,
         }

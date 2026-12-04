@@ -1,3 +1,5 @@
+@if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::sampling::sample_light_footprint;
+@if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::trace_glass_ray_filtered;
 @if(UNTEXTURED_TRIANGLES) import bevy_solarik::scene::raytracing_scene_bindings::constant_absorber;
 import bevy_solarik::scene::brdf::has_zero_scattering;
 import bevy_solarik::scene::solid_boundary::{medium_at, sample_solid};
@@ -83,8 +85,14 @@ fn scatter_in_medium(initial: ResolvedRayHitFull, initial_wo: vec3f, incident_me
     for (var bounce = 0u; bounce < vertex_count; bounce += 1u) {
         let last = bounce + 1u == vertex_count;
         if (!first_direct_sampled || bounce != 0u) && has_continuous_scattering(hit.material) && arrayLength(&light_sources) > 0u {
+@if(RAY_MATERIAL_FOOTPRINTS) {
+            let shadow = sample_light_footprint(hit.world_position,
+                hit.world_normal, hit.geometric_world_normal, hit.ray_cone.x, rng);
+}
+@if(!RAY_MATERIAL_FOOTPRINTS) {
             let shadow = sample_random_light_transmitted(hit.world_position,
                 hit.world_normal, hit.geometric_world_normal, rng);
+}
             let light = shadow.light;
             var weight = 1.0;
             if light.brdf_rays_can_hit && !last {
@@ -117,7 +125,12 @@ fn scatter_in_medium(initial: ResolvedRayHitFull, initial_wo: vec3f, incident_me
         var origin = offset_thin_glass_ray(hit.world_position, hit.geometric_world_normal, wi, RAY_T_MIN);
         var minimum = RAY_T_MIN;
         for (var panes = 0u; panes <= 32u; panes += 1u) {
+@if(RAY_MATERIAL_FOOTPRINTS) {
+            let ray = trace_glass_ray_filtered(origin, wi, minimum, ray_max_distance(), cone);
+}
+@if(!RAY_MATERIAL_FOOTPRINTS) {
             let ray = trace_glass_ray(origin, wi, minimum, ray_max_distance());
+}
             minimum = RAY_T_MIN;
             radiance += throughput * analytic_light_radiance(origin, wi,
                 select(ray.t, ray_max_distance(), scene_hit_is_miss(ray)), delta, previous_position, medium.xyz);

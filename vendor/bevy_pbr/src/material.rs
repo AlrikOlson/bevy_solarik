@@ -1,3 +1,5 @@
+#[path = "material_image_bindings.rs"]
+mod material_image_bindings;
 use crate::*;
 use alloc::sync::Arc;
 use bevy_asset::prelude::AssetChanged;
@@ -465,6 +467,17 @@ where
             let shaders = initialize_material_shaders::<M>(render_app.world());
             render_app
                 .insert_resource(MaterialShaders::<M>::with_shader_cache(shaders))
+                .add_systems(
+                    Render,
+                    material_image_bindings::refresh::<M>
+                        .in_set(RenderSystems::PrepareAssets)
+                        .after(prepare_assets::<bevy_render::texture::GpuImage>)
+                        .before(
+                            bevy_render::erased_render_asset::prepare_erased_assets::<
+                                MeshMaterial3d<M>,
+                            >,
+                        ),
+                )
                 .add_systems(RenderStartup, add_material_bind_group_allocator::<M>)
                 .add_systems(
                     ExtractSchedule,

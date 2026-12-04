@@ -32,6 +32,9 @@ fn scene_coarse(event:ForestSceneEvent)->SceneHit {
     var hit:SceneHit;hit.kind=SCENE_HIT_COARSE;hit.t=event.event.position_distance.w;
     hit.coarse=event;return hit;
 }
-fn scene_hit_is_coarse(hit:SceneHit)->bool {return hit.kind==SCENE_HIT_COARSE && hit.coarse.event.normal_hit.w>0.0;}
+fn scene_hit_is_coarse(hit:SceneHit)->bool {
+@if(TRIANGLES_ONLY || FULL_COVERAGE_TRIANGLES) { return false; }
+@if(!TRIANGLES_ONLY && !FULL_COVERAGE_TRIANGLES) { return hit.kind==SCENE_HIT_COARSE && hit.coarse.event.normal_hit.w>0.0; }
+}
 fn scene_hit_is_miss(hit: SceneHit) -> bool { return hit.kind == SCENE_HIT_MISS; }
 fn scene_hit_is_triangle(hit: SceneHit) -> bool { return hit.kind == SCENE_HIT_TRIANGLE; }

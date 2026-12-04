@@ -135,6 +135,116 @@ def build(data, no_media=False):
                 polygon.material_index = 1
 
 
+def painted_prop(data, pose, omit_leaf=False, leaf_guide=False):
+    # Consume the game UVs and the authored level-zero texels. Cycles integrates the coverage independently.
+    suffix = pose.stem.split("-")[-1]
+    for name, asset in (("Face", "paint"), ("Cutout leaf", "leaf")):
+        item = next(item for item in data["objects"] if item["name"] == name)
+        obj = bpy.data.objects[name]
+        uv = obj.data.uv_layers.new(name="Game UV")
+        for loop in obj.data.loops:
+            u, v = item["uv"][loop.vertex_index]
+            uv.data[loop.index].uv = (u, 1 - v)
+        mat, shader = material(name + " texture", "ShaderNodeBsdfPrincipled")
+        tree = mat.node_tree
+        tex = tree.nodes.new("ShaderNodeTexImage")
+        tex.image = bpy.data.images.load(str(pose.with_name(f"{asset}-{suffix}.png")))
+        tex.image.alpha_mode = "CHANNEL_PACKED"
+        tex.extension = "EXTEND"
+        tex.interpolation = "Linear"
+        tree.links.new(tex.outputs["Color"], shader.inputs["Base Color"])
+        shader.inputs["Roughness"].default_value = item["roughness"]
+        if name == "Face":
+            tree.links.new(tex.outputs["Color"], shader.inputs["Emission Color"])
+            shader.inputs["Emission Strength"].default_value = item["emission"][0]
+        else:
+            cutoff = tree.nodes.new("ShaderNodeMath")
+            cutoff.operation = "GREATER_THAN"
+            tree.links.new(tex.outputs["Alpha"], cutoff.inputs[0])
+            cutoff.inputs[1].default_value = 0.5
+            mix = tree.nodes.new("ShaderNodeMixShader")
+            tree.links.new(cutoff.outputs[0], mix.inputs[0])
+            tree.links.new(tree.nodes.new("ShaderNodeBsdfTransparent").outputs[0], mix.inputs[1])
+            leaf_surface = shader
+            if leaf_guide:
+                leaf_surface = tree.nodes.new("ShaderNodeEmission")
+                leaf_surface.inputs["Color"].default_value = (0, 0, 1, 1)
+                leaf_surface.inputs["Strength"].default_value = 4
+            tree.links.new(leaf_surface.outputs[0], mix.inputs[2])
+            end = next(n for n in tree.nodes if n.type == "OUTPUT_MATERIAL")
+            tree.links.new(mix.outputs[0], end.inputs["Surface"])
+            obj.hide_render = omit_leaf
+        obj.data.materials[0] = mat
+
+
+def material_replay(args, scene, data, devices):
+    import numpy as np
+
+    # Keep the unused library in the authoring scene, just as the game holds its assets.
+    def load_library(first, count, source):
+        for index in range(first, first + count):
+            name = f"Library paint {index}"
+            image = bpy.data.images.new(name, width=64, height=64, alpha=True)
+            source[0:2] = (index & 255, index >> 8)
+            image.pixels.foreach_set(source.astype(np.float32) / 255.0)
+            mat = bpy.data.materials.new(name)
+            mat.use_nodes = True
+            tex = mat.node_tree.nodes.new("ShaderNodeTexImage")
+            tex.image = image
+            bsdf = mat.node_tree.nodes.get("Principled BSDF")
+            mat.node_tree.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
+            mat.use_fake_user = True
+
+    poses = {f: json.loads(args.pose.with_name(f"pose-{f:03}.json").read_text()) for f in (23, 180)}
+    far = Matrix(poses[23]["world_from_camera"]).transposed()
+    near = Matrix(poses[180]["world_from_camera"]).transposed()
+    far_target, near_target = Vector((0.01, 1.00, -0.02)), Vector((-0.025, 1.24, 0.0))
+    paint = bpy.data.materials["Face texture"].node_tree.nodes.get("Image Texture")
+    images = {f: bpy.data.images.load(str(args.pose.with_name(f"paint-{f:03}.png")), check_existing=True)
+              for f in (23, 55)}
+    y, x = np.indices((64, 64))
+    pattern = (x // 3 + y // 7) % 2 == 0
+    source = np.where(pattern[..., None], [236, 106, 31, 255], [135, 44, 17, 255]).astype(np.uint8).ravel()
+    scene.render.use_persistent_data = True
+    cameras = [scene.camera]
+    frames = []
+    library = 0
+    allocation = metal_allocation(args.device)
+    bpy.ops.render.render()
+    for f in range(242):
+        start = time.perf_counter()
+        if 16 <= f < 56:
+            count = min(128, 5001 - library)
+            load_library(library, count, source)
+            library += count
+        if f == 121:
+            second = cameras[0].copy()
+            scene.collection.objects.link(second)
+            cameras.append(second)
+        t = 0 if f < 24 else (f - 24) / 32 if f < 56 else 1 if f < 95 else (121 - f) / 26 if f < 121 else min((f - 121) / 32, 1)
+        eye = far.translation.lerp(near.translation, t)
+        target = far_target.lerp(near_target, t)
+        back = (eye - target).normalized()
+        right = Vector((0, 1, 0)).cross(back).normalized()
+        matrix = Matrix((right, back.cross(right), back)).transposed().to_4x4()
+        matrix.translation = eye
+        if f in (24, 121):
+            paint.image = images[55 if f == 24 else 23]
+        scene.cycles.seed = args.seed + f
+        for camera in cameras:
+            camera.matrix_world = matrix
+            scene.camera = camera
+            bpy.ops.render.render()
+        frames.append({"frame": f, "views": len(cameras), "library": library,
+                       "ms": 1000 * (time.perf_counter() - start), "gpu_bytes": allocation()})
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps({
+        "renderer": "Blender Cycles", "version": bpy.app.version_string, "seed": args.seed,
+        "dimensions": [scene.render.resolution_x, scene.render.resolution_y],
+        "samples": args.samples, "devices": devices, "frames": frames,
+    }))
+
+
 def metal_allocation(device):
     """MTLDevice.currentAllocatedSize for this Blender process on the matched single-GPU Mac."""
     if device != "METAL" or sys.platform != "darwin":
@@ -288,6 +398,11 @@ def main():
     parser.add_argument("--actor-edit", choices=["rest", "blue", "hidden", "far-light"],
                         help="Compare the fitting-room live edit with its shadow-only sleeve")
     parser.add_argument("--no-media", action="store_true", help="Omit both dielectric bodies for the counter control")
+    parser.add_argument("--painted-prop", action="store_true", help="Use the exported paint and cutout textures")
+    parser.add_argument("--leaf-guide", action="store_true", help="Measure cutout silhouettes with constant blue radiance")
+    parser.add_argument("--omit-leaf", action="store_true", help="Render the matching leaf-free lighting control")
+    parser.add_argument("--material-replay", action="store_true", help="Time the two-camera material approach")
+    parser.add_argument("--width", type=int, help="Measure the same image-target aspect at another width")
     parser.add_argument("--device", choices=["METAL", "CPU"], default="METAL")
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
     if not bpy.app.background:
@@ -305,6 +420,8 @@ def main():
         if args.actor_edit == "hidden":
             data["objects"] = [obj for obj in data["objects"] if obj["name"] != "Face"]
     build(data, args.no_media)
+    if args.painted_prop or args.material_replay:
+        painted_prop(data, args.pose, args.omit_leaf, args.leaf_guide)
     if args.actor_edit:
         sleeve = bpy.data.objects["Right sleeve"]
         sleeve.visible_camera = sleeve.visible_glossy = sleeve.visible_diffuse = False
@@ -334,6 +451,8 @@ def main():
             raise RuntimeError("Cycles has no Metal compute device")
         scene.cycles.device = "GPU"
     scene.render.resolution_x, scene.render.resolution_y = data["dimensions"]
+    if args.width:
+        scene.render.resolution_x, scene.render.resolution_y = args.width, args.width * 9 // 16
     scene.render.resolution_percentage = 100
     scene.cycles.samples = args.samples
     scene.cycles.seed = args.seed
@@ -348,6 +467,9 @@ def main():
     scene.render.image_settings.color_depth = "32"
     scene.render.image_settings.color_mode = "RGB"
     scene.view_settings.view_transform = "Standard"
+    if args.material_replay:
+        material_replay(args, scene, data, devices)
+        return
     if args.live_edits:
         render_live_edits(args, data, scene, devices)
         return

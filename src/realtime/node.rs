@@ -64,8 +64,8 @@ pub struct SolarikLightingPipelines {
     histogram_world_cache_priority_pipeline: CachedComputePipelineId,
     budget_world_cache_priority_pipeline: CachedComputePipelineId,
     select_world_cache_priority_pipeline: CachedComputePipelineId,
-    sample_di_for_world_cache_pipeline: CachedComputePipelineId,
-    sample_gi_for_world_cache_pipeline: CachedComputePipelineId,
+    sample_di_for_world_cache_pipeline: super::view_pipelines::ScenePipelines,
+    sample_gi_for_world_cache_pipeline: super::view_pipelines::ScenePipelines,
     blend_new_world_cache_samples_pipeline: CachedComputePipelineId,
     presample_light_tiles_pipeline: CachedComputePipelineId,
     di_initial_and_temporal_pipeline: super::view_pipelines::ScenePipelines,
@@ -189,8 +189,12 @@ pub fn prepare_primary_glass(
         p.histogram_world_cache_priority_pipeline,
         p.budget_world_cache_priority_pipeline,
         p.select_world_cache_priority_pipeline,
-        p.sample_di_for_world_cache_pipeline,
-        p.sample_gi_for_world_cache_pipeline,
+        p.sample_di_for_world_cache_pipeline
+            .select(scene.shader_variant())
+            .id(&cache),
+        p.sample_gi_for_world_cache_pipeline
+            .select(scene.shader_variant())
+            .id(&cache),
         p.blend_new_world_cache_samples_pipeline,
         p.presample_light_tiles_pipeline,
         p.di_initial_and_temporal_pipeline
@@ -230,25 +234,23 @@ pub fn prepare_primary_glass(
         let variant = scene.shader_variant();
         let filtering = matches!(mode, ViewLightingMode::Standard)
             && histories.get(entity).is_ok_and(|h| h.enabled);
-        let (owner, glass_ready) =
-            if filtering && !scene.has_foliage && variant != crate::scene::RaySceneVariant::General
-            {
-                let specular = view_pipelines.specular.select(variant).id(&cache);
-                let visibility = p.visibility.id(&cache);
-                let optics = p.optics.selected(&cache, variant);
-                (
-                    GlassCompositor::Deferred,
-                    optics.is_some()
-                        && [specular, visibility]
-                            .into_iter()
-                            .all(|id| cache.get_compute_pipeline(id).is_some()),
-                )
-            } else {
-                (
-                    GlassCompositor::Inline,
-                    view_pipelines.glass_ready(&cache, variant),
-                )
-            };
+        let (owner, glass_ready) = if filtering && !scene.has_foliage && variant.full_coverage() {
+            let specular = view_pipelines.specular.select(variant).id(&cache);
+            let visibility = p.visibility.id(&cache);
+            let optics = p.optics.selected(&cache, variant);
+            (
+                GlassCompositor::Deferred,
+                optics.is_some()
+                    && [specular, visibility]
+                        .into_iter()
+                        .all(|id| cache.get_compute_pipeline(id).is_some()),
+            )
+        } else {
+            (
+                GlassCompositor::Inline,
+                view_pipelines.glass_ready(&cache, variant),
+            )
+        };
         let denoising_ready = !filtering || p.denoising.selected(&cache, None).is_some();
         if !glass_ready || !denoising_ready {
             continue;
@@ -439,8 +441,18 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         selected_pipeline(pipelines.histogram_world_cache_priority_pipeline),
         selected_pipeline(pipelines.budget_world_cache_priority_pipeline),
         selected_pipeline(pipelines.select_world_cache_priority_pipeline),
-        selected_pipeline(pipelines.sample_di_for_world_cache_pipeline),
-        selected_pipeline(pipelines.sample_gi_for_world_cache_pipeline),
+        selected_pipeline(
+            pipelines
+                .sample_di_for_world_cache_pipeline
+                .select(scene_bindings.shader_variant())
+                .id(&pipeline_cache),
+        ),
+        selected_pipeline(
+            pipelines
+                .sample_gi_for_world_cache_pipeline
+                .select(scene_bindings.shader_variant())
+                .id(&pipeline_cache),
+        ),
         selected_pipeline(pipelines.blend_new_world_cache_samples_pipeline),
         selected_pipeline(pipelines.presample_light_tiles_pipeline),
         selected_pipeline(
@@ -513,7 +525,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     let can_record = owns_glass
         && matches!(mode, ViewLightingMode::Standard)
         && !scene_bindings.has_foliage
-        && scene_bindings.shader_variant() != crate::scene::RaySceneVariant::General;
+        && scene_bindings.shader_variant().full_coverage();
     let record = (can_record && !PRIMARY)
         .then(|| pipeline_cache.get_compute_pipeline(pipelines.visibility.id(&pipeline_cache)))
         .flatten();
@@ -1244,7 +1256,7 @@ pub fn init_solari_lighting_pipelines(
         if std::env::var("SOLARIK_REGIONAL_HISTORY").is_ok_and(|v| v == "1") {
             shader_defs.push("REGIONAL_HISTORY".into());
         }
-        if std::env::var("SOLARIK_RAY_MATERIAL_FILTERING").is_ok_and(|v| v == "1") {
+        if !shader_defs.contains(&"UNTEXTURED_TRIANGLES".into()) {
             shader_defs.push("RAY_MATERIAL_FOOTPRINTS".into());
         }
         #[cfg(feature = "graphics_debug")]
@@ -1425,25 +1437,29 @@ pub fn init_solari_lighting_pipelines(
             Some(&bind_group_layout_world_cache_active_cells_dispatch),
             vec!["WORLD_CACHE_PRIORITY_ATOMIC_BUFFER".into()],
         ),
-        sample_di_for_world_cache_pipeline: create_pipeline(
-            &cache_layout,
-            "solarik_lighting_sample_di_for_world_cache_pipeline",
-            "sample_di",
-            load_embedded_asset!(asset_server.as_ref(), "world_cache_update.wesl"),
-            None,
-            vec!["WORLD_CACHE_PRIORITY_ATOMIC_BUFFER".into()],
+        sample_di_for_world_cache_pipeline: super::view_pipelines::ScenePipelines::new(
+            deferred_pipeline(
+                &cache_layout,
+                "solarik_lighting_sample_di_for_world_cache_pipeline",
+                "sample_di",
+                load_embedded_asset!(asset_server.as_ref(), "world_cache_update.wesl"),
+                None,
+                vec!["WORLD_CACHE_PRIORITY_ATOMIC_BUFFER".into()],
+            ),
         ),
-        sample_gi_for_world_cache_pipeline: create_pipeline(
-            &cache_layout,
-            "solarik_lighting_sample_gi_for_world_cache_pipeline",
-            "sample_gi",
-            load_embedded_asset!(asset_server.as_ref(), "world_cache_update.wesl"),
-            None,
-            vec![
-                "WORLD_CACHE_PRIORITY_ATOMIC_BUFFER".into(),
-                "WORLD_CACHE_QUERY_ATOMIC_MAX_LIFETIME".into(),
-                "FOLIAGE_TRANSMISSION".into(),
-            ],
+        sample_gi_for_world_cache_pipeline: super::view_pipelines::ScenePipelines::new(
+            deferred_pipeline(
+                &cache_layout,
+                "solarik_lighting_sample_gi_for_world_cache_pipeline",
+                "sample_gi",
+                load_embedded_asset!(asset_server.as_ref(), "world_cache_update.wesl"),
+                None,
+                vec![
+                    "WORLD_CACHE_PRIORITY_ATOMIC_BUFFER".into(),
+                    "WORLD_CACHE_QUERY_ATOMIC_MAX_LIFETIME".into(),
+                    "FOLIAGE_TRANSMISSION".into(),
+                ],
+            ),
         ),
         blend_new_world_cache_samples_pipeline: create_pipeline(
             &cache_layout,

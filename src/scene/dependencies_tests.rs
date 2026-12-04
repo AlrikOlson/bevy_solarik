@@ -4,7 +4,7 @@ use crate::{
     lommel::LommelRayMaterials,
     surface_detail::{DetailCoordinates, DetailedRayMaterials, SurfaceDetail},
 };
-use bevy_asset::Assets;
+use bevy_asset::{Assets, Handle};
 use bevy_math::Vec4;
 use bevy_render::extract_resource::ExtractResource;
 

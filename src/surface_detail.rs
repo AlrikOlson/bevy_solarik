@@ -109,25 +109,32 @@ pub struct SurfaceDetail {
     pub coordinates: DetailCoordinates,
     #[texture(101, dimension = "2d_array")]
     #[sampler(102)]
+    #[dependency]
     pub colour: Handle<Image>,
     #[texture(103, dimension = "2d_array")]
+    #[dependency]
     pub detail: Handle<Image>,
     #[texture(104)]
     #[sampler(105)]
+    #[dependency]
     pub coverage0: Handle<Image>,
     #[texture(106)]
+    #[dependency]
     pub coverage1: Handle<Image>,
     #[uniform(107)]
     pub gaussian_parameters: Vec4,
     #[texture(108)]
     #[sampler(109)]
+    #[dependency]
     pub gaussian_mask: Option<Handle<Image>>,
     /// x enables the particulate disk law instead of dielectric optics.
     #[uniform(110)]
     pub lommel: Vec4,
     #[texture(111, dimension = "2d_array")]
+    #[dependency]
     pub meso_colour: Handle<Image>,
     #[texture(112, dimension = "2d_array")]
+    #[dependency]
     pub meso_detail: Handle<Image>,
 }
 

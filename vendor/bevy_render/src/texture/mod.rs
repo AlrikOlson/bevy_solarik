@@ -1,6 +1,7 @@
 mod fallback_image;
 mod gpu_image;
 mod manual_texture_view;
+mod mip_stream;
 mod texture_attachment;
 mod texture_cache;
 
@@ -9,6 +10,7 @@ use bevy_image::{CompressedImageFormatSupport, CompressedImageFormats, ImageLoad
 pub use fallback_image::*;
 pub use gpu_image::*;
 pub use manual_texture_view::*;
+pub use mip_stream::{ImageMipDemand, ImageUploads, PrepareStreamedImages, StreamedImageAssets};
 pub use texture_attachment::*;
 pub use texture_cache::*;
 
@@ -30,10 +32,21 @@ impl Plugin for TexturePlugin {
         app.add_plugins((
             RenderAssetPlugin::<GpuImage>::default(),
             ExtractResourcePlugin::<ManualTextureViews>::default(),
+            ExtractResourcePlugin::<StreamedImageAssets>::default(),
         ))
-        .init_resource::<ManualTextureViews>();
+        .init_resource::<ManualTextureViews>()
+        .init_resource::<StreamedImageAssets>();
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app
+                .init_resource::<ImageUploads>()
+                .init_resource::<StreamedImageAssets>()
+                .add_systems(
+                    Render,
+                    mip_stream::prepare_streamed_images
+                        .in_set(PrepareStreamedImages)
+                        .in_set(RenderSystems::PrepareAssets)
+                        .before(crate::render_asset::prepare_assets::<GpuImage>),
+                )
                 .init_resource::<ManualTextureViews>()
                 .init_gpu_resource::<TextureCache>()
                 .allow_ambiguous_resource::<TextureCache>()

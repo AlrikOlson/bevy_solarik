@@ -57,7 +57,12 @@ pub(super) fn write_linear(path: &Path, size: UVec2, pixels: &[[f32; 4]]) -> Res
     Ok(())
 }
 
-fn write_png(path: &Path, size: UVec2, kind: png::ColorType, bytes: &[u8]) -> Result<()> {
+pub(super) fn write_png(
+    path: &Path,
+    size: UVec2,
+    kind: png::ColorType,
+    bytes: &[u8],
+) -> Result<()> {
     let file = BufWriter::new(File::create(path)?);
     let mut encoder = png::Encoder::new(file, size.x, size.y);
     encoder.set_color(kind);

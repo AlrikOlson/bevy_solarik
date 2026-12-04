@@ -116,6 +116,7 @@ pub struct RaytracingSceneBindings {
     pub(crate) environment: Option<(GpuImage, f32)>,
     /// Requested instances and the device limit when this scene outgrows its TLAS.
     pub(crate) instance_capacity_exceeded: Option<(usize, u32)>,
+    pub(crate) material_residency: super::SceneMaterialResidency,
     pub bind_group_layout: BindGroupLayoutDescriptor,
     /// Render entities whose camera transparency the ray scene can composite.
     pub(crate) glass_entities: HashSet<Entity>,
@@ -141,14 +142,23 @@ pub struct RaytracingSceneBindings {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RaySceneVariant {
     General,
+    MaskedTriangles,
     FullCoverage,
     UntexturedTriangles,
 }
 
+impl RaySceneVariant {
+    pub(crate) fn full_coverage(self) -> bool {
+        matches!(self, Self::FullCoverage | Self::UntexturedTriangles)
+    }
+}
+
 impl RaytracingSceneBindings {
     pub(crate) fn shader_variant(&self) -> RaySceneVariant {
-        if self.has_canopy || !self.full_coverage_triangles {
+        if self.has_canopy {
             RaySceneVariant::General
+        } else if !self.full_coverage_triangles {
+            RaySceneVariant::MaskedTriangles
         } else if self.untextured_materials {
             RaySceneVariant::UntexturedTriangles
         } else {
@@ -556,7 +566,13 @@ pub(crate) fn prepare_raytracing_scene_bindings(
     // Pending geometry retains ownership but needs another full readiness pass.
     // Count retained inputs before applying membership deltas, not the new query.
     let full_inputs = !scene_cache.input_roots.initialized
-        || scene_cache.slots.counts().0 != scene_cache.slots.active_indices().len();
+        || (scene_cache.slots.counts().0 != scene_cache.slots.active_indices().len()
+            && (raytracing_scene_bindings
+                .material_residency
+                .capacity
+                .is_none()
+                || resources_changed
+                || !instance_inputs_unchanged));
     let dependency_profile = bevy_render::diagnostic::profile_scope("scene.prepare_dependencies");
     let mut changes = if instance_inputs_unchanged && !resources_changed && !full_inputs {
         super::dependencies::Changes::default()
@@ -576,6 +592,13 @@ pub(crate) fn prepare_raytracing_scene_bindings(
     // A compacted BLAS needs a new TLAS descriptor but has the same geometry
     // and radiance. Keep compaction out of each camera's history change set.
     changes.rebound.clone_from(&blas_manager.compacted);
+    // Unused material and image arrivals have no published descriptor or radiance dependency.
+    let resources_changed = blas_changed
+        || mesh_allocator.is_changed()
+        || fallback_texture.is_changed()
+        || collimated.is_changed()
+        || changes.material_table_changed
+        || changes.global;
     drop(dependency_profile);
     let resource_roots = instances_query.affected_roots(&changes);
     bevy_render::diagnostic::profile_value(
@@ -690,12 +713,9 @@ pub(crate) fn prepare_raytracing_scene_bindings(
     let delta_allowed = !dense_reference
         && !canopy.bindings_changed
         && !full_inputs
-        && !material_assets.is_changed()
+        && !changes.material_table_changed
+        && !changes.global
         && !collimated.is_changed()
-        && !detailed.is_changed()
-        && !gaussian.is_changed()
-        && !lommel.is_changed()
-        && !texture_assets.is_changed()
         && !fallback_texture.is_changed()
         && !history_binding_changed
         && !raytracing_scene_bindings.settle_light_history
@@ -718,6 +738,14 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         return;
     }
     bevy_render::diagnostic::profile_value("scene.delta_publication", 0.0, "count");
+    let (active_materials, residency) = scene_cache.dependencies.admit_materials(
+        &scene_cache.prepared.materials,
+        [
+            MAX_TEXTURE_COUNT.get() as usize,
+            MAX_SCAN_ATLASES.get() as usize,
+        ],
+    );
+    raytracing_scene_bindings.material_residency = residency;
     scene_cache.prepared = publication_delta::PreparedSources::default();
     scene_cache.inputs = Some(inputs);
     raytracing_scene_bindings.settle_light_history = false;
@@ -818,7 +846,8 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         }
     };
     let materials_profile = bevy_render::diagnostic::profile_scope("scene.prepare_materials");
-    for (asset_id, material) in material_assets.iter() {
+    for asset_id in &active_materials {
+        let material = &material_assets[asset_id];
         if material_alpha(material).flags
             & (MATERIAL_FLAG_OPAQUE | MATERIAL_FLAG_ALPHA_MASK | COMPOSITED_MATERIALS)
             == 0
@@ -1487,6 +1516,7 @@ impl RaytracingSceneBindings {
         Self {
             bind_group: None,
             instance_capacity_exceeded: None,
+            material_residency: Default::default(),
             bind_group_layout: BindGroupLayoutDescriptor::new(
                 "raytracing_scene_bind_group_layout",
                 &BindGroupLayoutEntries::sequential(

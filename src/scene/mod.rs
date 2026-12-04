@@ -19,7 +19,10 @@ pub struct CaptureSceneIndices;
 #[cfg(feature = "graphics_debug")]
 pub mod graphics_debug;
 mod light_sampling;
+mod material_residency;
 mod medium_index;
+pub use bevy_render::texture::StreamedImageAssets;
+pub use material_residency::{MaterialTextureCapacity, SceneMaterialResidency};
 mod mesh;
 mod mesh_edits;
 pub use mesh_edits::{MeshRevision, SolarikMeshRevisions};
@@ -145,6 +148,7 @@ impl Plugin for RaytracingScenePlugin {
 
         render_app
             .insert_resource(mesh_revisions)
+            .init_resource::<bevy_render::texture::ImageMipDemand>()
             .init_resource::<mesh_edits::PendingMeshEdits>()
             .init_resource::<pose::PoseFrames>()
             .init_gpu_resource::<coating::CoatingTable>()
@@ -163,6 +167,9 @@ impl Plugin for RaytracingScenePlugin {
             .add_systems(
                 Render,
                 (
+                    material_residency::request_mips
+                        .in_set(RenderSystems::PrepareAssets)
+                        .before(bevy_render::texture::PrepareStreamedImages),
                     mesh_edits::validate
                         .in_set(RenderSystems::PrepareAssets)
                         .after(bevy_render::mesh::allocator::admit_mesh_uploads)

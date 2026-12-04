@@ -5,6 +5,7 @@ use bevy_ecs::{
     change_detection::DetectChangesMut,
     lifecycle::RemovedComponents,
     message::MessageReader,
+    query::{Added, Changed, Or, With},
     resource::Resource,
     system::{Commands, Query, Res, ResMut},
 };
@@ -153,28 +154,136 @@ impl ExtractResource<bevy_render::RenderApp> for StandardMaterialAssets {
     }
 }
 
-pub fn extract_standard_materials(
+// Extract commands are applied on the render thread. Material demand must see
+// this frame's game-world visibility and overrides before those commands run.
+#[derive(bevy_ecs::system::SystemParam)]
+pub(super) struct MaterialUsers<'w, 's> {
+    single: Query<
+        'w,
+        's,
+        (
+            &'static InheritedVisibility,
+            Option<&'static MeshMaterial3d<StandardMaterial>>,
+            Option<&'static RaytracingMaterial3d>,
+        ),
+        Or<(With<RaytracingMesh3d>, With<bevy_mesh::Mesh3d>)>,
+    >,
+    assemblies: Query<
+        'w,
+        's,
+        (
+            &'static InheritedVisibility,
+            &'static super::RaytracingAssembly3d,
+        ),
+    >,
+    changed: Query<
+        'w,
+        's,
+        (),
+        (
+            Or<(With<RaytracingMesh3d>, With<bevy_mesh::Mesh3d>)>,
+            Or<(
+                Added<RaytracingMesh3d>,
+                Added<bevy_mesh::Mesh3d>,
+                Changed<InheritedVisibility>,
+                Changed<MeshMaterial3d<StandardMaterial>>,
+                Changed<RaytracingMaterial3d>,
+            )>,
+        ),
+    >,
+    assembly_changed: Query<
+        'w,
+        's,
+        (),
+        (
+            With<super::RaytracingAssembly3d>,
+            Or<(
+                Changed<InheritedVisibility>,
+                Changed<super::RaytracingAssembly3d>,
+            )>,
+        ),
+    >,
+    reraster: RemovedComponents<'w, 's, bevy_mesh::Mesh3d>,
+    remesh: RemovedComponents<'w, 's, RaytracingMesh3d>,
+    reassembly: RemovedComponents<'w, 's, super::RaytracingAssembly3d>,
+    rematerial: RemovedComponents<'w, 's, MeshMaterial3d<StandardMaterial>>,
+    reoverride: RemovedComponents<'w, 's, RaytracingMaterial3d>,
+}
+
+impl MaterialUsers<'_, '_> {
+    fn changed(&mut self) -> bool {
+        let removed = self
+            .remesh
+            .read()
+            .chain(self.reraster.read())
+            .chain(self.reassembly.read())
+            .chain(self.rematerial.read())
+            .chain(self.reoverride.read())
+            .count();
+        removed != 0 || !self.changed.is_empty() || !self.assembly_changed.is_empty()
+    }
+    fn active(&self) -> HashSet<AssetId<StandardMaterial>> {
+        let mut materials: HashSet<_> = self
+            .single
+            .iter()
+            .filter(|(visible, _, _)| visible.get())
+            .flat_map(|(_, base, proxy)| {
+                [base.map(|m| m.id()), proxy.map(|p| p.0.id())]
+                    .into_iter()
+                    .flatten()
+            })
+            .collect();
+        let mut visited: HashSet<_> = HashSet::default();
+        for (visible, assembly) in &self.assemblies {
+            if visible.get() && visited.insert(alloc::sync::Arc::as_ptr(&assembly.0)) {
+                materials.extend(assembly.0.iter().map(|part| part.material.id()));
+            }
+        }
+        materials
+    }
+}
+
+#[derive(Default)]
+pub(super) struct MaterialDemand {
+    active: HashSet<AssetId<StandardMaterial>>,
+    prewarm: Vec<AssetId<StandardMaterial>>,
+}
+
+pub(super) fn extract_standard_materials(
     source: Extract<Res<Assets<StandardMaterial>>>,
     mut events: Extract<MessageReader<AssetEvent<StandardMaterial>>>,
+    mut users: Extract<MaterialUsers>,
+    readiness: Option<Res<bevy_render::scene_readiness::SceneGeometryReadiness>>,
+    mut demand: bevy_ecs::system::Local<MaterialDemand>,
     mut extracted: ResMut<StandardMaterialAssets>,
 ) {
-    if !extracted.initialized {
-        *extracted = StandardMaterialAssets::extract_resource(&source);
-        events.clear();
-        return;
-    }
-    let ids: HashSet<_> = events
-        .read()
-        .filter_map(|event| match *event {
-            AssetEvent::Added { id } | AssetEvent::Modified { id } | AssetEvent::Removed { id } => {
-                Some(id)
-            }
-            _ => None,
-        })
-        .collect();
-    let mut changed = false;
+    let prewarm = readiness
+        .as_ref()
+        .map_or_else(Vec::new, |r| r.requested::<StandardMaterial>());
+    let changed_rows = users.changed();
+    let mut edits: HashSet<AssetId<StandardMaterial>> = HashSet::default();
     let storage = extracted.bypass_change_detection();
-    for id in ids {
+    let mut changed = false;
+    if !storage.initialized || changed_rows || prewarm != demand.prewarm {
+        let mut wanted = users.active();
+        wanted.extend(prewarm.iter().copied());
+        for id in demand.active.difference(&wanted) {
+            changed |= storage.update(*id, None);
+        }
+        edits.extend(wanted.difference(&demand.active).copied());
+        demand.active = wanted;
+        demand.prewarm = prewarm;
+        storage.initialized = true;
+    }
+    for event in events.read() {
+        if let AssetEvent::Added { id } | AssetEvent::Modified { id } | AssetEvent::Removed { id } =
+            *event
+            && demand.active.contains(&id)
+        {
+            edits.insert(id);
+        }
+    }
+    for id in edits {
         changed |= storage.update(id, source.get(id));
     }
     if changed {
@@ -201,6 +310,13 @@ mod tests {
         let mut render = World::new();
         render.insert_resource(main);
         render.init_resource::<StandardMaterialAssets>();
+        for handle in [&a, &b] {
+            render.resource_mut::<MainWorld>().spawn((
+                RaytracingMesh3d::default(),
+                MeshMaterial3d(handle.clone()),
+                InheritedVisibility::VISIBLE,
+            ));
+        }
         let mut schedule = Schedule::default();
         schedule.add_systems(extract_standard_materials);
         schedule.run(&mut render);

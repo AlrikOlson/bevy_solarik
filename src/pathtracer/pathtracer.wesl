@@ -1,3 +1,5 @@
+@if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::sampling::sample_light_footprint;
+@if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::trace_glass_ray_filtered;
 import bevy_solarik::scene::brdf::has_zero_scattering;
 import bevy_solarik::scene::solid_boundary::{medium_at, sample_solid};
 import bevy_solarik::scene::dielectric::medium_transmission;
@@ -109,7 +111,12 @@ fn trace_sample(pixel: vec2u, sample_index: u32) -> vec3f {
     var scattering_bounces = 0u;
     var analytic_owned = false;
     loop {
+@if(RAY_MATERIAL_FOOTPRINTS) {
+        let ray = trace_glass_ray_filtered(ray_origin, ray_direction, ray_t_min, ray_max_distance(), cone);
+}
+@if(!RAY_MATERIAL_FOOTPRINTS) {
         let ray = trace_glass_ray(ray_origin, ray_direction, ray_t_min, ray_max_distance());
+}
         radiance += throughput * analytic_light_radiance(ray_origin, ray_direction,
             select(ray.t, ray_max_distance(), scene_hit_is_miss(ray)), analytic_owned, previous_scatter_position, medium.xyz);
         if !scene_hit_is_miss(ray) {
@@ -200,8 +207,14 @@ fn trace_sample(pixel: vec2u, sample_index: u32) -> vec3f {
 
             // Light sampling integrates the continuous part of the BSDF.
             if has_continuous_scattering(ray_hit.material) {
+@if(RAY_MATERIAL_FOOTPRINTS) {
+                let shadow_sample = sample_light_footprint(ray_hit.world_position,
+                    ray_hit.world_normal, ray_hit.geometric_world_normal, ray_hit.ray_cone.x, &rng);
+}
+@if(!RAY_MATERIAL_FOOTPRINTS) {
                 let shadow_sample = sample_random_light_transmitted(ray_hit.world_position,
                     ray_hit.world_normal, ray_hit.geometric_world_normal, &rng);
+}
                 let direct_lighting = shadow_sample.light;
 
                 mis_weight = 1.0;

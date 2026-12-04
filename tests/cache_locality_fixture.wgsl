@@ -37,7 +37,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {
     let origin=vec3(f32(id.x)*2.0,0.0,0.0);
     let old=cached[id.x];
     let valid=old.z>0.0 && config.y==0.0 && cache_support_is_valid(origin,old.y,config.x);
-    let shadow=trace_shadow_transmission_with_support(origin,vec3(0.0,0.0,1.0),10000.0,true);
+    let shadow=trace_shadow_transmission_with_support(origin,vec3(0.0,0.0,1.0),10000.0,true,vec2f(0.0));
     if !valid { cached[id.x]=vec4(shadow.energy.x,shadow.distance+0.01,1.0,0.0); }
     output[id.x]=vec4(f32(valid),cached[id.x].x,shadow.energy.x,shadow.distance);
 }

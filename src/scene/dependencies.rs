@@ -5,7 +5,7 @@ mod tests;
 use super::{
     binder::RayInstanceInput, blas::BlasManager, extract::StandardMaterialAssets, history::Bounds,
 };
-use bevy_asset::{AssetId, Handle};
+use bevy_asset::AssetId;
 use bevy_image::Image;
 use bevy_mesh::Mesh;
 use bevy_pbr::StandardMaterial;
@@ -17,10 +17,11 @@ use bevy_render::{
 };
 use core::hash::{Hash, Hasher};
 
-type ImageState = Option<(TextureId, SamplerId)>;
-#[derive(Clone, PartialEq)]
+type ImageState = Option<(TextureId, SamplerId, u64)>;
+#[derive(PartialEq)]
 struct MaterialState {
     hash: u64,
+    uses: super::material_residency::MaterialImages,
     images: Vec<ImageState>,
     emitter: bool,
     ready: bool,
@@ -43,6 +44,7 @@ pub(super) struct Changes {
     pub rebound: HashSet<AssetId<Mesh>>,
     pub materials: HashSet<AssetId<StandardMaterial>>,
     pub global: bool,
+    pub material_table_changed: bool,
     old_bounds: HashMap<AssetId<Mesh>, Option<Bounds>>,
     old_emitters: HashSet<AssetId<StandardMaterial>>,
 }
@@ -61,37 +63,13 @@ impl Changes {
     }
 }
 fn image_state(images: &RenderAssets<GpuImage>, handle: Option<AssetId<Image>>) -> ImageState {
-    handle
-        .and_then(|id| images.get(id))
-        .map(|image| (image.texture.id(), image.sampler.id()))
-}
-fn material_state(
-    material: &StandardMaterial,
-    images: &RenderAssets<GpuImage>,
-    fingerprint: u64,
-) -> MaterialState {
-    let textures = [
-        &material.base_color_texture,
-        &material.normal_map_texture,
-        &material.emissive_texture,
-        &material.metallic_roughness_texture,
-    ];
-    let ready = textures.iter().all(|texture| {
-        texture
-            .as_ref()
-            .is_none_or(|t| images.get(t.id()).is_some())
-    });
-    MaterialState {
-        hash: fingerprint,
-        images: textures
-            .into_iter()
-            .map(|t| image_state(images, t.as_ref().map(Handle::id)))
-            .collect(),
-        emitter: material.emissive.red != 0.0
-            || material.emissive.green != 0.0
-            || material.emissive.blue != 0.0,
-        ready,
-    }
+    handle.and_then(|id| images.get(id)).map(|image| {
+        (
+            image.texture.id(),
+            image.sampler.id(),
+            image.content_revision,
+        )
+    })
 }
 type Extensions<'a> = (
     &'a crate::surface_detail::DetailedRayMaterials,
@@ -106,39 +84,59 @@ fn extended_material_state(
     images: &RenderAssets<GpuImage>,
     (detailed, gaussian, lommel): Extensions<'_>,
 ) -> MaterialState {
-    let mut state = material_state(material, images, fingerprint);
     let detail = detailed.0.get(&id);
     let water = gaussian.0.get(&id);
     // Registry membership is not itself a scene-wide lighting change. Seal
     // every parameter of the extensions actually used by this material.
     let mut hash = std::collections::hash_map::DefaultHasher::new();
-    state.hash.hash(&mut hash);
+    fingerprint.hash(&mut hash);
     format!("{detail:?}").hash(&mut hash);
     format!("{water:?}").hash(&mut hash);
     lommel.0.contains(&id).hash(&mut hash);
-    state.hash = hash.finish();
-    let mut additional = Vec::new();
-    if let Some(detail) = detail {
-        additional.extend([
-            detail.coverage0.id(),
-            detail.coverage1.id(),
-            detail.colour.id(),
-            detail.detail.id(),
-            detail.meso_colour.id(),
-            detail.meso_detail.id(),
-        ]);
-        additional.extend(detail.gaussian_mask.as_ref().map(Handle::id));
+    let uses = super::material_residency::MaterialImages::new(
+        material,
+        detail,
+        water.map(|water| water.mask.id()),
+    );
+    let dependencies: Vec<_> = uses
+        .maps
+        .iter()
+        .chain(&uses.atlases)
+        .map(|&id| image_state(images, Some(id)))
+        .collect();
+    MaterialState {
+        hash: hash.finish(),
+        ready: dependencies.iter().all(Option::is_some),
+        images: dependencies,
+        uses,
+        emitter: material.emissive.red != 0.0
+            || material.emissive.green != 0.0
+            || material.emissive.blue != 0.0,
     }
-    additional.extend(water.map(|water| water.mask.id()));
-    for id in additional {
-        let image = image_state(images, Some(id));
-        state.ready &= image.is_some();
-        state.images.push(image);
-    }
-    state
 }
 
 impl Dependencies {
+    pub fn admit_materials(
+        &self,
+        previous: &HashMap<AssetId<StandardMaterial>, u32, bevy_platform::hash::FixedHasher>,
+        limits: [usize; 2],
+    ) -> (
+        Vec<AssetId<StandardMaterial>>,
+        super::SceneMaterialResidency,
+    ) {
+        let mut ordered: Vec<_> = self
+            .materials
+            .iter()
+            .filter(|(_, state)| state.ready)
+            .collect();
+        ordered
+            .sort_unstable_by_key(|(id, _)| (previous.get(*id).copied().unwrap_or(u32::MAX), **id));
+        super::material_residency::admit(
+            ordered.into_iter().map(|(&id, state)| (id, &state.uses)),
+            limits,
+        )
+    }
+
     pub fn observe(
         &mut self,
         inputs: impl Iterator<Item = (AssetId<Mesh>, AssetId<StandardMaterial>)>,
@@ -210,6 +208,8 @@ impl Dependencies {
                 changes.old_emitters.insert(id);
             }
         }
+        changes.material_table_changed =
+            !changes.materials.is_empty() || self.materials.len() != next_materials.len();
         self.meshes = next_meshes;
         self.materials = next_materials;
         changes

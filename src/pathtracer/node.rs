@@ -53,12 +53,10 @@ pub fn init_pathtracer_pipelines(
             let mut defs = vec![
                 "BINDLESS_SURFACE_DETAIL".into(),
                 "FOLIAGE_TRANSMISSION".into(),
+                "RAY_MATERIAL_FOOTPRINTS".into(),
             ];
             if std::env::var("SOLARIK_PATHTRACER_DEBUG_SAMPLE_COUNT").is_ok() {
                 defs.push("PATHTRACER_DEBUG_SAMPLE_COUNT".into());
-            }
-            if std::env::var("SOLARIK_RAY_MATERIAL_FILTERING").is_ok_and(|v| v == "1") {
-                defs.push("RAY_MATERIAL_FOOTPRINTS".into());
             }
             defs
         },

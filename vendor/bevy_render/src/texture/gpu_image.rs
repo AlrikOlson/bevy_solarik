@@ -4,7 +4,10 @@ use crate::{
     renderer::{RenderDevice, RenderQueue},
 };
 use bevy_asset::{AssetId, RenderAssetUsages};
-use bevy_ecs::system::{SystemParamItem, lifetimeless::SRes};
+use bevy_ecs::system::{
+    SystemParamItem,
+    lifetimeless::{SRes, SResMut},
+};
 use bevy_image::{Image, ImageSampler};
 use bevy_log::warn;
 use bevy_math::{AspectRatio, UVec2};
@@ -18,9 +21,13 @@ pub struct GpuImage {
     pub texture: Texture,
     pub texture_view: TextureView,
     pub sampler: Sampler,
+    /// Authored sampler used to retain the binding when only image bytes change.
+    pub sampler_descriptor: ImageSampler,
     pub texture_descriptor: TextureDescriptor<Option<&'static str>, &'static [TextureFormat]>,
     pub texture_view_descriptor: Option<TextureViewDescriptor<Option<&'static str>>>,
     pub had_data: bool,
+    /// Increments on each successfully submitted source update, including in-place writes.
+    pub content_revision: u64,
 }
 
 impl RenderAsset for GpuImage {
@@ -29,6 +36,7 @@ impl RenderAsset for GpuImage {
         SRes<RenderDevice>,
         SRes<RenderQueue>,
         SRes<DefaultImageSampler>,
+        SResMut<super::ImageUploads>,
     );
 
     #[inline]
@@ -56,19 +64,32 @@ impl RenderAsset for GpuImage {
 
     #[inline]
     fn byte_len(image: &Self::SourceAsset) -> Option<usize> {
-        image.data.as_ref().map(Vec::len)
+        upload_data(image).map(<[u8]>::len)
     }
 
     /// Converts the extracted image into a [`GpuImage`].
     fn prepare_asset(
         image: Self::SourceAsset,
-        _: AssetId<Self::SourceAsset>,
-        (render_device, render_queue, default_sampler): &mut SystemParamItem<Self::Param>,
+        id: AssetId<Self::SourceAsset>,
+        (render_device, render_queue, default_sampler, uploads): &mut SystemParamItem<Self::Param>,
         previous_asset: Option<&Self>,
     ) -> Result<Self, PrepareAssetError<Self::SourceAsset>> {
         let had_data = image.data.is_some();
-        let texture = if let Some(prev) = previous_asset
+        let upload = upload_data(&image);
+        let texture = if had_data && upload.is_none() {
+            // wgpu initializes a fresh attachment to zero before its first read. An explicit
+            // all-zero replacement also clears old rendered pixels by publishing a fresh texture.
+            render_device.create_texture(&image.texture_descriptor)
+        } else if let Some(prev) = previous_asset
             && prev.texture_descriptor == image.texture_descriptor
+            && prev.texture.usage().contains(TextureUsages::COPY_DST)
+            && image.texture_descriptor.mip_level_count > 1
+            && super::mip_stream::write_existing_mips(&image, &prev.texture, render_queue)
+        {
+            prev.texture.clone()
+        } else if let Some(prev) = previous_asset
+            && prev.texture_descriptor == image.texture_descriptor
+            && (!had_data || image.texture_descriptor.mip_level_count == 1)
             && (!had_data
                 || prev
                     .texture_descriptor
@@ -86,8 +107,8 @@ impl RenderAsset for GpuImage {
                     data,
                     TexelCopyBufferLayout {
                         offset: 0,
-                        bytes_per_row: Some(image.width() / block_width * block_bytes),
-                        rows_per_image: Some(image.height() / block_height),
+                        bytes_per_row: Some(image.width().div_ceil(block_width) * block_bytes),
+                        rows_per_image: Some(image.height().div_ceil(block_height)),
                     },
                     image.texture_descriptor.size,
                 );
@@ -146,37 +167,71 @@ impl RenderAsset for GpuImage {
             new_texture
         };
 
-        let texture_view = if let Some(prev) = previous_asset.as_ref()
-            && prev.texture_descriptor == image.texture_descriptor
-            && prev
-                .texture_descriptor
-                .usage
-                .contains(TextureUsages::COPY_DST)
-            && prev.texture_view_descriptor == image.texture_view_descriptor
+        let prepared = Self::from_texture(
+            &image,
+            texture,
+            render_device,
+            default_sampler,
+            previous_asset,
+        );
+        uploads.record(id, previous_asset, &prepared, upload.map_or(0, <[u8]>::len));
+        Ok(prepared)
+    }
+}
+
+fn upload_data(image: &Image) -> Option<&[u8]> {
+    let bytes = image.data.as_deref()?;
+    if image
+        .texture_descriptor
+        .usage
+        .contains(TextureUsages::RENDER_ATTACHMENT)
+        && bytes.iter().all(|&b| b == 0)
+    {
+        return None;
+    }
+    Some(bytes)
+}
+
+impl GpuImage {
+    pub(super) fn from_texture(
+        image: &Image,
+        texture: Texture,
+        device: &RenderDevice,
+        default_sampler: &DefaultImageSampler,
+        previous: Option<&Self>,
+    ) -> Self {
+        let texture_view = if let Some(old) = previous
+            && old.texture.id() == texture.id()
+            && old.texture_view_descriptor == image.texture_view_descriptor
         {
-            prev.texture_view.clone()
+            old.texture_view.clone()
         } else {
-            image
-                .texture_view_descriptor
-                .as_ref()
-                .map(|desc| texture.create_view(desc))
-                .unwrap_or_else(|| texture.create_view(&TextureViewDescriptor::default()))
+            texture.create_view(
+                image
+                    .texture_view_descriptor
+                    .as_ref()
+                    .unwrap_or(&TextureViewDescriptor::default()),
+            )
         };
-        let sampler = match image.sampler {
-            ImageSampler::Default => (***default_sampler).clone(),
-            ImageSampler::Descriptor(descriptor) => {
-                render_device.create_sampler(&descriptor.as_wgpu())
+        let sampler = match (&image.sampler, previous) {
+            (ImageSampler::Default, _) => (**default_sampler).clone(),
+            (ImageSampler::Descriptor(_), Some(old)) if old.sampler_descriptor == image.sampler => {
+                old.sampler.clone()
+            }
+            (ImageSampler::Descriptor(descriptor), _) => {
+                device.create_sampler(&descriptor.as_wgpu())
             }
         };
-
-        Ok(GpuImage {
+        Self {
             texture,
             texture_view,
             sampler,
-            texture_descriptor: image.texture_descriptor,
-            texture_view_descriptor: image.texture_view_descriptor,
-            had_data,
-        })
+            sampler_descriptor: image.sampler.clone(),
+            texture_descriptor: image.texture_descriptor.clone(),
+            texture_view_descriptor: image.texture_view_descriptor.clone(),
+            had_data: image.data.is_some(),
+            content_revision: previous.map_or(1, |old| old.content_revision.wrapping_add(1)),
+        }
     }
 }
 

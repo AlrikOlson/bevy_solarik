@@ -149,7 +149,9 @@ pub trait MaterialExtension: Asset + AsBindGroup + Clone + Sized {
 #[reflect(type_path = false)]
 #[reflect(Clone)]
 pub struct ExtendedMaterial<B: Material, E: MaterialExtension> {
+    #[dependency]
     pub base: B,
+    #[dependency]
     pub extension: E,
 }
 

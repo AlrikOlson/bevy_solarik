@@ -68,6 +68,14 @@ mod projection_tests;
 mod viewport_tests;
 
 #[cfg(test)]
+#[path = "material_stream_tests.rs"]
+mod material_stream_tests;
+
+#[cfg(test)]
+#[path = "material_approach_tests.rs"]
+mod material_approach_tests;
+
+#[cfg(test)]
 #[path = "live_scene_tests.rs"]
 mod live_scene_tests;
 
@@ -626,7 +634,19 @@ fn read_rows(
     texture: &wgpu::Texture,
     pixel_size: u32,
 ) -> Result<Vec<u8>> {
-    let extent = texture.size();
+    read_mip_rows(device, queue, texture, pixel_size, 0, 0)
+}
+
+fn read_mip_rows(
+    device: &RenderDevice,
+    queue: &RenderQueue,
+    texture: &wgpu::Texture,
+    pixel_size: u32,
+    mip: u32,
+    layer: u32,
+) -> Result<Vec<u8>> {
+    let mut extent = texture.size().mip_level_size(mip, texture.dimension());
+    extent.depth_or_array_layers = 1;
     let row = extent.width * pixel_size;
     let stride =
         row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -638,7 +658,15 @@ fn read_rows(
     });
     let mut encoder = device.create_command_encoder(&Default::default());
     encoder.copy_texture_to_buffer(
-        texture.as_image_copy(),
+        wgpu::TexelCopyTextureInfo {
+            mip_level: mip,
+            origin: wgpu::Origin3d {
+                x: 0,
+                y: 0,
+                z: layer,
+            },
+            ..texture.as_image_copy()
+        },
         wgpu::TexelCopyBufferInfo {
             buffer: &buffer,
             layout: wgpu::TexelCopyBufferLayout {

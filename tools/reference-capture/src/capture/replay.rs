@@ -356,7 +356,7 @@ impl Renderer {
 
 // Both renderers consume exactly the triangles, transforms and optical inputs
 // the Bevy game used at this pose. No individually repositioned reference props.
-fn export_scene(
+pub(super) fn export_scene(
     world: &mut World,
     subject: Subject,
     camera: Transform,
@@ -373,12 +373,16 @@ fn export_scene(
         &Name,
         &Transform,
         &Mesh3d,
-        &MeshMaterial3d<StandardMaterial>,
+        Option<&MeshMaterial3d<StandardMaterial>>,
+        Option<&bevy_solarik::scene::collimated::RaytracingMaterial3d>,
     )>();
     let meshes = world.resource::<Assets<Mesh>>();
     let materials = world.resource::<Assets<StandardMaterial>>();
     let mut objects = Vec::<Value>::new();
-    for (name, transform, mesh, material) in query.iter(world) {
+    for (name, transform, mesh, base, proxy) in query.iter(world) {
+        let Some(id) = proxy.map(|p| p.0.id()).or_else(|| base.map(|m| m.id())) else {
+            continue;
+        };
         let mesh = match (name.as_str(), &control) {
             ("Face", Some(control)) => &control[0],
             ("Right sleeve", Some(control)) => &control[1],
@@ -388,7 +392,7 @@ fn export_scene(
             Some(VertexAttributeValues::Float32x3(values)) => Ok(values),
             _ => Err("mesh needs Float32x3 positions and normals"),
         };
-        let material = materials.get(material.id()).ok_or("missing material")?;
+        let material = materials.get(id).ok_or("missing material")?;
         let indices: Vec<_> = mesh.indices().ok_or("missing triangles")?.iter().collect();
         let (triangles, remainder) = indices.as_chunks::<3>();
         if !remainder.is_empty() {
@@ -398,7 +402,9 @@ fn export_scene(
         objects.push(json!({
             "name":name.as_str(), "world_from_local":transform.to_matrix().to_cols_array_2d(),
             "positions":attr(Mesh::ATTRIBUTE_POSITION)?, "normals":attr(Mesh::ATTRIBUTE_NORMAL)?,
-            "triangles":triangles, "colors":match mesh.attribute(Mesh::ATTRIBUTE_COLOR) {
+            "uv":if material.base_color_texture.is_some() || material.emissive_texture.is_some() {
+                match mesh.attribute(Mesh::ATTRIBUTE_UV_0) { Some(VertexAttributeValues::Float32x2(uv))=>Some(uv), _=>None }
+            } else { None }, "triangles":triangles, "colors":match mesh.attribute(Mesh::ATTRIBUTE_COLOR) {
                 Some(VertexAttributeValues::Float32x4(c))=>Some(c),_=>None
             }, "ior":material.ior,
             "transmission":material.specular_transmission, "thickness":material.thickness,

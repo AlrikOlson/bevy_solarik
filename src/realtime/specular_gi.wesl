@@ -1,3 +1,5 @@
+@if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::sampling::sample_light_footprint;
+@if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::trace_glass_ray_filtered;
 @if(UNTEXTURED_TRIANGLES) import bevy_solarik::scene::raytracing_scene_bindings::constant_absorber;
 import bevy_solarik::realtime::opaque_sampling::shading_pixel;
 import bevy_solarik::realtime::camera_visibility::{raster_hidden, raster_incident_medium};
@@ -152,7 +154,12 @@ fn sample_reflection_footprint(pixel: vec2u, depth: f32, center: ResolvedGPixel,
         let ndc = center_ndc + offset * pixel_to_ndc;
         let near = unproject_sample(ndc, 1.0);
         let direction = normalize(unproject_sample(ndc, 0.5) - near);
+@if(RAY_MATERIAL_FOOTPRINTS) {
+        let ray = trace_glass_ray_filtered(near, direction, 0.0, ray_max_distance(), primary_ray_cone(view.clip_from_view, view.main_pass_viewport.zw * 2.0, distance(view.world_position,near)));
+}
+@if(!RAY_MATERIAL_FOOTPRINTS) {
         let ray = trace_glass_ray(near, direction, 0.0, ray_max_distance());
+}
         var surface = center;
         var outgoing = center_outgoing;
         if !scene_hit_is_miss(ray) {
@@ -231,7 +238,12 @@ fn trace_glossy_in_medium(pixel_id: vec2<u32>, primary_surface: ResolvedGPixel, 
     var cache_diffuse = false;
     for (var i = 0u; i < max_mirror_hits && segments < max_segments;) {
         segments += 1u;
+@if(RAY_MATERIAL_FOOTPRINTS) {
+        let ray = trace_glass_ray_filtered(ray_origin, wi, minimum, ray_max_distance(), cone);
+}
+@if(!RAY_MATERIAL_FOOTPRINTS) {
         let ray = trace_glass_ray(ray_origin, wi, minimum, ray_max_distance());
+}
         minimum = RAY_T_MIN;
         radiance += throughput * analytic_light_radiance(ray_origin, wi,
             select(ray.t, ray_max_distance(), scene_hit_is_miss(ray)), analytic_owned, previous_scatter_position, medium.xyz);
@@ -413,7 +425,12 @@ fn cached_diffuse_scattering(hit: ResolvedRayHitFull, wo: vec3f, ray_t: f32, rng
 }
 
 fn sample_glossy_direct(hit: ResolvedRayHitFull, wo: vec3f, specular_only: bool, last: bool, rng: ptr<function, u32>) -> vec3f {
+@if(RAY_MATERIAL_FOOTPRINTS) {
+    let shadow = sample_light_footprint(hit.world_position, hit.world_normal, hit.geometric_world_normal, hit.ray_cone.x, rng);
+}
+@if(!RAY_MATERIAL_FOOTPRINTS) {
     let shadow = sample_random_light_transmitted(hit.world_position, hit.world_normal, hit.geometric_world_normal, rng);
+}
     let light = shadow.light;
     let normal = view_facing_normal(hit.world_normal, wo);
     var brdf: vec3f;

@@ -137,6 +137,7 @@ fn check_endpoints(no_cache: bool) {
     ));
     for name in [
         "sample_random_light_transmitted",
+        "sample_light_footprint",
         "shade_gi_connection",
         "balance_heuristic",
         "isnan",

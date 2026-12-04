@@ -30,7 +30,7 @@ struct Sky { relative_ray_min:f32, material_transport_flags:u32 }
 const sky_light=Sky(0.000001, MATERIAL_FLAG_ALPHA_MASK | MATERIAL_FLAG_ALPHA_BLEND | MATERIAL_FLAG_OPAQUE);
 fn ray_max_distance()->f32 {return 6.0;}
 // Synthetic material acceptance isolates the unchanged hardware query from its adapter.
-fn candidate_is_solid(hit:RayIntersection,glass:bool,origin:vec3f,direction:vec3f)->bool {
+fn candidate_is_solid(hit:RayIntersection,glass:bool,origin:vec3f,direction:vec3f,cone:vec2f)->bool {
     if hit.instance_custom_data==0u {return origin.x>=0.0;}
     if hit.instance_custom_data==1u {return glass;}
     return true;
@@ -61,7 +61,7 @@ fn main(@builtin(global_invocation_id) id:vec3u) {
     if id.x>=arrayLength(&requests) {return;}
     let r=requests[id.x];
     fixture_coarse=false;
-    let raw=trace_triangle_ray_impl(r.origin_min.xyz,r.direction_max.xyz,r.origin_min.w,r.direction_max.w,r.policy.x,select(1u,RAY_VISIBLE,r.policy.y!=0u));
+    let raw=trace_triangle_ray_impl(r.origin_min.xyz,r.direction_max.xyz,r.origin_min.w,r.direction_max.w,r.policy.x,select(1u,RAY_VISIBLE,r.policy.y!=0u),vec2f(0.0));
     let hit=scene_hit_from_triangle(raw);
     let query=trace_ray_impl(r.origin_min.xyz,r.direction_max.xyz,r.origin_min.w,r.direction_max.w,r.policy.x,r.policy.y!=0u);
     var mismatch=u32(!same(hit,query));

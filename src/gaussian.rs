@@ -23,6 +23,7 @@ pub struct GaussianDielectric {
     pub parameters: Vec4,
     #[texture(101)]
     #[sampler(102)]
+    #[dependency]
     pub mask: Handle<Image>,
 }
 

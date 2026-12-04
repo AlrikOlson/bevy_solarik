@@ -2864,6 +2864,8 @@ pub fn build_dummy_white_gpu_image(
         texture_descriptor: image.texture_descriptor,
         texture_view_descriptor: image.texture_view_descriptor,
         had_data: true,
+        content_revision: 1,
+        sampler_descriptor: ImageSampler::Default,
     }
 }
 

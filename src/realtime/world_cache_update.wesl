@@ -1,8 +1,9 @@
+@if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::{trace_surface_ray, advance_ray_cone};
+@if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::sampling::trace_light_footprint;
 import bevy_solarik::realtime::realtime_bindings::world_cache;
 import bevy_solarik::filtered_canopy_scene::forest_set_seed;
 import bevy_solarik::scene::scene_hit::scene_hit_is_miss;
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::primary_ray_cone;
-@if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::advance_ray_cone;
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::resolve_ray_hit_filtered;
 import bevy_core_pipeline::tonemapping::tonemapping_luminance as luminance;
 import bevy_pbr::render::utils::rand_f;
@@ -65,7 +66,13 @@ fn sample_gi(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(global_inv
     // Traced to the end of the world so that geometry beyond the GI ray
     // distance is not mistaken for sky; such far hits contribute nothing, as
     // upstream's shorter ray had them.
+@if(RAY_MATERIAL_FOOTPRINTS) {
+    let receiver_cone = primary_ray_cone(view.clip_from_view, view.main_pass_viewport.zw, distance(view.world_position,geometry_data.world_position));
+    let ray = trace_surface_ray(geometry_data.world_position + geometry_data.world_normal * RAY_T_MIN, ray_direction, ray_max_distance(), receiver_cone);
+}
+@if(!RAY_MATERIAL_FOOTPRINTS) {
     let ray = trace_ray(geometry_data.world_position + (geometry_data.world_normal * RAY_T_MIN), ray_direction, RAY_T_MIN, ray_max_distance(), RAY_FLAG_NONE);
+}
     // trace_ray skips thin panes when finding the endpoint. Apply their energy
     // to this new cache sample once, excluding the endpoint itself.
     let connection_distance = select(ray.t - RAY_T_MIN, ray_max_distance(), scene_hit_is_miss(ray));
@@ -78,7 +85,7 @@ fn sample_gi(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(global_inv
         pending = vec4(pending.rgb + transmission * PI * sample_sky(ray_direction), pending.w);
     } else if ray.t <= WORLD_CACHE_MAX_GI_RAY_DISTANCE {
 @if(RAY_MATERIAL_FOOTPRINTS) {
-        let cone = primary_ray_cone(view.clip_from_view, view.main_pass_viewport.zw, distance(geometry_data.world_position, view.world_position) + ray.t);
+        let cone = advance_ray_cone(receiver_cone, ray.t);
         let ray_hit = resolve_ray_hit_filtered(ray, ray_direction, cone);
 }
 @if(!(RAY_MATERIAL_FOOTPRINTS)) {
@@ -171,7 +178,13 @@ fn sample_random_light_ris(world_position: vec3<f32>, world_normal: vec3<f32>, w
         let inverse_target_function = select(0.0, 1.0 / selected_sample_target_function, selected_sample_target_function > 0.0);
         unbiased_contribution_weight = weight_sum * inverse_target_function;
 
+@if(RAY_MATERIAL_FOOTPRINTS) {
+        let width = primary_ray_cone(view.clip_from_view, view.main_pass_viewport.zw, distance(view.world_position,world_position)).x;
+        let shadow = trace_light_footprint(world_position + world_normal * RAY_T_MIN, selected_sample_world_position, width);
+}
+@if(!RAY_MATERIAL_FOOTPRINTS) {
         let shadow = trace_light_transmission_with_support(world_position + (world_normal * RAY_T_MIN), selected_sample_world_position);
+}
         selected_sample_radiance *= shadow.energy.rgb;
         support_radius = shadow.distance + RAY_T_MIN;
     }
