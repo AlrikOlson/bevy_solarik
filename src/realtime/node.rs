@@ -1,7 +1,8 @@
 use super::{
     SolarikLighting, SolarikReflectionAntialiasing,
-    prepare::{SolarikLightingResources, WORLD_CACHE_SIZE, light_tile_count},
+    prepare::{SolarikLightingResources, light_tile_count},
     view_pipelines::{DeferredPipeline, ViewLightingMode, ViewPipelineSet, ViewPipelineVariants},
+    world_cache::{SKY_REVISIONS_OFFSET, WORLD_CACHE_SIZE},
 };
 use crate::scene::RaytracingSceneBindings;
 #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
@@ -639,7 +640,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         (10, &s.previous_surface),
         (12, view_uniforms_binding.clone()),
         (13, previous_view_uniforms_binding.clone()),
-        (14, s.world_cache.as_entire_binding()),
+        (14, s.world_cache.buffer.as_entire_binding()),
         (21, s.world_cache_b.as_entire_binding()),
         (23, s.world_cache_active_cells_count.as_entire_binding()),
         (24, sky.table.as_entire_binding()),
@@ -733,7 +734,8 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     }
 
     if !PRIMARY {
-        s.sky_history.observe(&sky, &s.world_cache, command_encoder);
+        s.sky_history
+            .observe(&sky, &s.world_cache.buffer, command_encoder);
     }
     let mut pass = command_encoder.begin_compute_pass(&ComputePassDescriptor {
         label: Some("solarik_lighting"),
@@ -883,23 +885,6 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     pass.dispatch_workgroups(light_tile_count(s.view_size), 1, 1);
     d.end(&mut pass);
 
-    trace_stage!(CACHE);
-    let d = diagnostics.time_span(&mut pass, "solarik_lighting/world_cache");
-    let cache_group = group(&pipelines.cache_layout);
-    pass.set_bind_group(1, &cache_group, &[view_uniform_offset.offset]);
-    let indirect_group = |buffer: &bevy_render::render_resource::Buffer| {
-        render_device.create_bind_group(
-            "solarik_world_cache_indirect",
-            &pipeline_cache.get_bind_group_layout(
-                &pipelines.bind_group_layout_world_cache_active_cells_dispatch,
-            ),
-            &BindGroupEntries::single(buffer.as_entire_binding()),
-        )
-    };
-    let active_work = indirect_group(&s.world_cache_priority_dispatch);
-    let selected_work = indirect_group(&s.world_cache_active_cells_dispatch);
-    pass.set_bind_group(2, &active_work, &[]);
-
     // On a color-only publication the old points and normals still lie on the
     // current scene. Discard all their energy before issuing this frame's rays.
     let relight_positions = reset_flags == 1
@@ -907,79 +892,101 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         && scene_bindings.history_only_color_images
         && s.history
             .has_one_pending_event(scene_bindings.history_generation);
-    let cache_flags = reset_flags | (u32::from(relight_positions) << 3);
-    pass.set_pipeline(decay_world_cache_pipeline);
-    pass.set_immediates(
-        0,
-        bytemuck::cast_slice(&[
-            frame_index,
-            cache_flags,
-            render_frame,
-            stable_radius.to_bits(),
-        ]),
-    );
-    pass.dispatch_workgroups((WORLD_CACHE_SIZE / 1024) as u32, 1, 1);
+    // A newly created view has no cells to decay, select, or trace.
+    // Its visible queries still run below and populate next frame's cache.
+    let first_draw = !s.history.has_rendered();
+    if !first_draw {
+        trace_stage!(CACHE);
+        let d = diagnostics.time_span(&mut pass, "solarik_lighting/world_cache");
+        let cache_group = group(&pipelines.cache_layout);
+        pass.set_bind_group(1, &cache_group, &[view_uniform_offset.offset]);
+        let indirect_group = |buffer: &bevy_render::render_resource::Buffer| {
+            render_device.create_bind_group(
+                "solarik_world_cache_indirect",
+                &pipeline_cache.get_bind_group_layout(
+                    &pipelines.bind_group_layout_world_cache_active_cells_dispatch,
+                ),
+                &BindGroupEntries::single(buffer.as_entire_binding()),
+            )
+        };
+        let active_work = indirect_group(&s.world_cache_priority_dispatch);
+        let selected_work = indirect_group(&s.world_cache_active_cells_dispatch);
+        pass.set_bind_group(2, &active_work, &[]);
 
-    if reset_flags & 1 == 0 || relight_positions {
-        pass.set_pipeline(compact_world_cache_single_block_pipeline);
+        let cache_flags = reset_flags | (u32::from(relight_positions) << 3);
+        pass.set_pipeline(decay_world_cache_pipeline);
+        pass.set_immediates(
+            0,
+            bytemuck::cast_slice(&[
+                frame_index,
+                cache_flags,
+                render_frame,
+                stable_radius.to_bits(),
+            ]),
+        );
         pass.dispatch_workgroups((WORLD_CACHE_SIZE / 1024) as u32, 1, 1);
 
-        pass.set_pipeline(compact_world_cache_blocks_pipeline);
+        if reset_flags & 1 == 0 || relight_positions {
+            pass.set_pipeline(compact_world_cache_single_block_pipeline);
+            pass.dispatch_workgroups((WORLD_CACHE_SIZE / 1024) as u32, 1, 1);
+
+            pass.set_pipeline(compact_world_cache_blocks_pipeline);
+            pass.dispatch_workgroups(1, 1, 1);
+
+            pass.set_pipeline(compact_world_cache_write_active_cells_pipeline);
+            pass.dispatch_workgroups((WORLD_CACHE_SIZE / 1024) as u32, 1, 1);
+        }
+        pass.set_bind_group(2, &selected_work, &[]);
+
+        pass.set_pipeline(clear_world_cache_priority_pipeline);
         pass.dispatch_workgroups(1, 1, 1);
+        pass.set_pipeline(histogram_world_cache_priority_pipeline);
+        pass.dispatch_workgroups_indirect(&s.world_cache_priority_dispatch, 0);
+        pass.set_pipeline(budget_world_cache_priority_pipeline);
+        pass.dispatch_workgroups(1, 1, 1);
+        pass.set_pipeline(select_world_cache_priority_pipeline);
+        pass.dispatch_workgroups_indirect(&s.world_cache_priority_dispatch, 0);
 
-        pass.set_pipeline(compact_world_cache_write_active_cells_pipeline);
-        pass.dispatch_workgroups((WORLD_CACHE_SIZE / 1024) as u32, 1, 1);
+        pass.set_bind_group(2, None, &[]);
+
+        pass.set_pipeline(sample_di_for_world_cache_pipeline);
+        pass.set_immediates(
+            0,
+            bytemuck::cast_slice(&[
+                frame_index,
+                reset_flags,
+                render_frame,
+                stable_radius.to_bits(),
+            ]),
+        );
+        pass.dispatch_workgroups_indirect(
+            &solarik_lighting_resources.world_cache_active_cells_dispatch,
+            0,
+        );
+
+        pass.set_pipeline(sample_gi_for_world_cache_pipeline);
+        pass.set_immediates(
+            0,
+            bytemuck::cast_slice(&[
+                frame_index,
+                reset_flags,
+                render_frame,
+                stable_radius.to_bits(),
+            ]),
+        );
+        pass.dispatch_workgroups_indirect(
+            &solarik_lighting_resources.world_cache_active_cells_dispatch,
+            0,
+        );
+
+        pass.set_pipeline(blend_new_world_cache_samples_pipeline);
+        pass.dispatch_workgroups_indirect(
+            &solarik_lighting_resources.world_cache_active_cells_dispatch,
+            0,
+        );
+
+        d.end(&mut pass);
     }
-    pass.set_bind_group(2, &selected_work, &[]);
-
-    pass.set_pipeline(clear_world_cache_priority_pipeline);
-    pass.dispatch_workgroups(1, 1, 1);
-    pass.set_pipeline(histogram_world_cache_priority_pipeline);
-    pass.dispatch_workgroups_indirect(&s.world_cache_priority_dispatch, 0);
-    pass.set_pipeline(budget_world_cache_priority_pipeline);
-    pass.dispatch_workgroups(1, 1, 1);
-    pass.set_pipeline(select_world_cache_priority_pipeline);
-    pass.dispatch_workgroups_indirect(&s.world_cache_priority_dispatch, 0);
-
-    pass.set_bind_group(2, None, &[]);
-
-    pass.set_pipeline(sample_di_for_world_cache_pipeline);
-    pass.set_immediates(
-        0,
-        bytemuck::cast_slice(&[
-            frame_index,
-            reset_flags,
-            render_frame,
-            stable_radius.to_bits(),
-        ]),
-    );
-    pass.dispatch_workgroups_indirect(
-        &solarik_lighting_resources.world_cache_active_cells_dispatch,
-        0,
-    );
-
-    pass.set_pipeline(sample_gi_for_world_cache_pipeline);
-    pass.set_immediates(
-        0,
-        bytemuck::cast_slice(&[
-            frame_index,
-            reset_flags,
-            render_frame,
-            stable_radius.to_bits(),
-        ]),
-    );
-    pass.dispatch_workgroups_indirect(
-        &solarik_lighting_resources.world_cache_active_cells_dispatch,
-        0,
-    );
-
-    pass.set_pipeline(blend_new_world_cache_samples_pipeline);
-    pass.dispatch_workgroups_indirect(
-        &solarik_lighting_resources.world_cache_active_cells_dispatch,
-        0,
-    );
-
-    d.end(&mut pass);
 
     trace_stage!(COVERAGE);
     if let Some(pipeline) = record {
@@ -1212,8 +1219,8 @@ pub fn solarik_lighting<const PRIMARY: bool>(
                 hits,
                 sampling_map: rate_map,
                 sky_revisions: bevy_render::render_resource::BufferBinding {
-                    buffer: &s.world_cache,
-                    offset: super::prepare::SKY_REVISIONS_OFFSET,
+                    buffer: &s.world_cache.buffer,
+                    offset: SKY_REVISIONS_OFFSET,
                     size: bevy_render::render_resource::BufferSize::new(8),
                 },
                 flags: shading_flags
@@ -1236,6 +1243,10 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     }
 
     drop(pass);
+    s.world_cache.sample(
+        ctx.command_encoder(),
+        if first_draw { 0 } else { render_frame },
+    );
     if let (Some(history), Some(next)) = (camera_history.as_deref_mut(), next.as_deref_mut()) {
         core::mem::swap(&mut history.previous, next);
         history.last = Some(frame_count.0);

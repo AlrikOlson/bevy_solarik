@@ -156,3 +156,30 @@ fn measured_scene_array_counts_stay_in_step_with_the_bind_group() {
         )
     );
 }
+
+#[test]
+fn a_viewport_can_exceed_its_binding_while_the_shared_cache_still_fits() {
+    let physical = desktop_limits();
+    let mut device = physical.clone();
+    device.max_storage_buffer_binding_size = 32 << 20;
+    let bytes = 1920 * 1080 * 32;
+    assert!(view_storage_limit(1280 * 720 * 32, &device, || physical.clone()).is_none());
+    assert_eq!(
+        view_storage_limit(bytes, &device, || physical.clone()),
+        Some(SolarikAvailability::Limit {
+            name: "max_storage_buffer_binding_size",
+            required: bytes,
+            enabled: 32 << 20,
+            adapter: physical.max_storage_buffer_binding_size
+        })
+    );
+    device.max_storage_buffer_binding_size = physical.max_storage_buffer_binding_size;
+    device.max_buffer_size = bytes - 1;
+    assert!(matches!(
+        view_storage_limit(bytes, &device, || physical.clone()),
+        Some(SolarikAvailability::Limit {
+            name: "max_buffer_size",
+            ..
+        })
+    ));
+}

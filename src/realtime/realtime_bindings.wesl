@@ -30,20 +30,32 @@ fn attachment_pixel(local_pixel: vec2u) -> vec2u {
 // The update scheduler admits at most this many live cells per view and frame.
 const WORLD_CACHE_CELL_UPDATES_SOFT_CAP = 40000u;
 
-// These fixed arrays share one allocation and lifetime per view. Their
-// structure-of-arrays layout keeps each compute pass's accesses contiguous.
+// A directory slot can remember a unique request while its physical pool is full.
+const CACHE_RECORD_PENDING = 0xffffffffu;
+
+// The hash directory stays stable when the view grows its physical record pool.
+struct WorldCacheRecord {
+    geometry: WorldCacheGeometryData,
+    radiance: vec4f,
+    luminance_delta: f32,
+    // Stack and compacted-list entries have independent lifetimes from this record.
+    free_record: u32,
+    active_record: u32,
+    hash_slot: u32,
+}
+
 struct WorldCacheStorage {
     checksums: array<atomic<u32>, constants::WORLD_CACHE_SIZE>,
+    // Low eight bits are the lifetime. The rest select the resident record.
     @if(WORLD_CACHE_NON_ATOMIC_LIFE_BUFFER) life: array<u32, constants::WORLD_CACHE_SIZE>,
     @if(!(WORLD_CACHE_NON_ATOMIC_LIFE_BUFFER)) life: array<atomic<u32>, constants::WORLD_CACHE_SIZE>,
-    radiance: array<vec4f, constants::WORLD_CACHE_SIZE>,
-    geometry_data: array<WorldCacheGeometryData, constants::WORLD_CACHE_SIZE>,
-    luminance_deltas: array<f32, constants::WORLD_CACHE_SIZE>,
     active_cells_new_radiance: array<vec4f, WORLD_CACHE_CELL_UPDATES_SOFT_CAP>,
-    // Compaction writes one prefix per eight hash slots. Selection reuses that storage.
     work_indices: array<u32, max(constants::WORLD_CACHE_SIZE / 8u, WORLD_CACHE_CELL_UPDATES_SOFT_CAP)>,
-    active_cell_indices: array<u32, constants::WORLD_CACHE_SIZE>,
     sky_revisions: vec2u,
+    occupied: atomic<u32>,
+    pending_records: atomic<u32>,
+    probe_misses: atomic<u32>,
+    records: array<WorldCacheRecord>,
 }
 @group(1) @binding(14) var<storage, read_write> world_cache: WorldCacheStorage;
 // Compare the environment this view last shaded with the current scene publication.

@@ -84,6 +84,24 @@ fn luminance(v:vec3<f32>)->f32 {{ return dot(v,vec3(0.2126,0.7152,0.0722)); }}
         item(update, "fn cache_blend_amount("),
         item(update, "fn blend_new_samples(")
     );
+    // Focused scheduler outputs remain independently readable in this fixture.
+    let code = code
+        .replace(
+            "world_cache.records[record].radiance",
+            "world_cache_radiance[record]",
+        )
+        .replace(
+            "world_cache.records[record].geometry",
+            "world_cache_geometry_data[record]",
+        )
+        .replace(
+            "world_cache.records[record].luminance_delta",
+            "world_cache_luminance_deltas[record]",
+        )
+        .replace(
+            "world_cache.records[index].active_record",
+            "world_cache_active_cell_indices[index]",
+        );
     preprocess(&cache_fixture::separate_buffers(&code), adaptive)
 }
 

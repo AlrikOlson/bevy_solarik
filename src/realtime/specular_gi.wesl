@@ -58,6 +58,7 @@ import bevy_solarik::scene::raytracing_scene_bindings::RAY_T_MIN;
 import bevy_solarik::scene::raytracing_scene_bindings::ray_max_distance;
 import bevy_solarik::scene::raytracing_scene_bindings::MIRROR_ROUGHNESS_THRESHOLD;
 import bevy_solarik::realtime::world_cache_query::query_world_cache;
+import bevy_solarik::realtime::world_cache_query::query_world_cache_with_support;
 import bevy_solarik::realtime::world_cache_query::get_cell_size;
 import bevy_solarik::realtime::world_cache_query::WORLD_CACHE_CELL_LIFETIME;
 import bevy_solarik::realtime::realtime_bindings::view_output;
@@ -416,7 +417,9 @@ fn trace_glossy_in_medium(pixel_id: vec2<u32>, primary_surface: ResolvedGPixel, 
             cache_diffuse = ray.t > sqrt(3.0) * cell_size;
         }
         if cache_diffuse {
-            radiance += throughput * cached_diffuse_scattering(ray_hit, wo, ray.t, rng);
+            let scatter = cached_diffuse_scattering(ray_hit, wo, ray.t, rng);
+            radiance += throughput * scatter.rgb;
+            if scatter.w > 0.0 { break; }
         }
 
         // Only an uninterrupted sharp reflection can resolve nested mirror images.
@@ -454,15 +457,21 @@ fn trace_glossy_in_medium(pixel_id: vec2<u32>, primary_surface: ResolvedGPixel, 
 // The cell stores cosine-integrated incident radiance (irradiance). Under its
 // direction-independent approximation, a cosine sample integrates the actual
 // coated diffuse BRDF. evaluate_diffuse_brdf already includes the cosine and 1/pi.
-fn cached_diffuse_scattering(hit: ResolvedRayHitFull, wo: vec3f, ray_t: f32, rng: ptr<function, u32>) -> vec3f {
-    if hit.material.metallic >= 1.0 || all(hit.material.base_color <= vec3f(0.0)) { return vec3f(0.0); }
+fn cached_diffuse_scattering(hit: ResolvedRayHitFull, wo: vec3f, ray_t: f32, rng: ptr<function, u32>) -> vec4f {
+    if hit.material.metallic >= 1.0 || all(hit.material.base_color <= vec3f(0.0)) { return vec4f(0.0); }
     let normal = view_facing_normal(hit.world_normal, wo);
     let wi = sample_cosine_hemisphere(normal, rng);
     let cosine = dot(normal, wi);
-    if cosine < 0.0001 { return vec3f(0.0); }
-    let diffuse = evaluate_diffuse_brdf(wo, wi, normal, hit.material) / cosine;
-    return diffuse * query_world_cache(hit.world_position, hit.geometric_world_normal,
+    if cosine < 0.0001 { return vec4f(0.0); }
+    let cached = query_world_cache_with_support(hit.world_position, hit.geometric_world_normal,
         view.world_position, ray_t, WORLD_CACHE_CELL_LIFETIME, rng);
+    if cached.w < -1.0 {
+        // Pool pressure: evaluate the hit now. The caller ends this path so
+        // the full estimator's direct and glossy terms are counted once.
+        return vec4f(shade_surface_scattering(hit, wo, rng), 1.0);
+    }
+    let diffuse = evaluate_diffuse_brdf(wo, wi, normal, hit.material) / cosine;
+    return vec4f(diffuse * cached.rgb, 0.0);
 }
 
 fn sample_glossy_direct(hit: ResolvedRayHitFull, wo: vec3f, specular_only: bool, last: bool, rng: ptr<function, u32>) -> vec3f {

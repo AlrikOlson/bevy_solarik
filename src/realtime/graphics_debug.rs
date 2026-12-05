@@ -99,6 +99,25 @@ pub fn reflection_samples(world: &World, view: bevy_ecs::entity::Entity) -> Opti
     )
 }
 
+/// Dispatch arguments from the last classified view sharing this extent. The fourth
+/// word counts 8×8 blocks and includes unused lanes in partially populated blocks.
+pub fn last_shading_dispatch(world: &World, view: bevy_ecs::entity::Entity) -> Option<&Buffer> {
+    world
+        .get::<super::denoise::History>(view)?
+        .scratch
+        .last_shading_dispatch()
+}
+
+/// The view's hash pool, byte offset of its three u32 counters, and resident record capacity.
+pub fn cache_pool(world: &World, view: bevy_ecs::entity::Entity) -> Option<(Buffer, u64, u32)> {
+    let view = world.get::<super::prepare::SolarikLightingResources>(view)?;
+    Some((
+        view.world_cache.buffer.clone(),
+        super::world_cache::PRESSURE_OFFSET,
+        view.world_cache.capacity(),
+    ))
+}
+
 /// Return production cache counters and indirect dispatches, without changing lighting.
 pub fn buffers(world: &mut World) -> Vec<(&'static str, Buffer)> {
     let mut result = Vec::new();

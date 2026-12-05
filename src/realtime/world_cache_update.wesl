@@ -42,8 +42,9 @@ enable wgpu_ray_query;
 fn sample_di(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(global_invocation_id) active_cell_id: vec3<u32>) {
     if active_cell_id.x >= selected_world_cache_cell_count() { return; }
 
-    let cell_index = world_cache.work_indices[active_cell_id.x];
-    let geometry_data = world_cache.geometry_data[cell_index];
+    let record = world_cache.work_indices[active_cell_id.x];
+    let cell_index = world_cache.records[record].hash_slot;
+    let geometry_data = world_cache.records[record].geometry;
     var rng = cell_index + constants.frame_index;
     forest_set_seed(vec2u(cell_index,constants.frame_index^0x4173bda1u));
 
@@ -56,8 +57,9 @@ fn sample_di(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(global_inv
 fn sample_gi(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(global_invocation_id) active_cell_id: vec3<u32>) {
     if active_cell_id.x >= selected_world_cache_cell_count() { return; }
 
-    let cell_index = world_cache.work_indices[active_cell_id.x];
-    let geometry_data = world_cache.geometry_data[cell_index];
+    let record = world_cache.work_indices[active_cell_id.x];
+    let cell_index = world_cache.records[record].hash_slot;
+    let geometry_data = world_cache.records[record].geometry;
     var rng = cell_index + constants.frame_index;
     forest_set_seed(vec2u(cell_index,constants.frame_index^0x79b4da17u));
 
@@ -90,9 +92,9 @@ fn sample_gi(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(global_inv
 @if(!(RAY_MATERIAL_FOOTPRINTS)) {
         let ray_hit = resolve_ray_hit_full(ray);
 }
-        let cell_life = atomicLoad(&world_cache.life[cell_index]);
+        let cell_life = atomicLoad(&world_cache.life[cell_index]) & 255u;
         let radiance = query_two_sided_world_cache_with_support(ray_hit.world_position, ray_hit.geometric_world_normal, ray_hit.material.diffuse_transmission, view.world_position, ray.t, cell_life, &rng);
-        if radiance.w < 0.0 && (constants.reset & 1u) != 0u {
+        if radiance.w < -1.0 || (radiance.w < 0.0 && (constants.reset & 1u) != 0u) {
             // The old neighborhood has no current radiance. A cosine ray carries
             // pi times fresh outgoing scattering. Direct sampling owns emission.
             incoming = PI * shade_surface_scattering(ray_hit, -ray_direction, &rng);
@@ -115,12 +117,11 @@ fn blend_new_samples(@builtin(global_invocation_id) active_cell_id: vec3<u32>) {
     let selected_count = selected_world_cache_cell_count();
     if active_cell_id.x >= selected_count { return; }
 
-    let cell_index = world_cache.work_indices[active_cell_id.x];
-
-    let old_radiance = world_cache.radiance[cell_index];
+    let record = world_cache.work_indices[active_cell_id.x];
+    let old_radiance = world_cache.records[record].radiance;
     let pending = world_cache.active_cells_new_radiance[active_cell_id.x];
     let new_radiance = pending.rgb;
-    let luminance_delta = world_cache.luminance_deltas[cell_index];
+    let luminance_delta = world_cache.records[record].luminance_delta;
 
     // https://bsky.app/profile/gboisse.bsky.social/post/3m5blga3ftk2a
     let sample_count = min(old_radiance.a + 1.0, WORLD_CACHE_MAX_TEMPORAL_SAMPLES);
@@ -136,12 +137,12 @@ fn blend_new_samples(@builtin(global_invocation_id) active_cell_id: vec3<u32>) {
     // Exponential history retains old contributions unless fully replaced.
     // Round support outward; nonfinite support deliberately fails local reuse.
     let new_support = pending.w * 1.00001 + 0.01;
-    let old_support = world_cache.geometry_data[cell_index].support_radius;
-    world_cache.geometry_data[cell_index].support_radius = select(
+    let old_support = world_cache.records[record].geometry.support_radius;
+    world_cache.records[record].geometry.support_radius = select(
         max(old_support, new_support), new_support, blend_amount == 1.0);
-    world_cache.radiance[cell_index] = vec4(blended_radiance, sample_count);
-    world_cache.luminance_deltas[cell_index] = blended_luminance_delta;
-    world_cache.geometry_data[cell_index].last_traced_frame = constants.render_frame;
+    world_cache.records[record].radiance = vec4(blended_radiance, sample_count);
+    world_cache.records[record].luminance_delta = blended_luminance_delta;
+    world_cache.records[record].geometry.last_traced_frame = constants.render_frame;
     if active_cell_id.x % 64u == 0u {
         atomicAdd(&world_cache_b[PRIORITY_UPDATED_COUNT], min(64u, selected_count - active_cell_id.x));
     }

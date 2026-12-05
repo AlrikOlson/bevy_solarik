@@ -41,7 +41,7 @@ fn every_lighting_entry_point_fits_its_view_layout() {
             let mut defs = vec![
                 ShaderDefVal::UInt(
                     "WORLD_CACHE_SIZE".into(),
-                    super::super::prepare::WORLD_CACHE_SIZE as u32,
+                    super::super::WORLD_CACHE_SIZE as u32,
                 ),
                 ShaderDefVal::UInt("RASTER_SUBPIXEL_BITS".into(), 8),
                 "BINDLESS_SURFACE_DETAIL".into(),
@@ -132,16 +132,25 @@ fn every_lighting_entry_point_fits_its_view_layout() {
                             binding.binding
                         );
                         if binding.binding == 14 {
-                            let wgpu::naga::TypeInner::Struct { span, .. } =
+                            let wgpu::naga::TypeInner::Struct { span, ref members } =
                                 module.types[global.ty].inner
                             else {
                                 panic!("expected world-cache storage struct")
                             };
-                            assert_eq!(
-                                u64::from(span),
-                                super::super::prepare::WORLD_CACHE_BYTES,
-                                "GPU array offsets must fit the host allocation"
-                            );
+                            use super::super::world_cache as cache;
+                            let offset = |name: &str| {
+                                u64::from(
+                                    members
+                                        .iter()
+                                        .find(|m| m.name.as_deref() == Some(name))
+                                        .unwrap()
+                                        .offset,
+                                )
+                            };
+                            assert_eq!(offset("sky_revisions"), cache::SKY_REVISIONS_OFFSET);
+                            assert_eq!(offset("occupied"), cache::PRESSURE_OFFSET);
+                            assert_eq!(offset("records"), cache::RECORDS_OFFSET);
+                            assert_eq!(u64::from(span), cache::cache_bytes(1));
                         }
                     }
                 }

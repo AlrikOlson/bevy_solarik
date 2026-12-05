@@ -52,12 +52,12 @@ fn cache_history_gpu() {
 const WORLD_CACHE_MAX_TEMPORAL_SAMPLES=32.0;
 const WORLD_CACHE_EMPTY_CELL=0u;
 struct CachePoint { position:vec3f, last_traced_frame:u32, normal:vec3f, support_radius:f32 }
-var<private> world_cache_geometry_data:array<CachePoint,1>;
+struct Record { geometry: CachePoint, radiance: vec4f, luminance_delta: f32, free_record: u32 }
+var<private> world_cache_records:array<Record,2>;
+var<workgroup> world_cache_occupied:atomic<u32>;
 var<private> world_cache_life:array<u32,1>;
 var<private> scene_history_regions:array<vec4f,16>;
-var<private> world_cache_checksums:array<u32,1>;
-var<private> world_cache_radiance:array<vec4<f32>,1>;
-var<private> world_cache_luminance_deltas:array<f32,1>;
+var<workgroup> world_cache_checksums:array<atomic<u32>,1>;
 @compute @workgroup_size(1)
 fn probe() {
  let p=config[0].x;
@@ -66,21 +66,24 @@ fn probe() {
  for(var frame=0u;frame<64u;frame++) { expected*=1.0-p*alpha; }
  output[0]=vec4(alpha,expected,mix(10.0,10.0,alpha),0.0);
  for(var reset=0u;reset<2u;reset++) {
-  world_cache_life[0]=10u;
-  world_cache_checksums[0]=10u;
-  world_cache_radiance[0]=vec4(10.0);
-  world_cache_luminance_deltas[0]=10.0;
+  world_cache_life[0]=(1u << 8u) | 10u;
+  atomicStore(&world_cache_occupied,2u);
+  atomicStore(&world_cache_checksums[0],10u);
+  world_cache_records[1].radiance=vec4(10.0);
+  world_cache_records[1].luminance_delta=10.0;
   decay_world_cache_cell(0u,reset==1u,false);
-  output[reset+1u]=vec4(f32(world_cache_life[0]),f32(world_cache_checksums[0]),world_cache_radiance[0].x,world_cache_luminance_deltas[0]);
+  output[reset+1u]=vec4(f32(world_cache_life[0] & 255u),f32(atomicLoad(&world_cache_checksums[0])),world_cache_records[1].radiance.x,world_cache_records[1].luminance_delta);
  }
- world_cache_life[0]=10u;
- world_cache_checksums[0]=25u;
- world_cache_radiance[0]=vec4f(5.0);
- world_cache_luminance_deltas[0]=3.0;
- world_cache_geometry_data[0]=CachePoint(vec3f(4.0),37u,vec3f(0.0,1.0,0.0),32.0);
+ output[9]=vec4f(f32(atomicLoad(&world_cache_occupied)),f32(world_cache_records[1].free_record),0.,0.);
+ world_cache_life[0]=(1u << 8u) | 10u;
+  atomicStore(&world_cache_occupied,2u);
+ atomicStore(&world_cache_checksums[0],25u);
+ world_cache_records[1].radiance=vec4f(5.0);
+ world_cache_records[1].luminance_delta=3.0;
+ world_cache_records[1].geometry=CachePoint(vec3f(4.0),37u,vec3f(0.0,1.0,0.0),32.0);
  decay_world_cache_cell(0u,true,true);
- output[7]=vec4f(f32(world_cache_life[0]),f32(world_cache_checksums[0]),world_cache_radiance[0].a,world_cache_luminance_deltas[0]);
- let point=world_cache_geometry_data[0];
+ output[7]=vec4f(f32(world_cache_life[0] & 255u),f32(atomicLoad(&world_cache_checksums[0])),world_cache_records[1].radiance.a,world_cache_records[1].luminance_delta);
+ let point=world_cache_records[1].geometry;
  output[8]=vec4f(point.position.x,point.normal.y,f32(point.last_traced_frame),point.support_radius);
  output[3]=vec4(
   f32(cache_support_is_valid(vec3(0.0),10.0,1000.0)),
@@ -130,7 +133,7 @@ fn probe() {
         });
         let output = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: 9 * 16,
+            size: 10 * 16,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
@@ -204,6 +207,11 @@ fn probe() {
                 samples[8],
                 [4.0, 1.0, 0.0, 0.0],
                 "only a newly traced point can supply a light sample"
+            );
+            assert_eq!(
+                samples[9],
+                [1., 2., 0., 0.],
+                "expiry returned the nonidentity record once"
             );
             assert_eq!(samples[2], [0.0; 4], "reset must discard all cache history");
             assert_eq!(

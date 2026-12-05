@@ -1,4 +1,6 @@
 use super::SolarikLighting;
+use super::world_cache::{ViewWorldCache, initialization_encoder};
+use crate::camera_status::ViewStorageLimit;
 use alloc::sync::{Arc, Weak};
 #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
 use bevy_anti_alias::dlss::{
@@ -25,7 +27,7 @@ use bevy_render::{
         Buffer, BufferDescriptor, BufferUsages, TextureDescriptor, TextureDimension, TextureFormat,
         TextureUsages, TextureView, TextureViewDescriptor,
     },
-    renderer::{RenderDevice, RenderQueue},
+    renderer::{RenderAdapter, RenderDevice, RenderQueue},
 };
 
 /// The lighting pass writes the single-sample HDR target. Keep the game’s other texture uses.
@@ -60,18 +62,6 @@ pub(super) fn light_tile_count(size: UVec2) -> u32 {
     pixels.div_ceil(32_768).clamp(16, 128) as u32
 }
 
-/// Amount of entries in the world cache (must be a power of 2, and >= 2^10)
-pub const WORLD_CACHE_SIZE: u64 = 2u64.pow(20);
-// WorldCacheStorage holds persistent hash slots, per-update radiance, and compaction work.
-const CACHE_UPDATES: u64 = 40_000;
-const CACHE_WORK_WORDS: u64 = WORLD_CACHE_SIZE / 8;
-const _: () = assert!(CACHE_WORK_WORDS >= CACHE_UPDATES);
-pub(super) const SKY_REVISIONS_OFFSET: u64 =
-    WORLD_CACHE_SIZE * (4 + 4 + 16 + 32 + 4 + 4) + CACHE_UPDATES * 16 + CACHE_WORK_WORDS * 4;
-
-// Two view revision words, padded to the shader struct's 16-byte alignment.
-pub(crate) const WORLD_CACHE_BYTES: u64 = SKY_REVISIONS_OFFSET + 16;
-
 /// Each temporal dispatch overwrites the samples consumed by its spatial dispatch
 /// in the same view pass. Matching views can reuse this storage in queue order.
 pub(super) struct SpatialReservoirs {
@@ -89,7 +79,7 @@ pub struct SolarikLightingResources {
     pub(super) previous_surface: TextureView,
     pub(super) camera_hits: super::camera_visibility::CameraHits,
     pub gi_reservoirs_a: Buffer,
-    pub world_cache: Buffer,
+    pub(super) world_cache: ViewWorldCache,
     pub(super) sky_history: super::sky::ViewSkyHistory,
     pub world_cache_b: Buffer,
     pub world_cache_active_cells_count: Buffer,
@@ -108,6 +98,7 @@ pub(super) fn prepare_solari_lighting_resources(
         (
             Entity,
             &ExtractedCamera,
+            &SolarikLighting,
             Option<&mut SolarikLightingResources>,
             Option<&MainPassResolutionOverride>,
             Option<&crate::SolarikSamplingSeed>,
@@ -118,6 +109,7 @@ pub(super) fn prepare_solari_lighting_resources(
         (
             Entity,
             &ExtractedCamera,
+            &SolarikLighting,
             Option<&mut SolarikLightingResources>,
             Option<&MainPassResolutionOverride>,
             Option<&crate::SolarikSamplingSeed>,
@@ -127,6 +119,7 @@ pub(super) fn prepare_solari_lighting_resources(
         With<SolarikLighting>,
     >,
     render_device: Res<RenderDevice>,
+    adapter: Res<RenderAdapter>,
     render_queue: Res<RenderQueue>,
     mut scratch: Local<HashMap<(UVec2, u64), Weak<SpatialReservoirs>>>,
     mut commands: Commands,
@@ -137,11 +130,13 @@ pub(super) fn prepare_solari_lighting_resources(
     let mut initialization = None;
     for query_item in &mut query {
         #[cfg(any(not(feature = "dlss"), feature = "force_disable_dlss"))]
-        let (entity, camera, solarik_lighting_resources, resolution_override, seed) = query_item;
+        let (entity, camera, lighting, solarik_lighting_resources, resolution_override, seed) =
+            query_item;
         #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
         let (
             entity,
             camera,
+            lighting,
             solarik_lighting_resources,
             resolution_override,
             seed,
@@ -166,6 +161,9 @@ pub(super) fn prepare_solari_lighting_resources(
             && !render_device.is_changed()
             && !provider_changed
         {
+            resources
+                .world_cache
+                .resize(&render_device, &mut initialization, lighting.reset);
             if resources.seed != seed {
                 resources.seed = seed;
                 *resources.completed_frames.get_mut() = 0;
@@ -173,6 +171,22 @@ pub(super) fn prepare_solari_lighting_resources(
             }
             continue;
         }
+
+        let stride = gi_reservoir_size();
+        let pixels = u64::from(view_size.x) * u64::from(view_size.y);
+        let reservoir_bytes = pixels.saturating_mul(stride);
+        if let Some(limit) =
+            crate::device::view_storage_limit(reservoir_bytes, &render_device.limits(), || {
+                adapter.limits()
+            })
+        {
+            commands
+                .entity(entity)
+                .remove::<SolarikLightingResources>()
+                .insert(ViewStorageLimit(limit));
+            continue;
+        }
+        commands.entity(entity).remove::<ViewStorageLimit>();
 
         let light_tiles = u64::from(light_tile_count(view_size));
         let light_tile_samples = render_device.create_buffer(&BufferDescriptor {
@@ -217,11 +231,10 @@ pub(super) fn prepare_solari_lighting_resources(
         let di_reservoirs_a = uint_history("solarik_lighting_di_reservoirs_a");
         let previous_surface = uint_history("solarik_previous_surface");
 
-        let stride = gi_reservoir_size();
         let gi_reservoirs = |name| {
             render_device.create_buffer(&BufferDescriptor {
                 label: Some(name),
-                size: u64::from(view_size.x) * u64::from(view_size.y) * stride,
+                size: reservoir_bytes,
                 usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             })
@@ -241,23 +254,10 @@ pub(super) fn prepare_solari_lighting_resources(
                 storage
             });
 
-        // Byte lengths of the eight fixed arrays in WorldCacheStorage. All
-        // boundaries are aligned because WORLD_CACHE_SIZE is a multiple of 16.
-        let world_cache = render_device.create_buffer(&BufferDescriptor {
-            label: Some("solarik_world_cache"),
-            size: WORLD_CACHE_BYTES,
-            usage: BufferUsages::STORAGE | BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        // Both storage buffers require defined initial contents for their first dispatch.
-        // Submit those clears while Bevy prepares the rest of the frame.
-        let encoder = initialization.get_or_insert_with(|| {
-            render_device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("solarik_camera_history_initialization"),
-            })
-        });
+        let world_cache = ViewWorldCache::new(&render_device);
+        let encoder = initialization_encoder(&render_device, &mut initialization);
         encoder.clear_buffer(&gi_reservoirs_a, 0, None);
-        encoder.clear_buffer(&world_cache, 0, None);
+        encoder.clear_buffer(&world_cache.buffer, 0, None);
         let world_cache_b = render_device.create_buffer(&BufferDescriptor {
             label: Some("solarik_lighting_world_cache_b"),
             size: 1024 * size_of::<u32>() as u64,

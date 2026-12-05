@@ -27,8 +27,9 @@ fn block_boundaries_survive_priority_compaction() {
         ];
         let mut code = String::from(
             r#"
+struct Record { active_record: u32 }
 struct Cache {
-    life: array<u32, 1048576>, work_indices: array<u32, 1048576>, active_cell_indices: array<u32, 1048576>,
+    life: array<u32, 1048576>, work_indices: array<u32, 1048576>, records: array<Record, 1048576>,
     block_offsets: array<u32, 1024>, count: u32, dispatch: vec3u,
 }
 @group(0) @binding(0) var<storage, read_write> world_cache: Cache;
@@ -70,8 +71,10 @@ var<workgroup> w2: array<u32, 1024>;
             })
             .collect();
         let mut life = vec![0_u32; CELLS as usize];
-        for &cell in &live {
-            life[cell as usize] = 1;
+        // Physical IDs deliberately run opposite to the stable hash compaction order.
+        let records: Vec<u32> = (0..live.len() as u32).rev().collect();
+        for (&cell, &record) in live.iter().zip(&records) {
+            life[cell as usize] = (record << 8) | 10;
         }
         queue.write_buffer(&cache, 0, bytemuck::cast_slice(&life));
         let result = device.create_buffer(&wgpu::BufferDescriptor {
@@ -122,6 +125,6 @@ var<workgroup> w2: array<u32, 1024>;
             &[(live.len() as u32).div_ceil(256), 1, 1],
             "priority groups have 256 lanes"
         );
-        assert_eq!(&words[8..], live);
+        assert_eq!(&words[8..], records);
     });
 }

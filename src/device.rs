@@ -146,6 +146,35 @@ pub(crate) fn scene_features() -> WgpuFeatures {
         | WgpuFeatures::PARTIALLY_BOUND_BINDING_ARRAY
 }
 
+/// Full-resolution GI is sized per viewport, independently of the sparse cache.
+pub(crate) fn view_storage_limit(
+    bytes: u64,
+    device: &WgpuLimits,
+    adapter: impl FnOnce() -> WgpuLimits,
+) -> Option<SolarikAvailability> {
+    let (name, enabled, physical) = if bytes > device.max_storage_buffer_binding_size {
+        (
+            "max_storage_buffer_binding_size",
+            device.max_storage_buffer_binding_size,
+            adapter().max_storage_buffer_binding_size,
+        )
+    } else if bytes > device.max_buffer_size {
+        (
+            "max_buffer_size",
+            device.max_buffer_size,
+            adapter().max_buffer_size,
+        )
+    } else {
+        return None;
+    };
+    Some(SolarikAvailability::Limit {
+        name,
+        required: bytes,
+        enabled,
+        adapter: physical,
+    })
+}
+
 fn missing(
     required: WgpuFeatures,
     adapter: WgpuFeatures,

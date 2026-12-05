@@ -476,6 +476,67 @@ fn approach(frame: usize) -> Transform {
         .looking_at(target.lerp(Vec3::new(-0.025, 1.24, 0.0), t), Vec3::Y)
 }
 
+// A rapid reveal of a 48 m gallery with several hundred curved diffuse receivers.
+fn install_cache_gallery(world: &mut World) -> Result<()> {
+    let origin = Vec3::new(128.0, 0.0, 0.0);
+    let cube = scene::ray_mesh(world, Cuboid::from_size(Vec3::ONE).into())?;
+    let sphere = scene::ray_mesh(world, Sphere::new(1.0).mesh().uv(12, 8))?;
+    let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
+    let stone = materials.add(StandardMaterial {
+        base_color: Color::linear_rgb(0.47, 0.46, 0.42),
+        perceptual_roughness: 0.74,
+        ..default()
+    });
+    let lamp = materials.add(StandardMaterial {
+        emissive: LinearRgba::rgb(15.0, 13.0, 11.0),
+        ..default()
+    });
+    let mut place = |name: &'static str,
+                     mesh: &Handle<Mesh>,
+                     material: &Handle<StandardMaterial>,
+                     position: Vec3,
+                     scale: Vec3| {
+        world.spawn((
+            Name::new(name),
+            SceneObject,
+            Mesh3d(mesh.clone()),
+            RaytracingMesh3d(mesh.clone()),
+            MeshMaterial3d(material.clone()),
+            Transform::from_translation(origin + position).with_scale(scale),
+        ));
+    };
+    for (pos, scale) in [
+        (Vec3::new(0.0, -0.25, 0.0), Vec3::new(48.0, 0.5, 48.0)),
+        (Vec3::new(0.0, 14.0, 0.0), Vec3::new(48.0, 0.5, 48.0)),
+        (Vec3::new(0.0, 7.0, -24.0), Vec3::new(48.0, 14.0, 0.5)),
+        (Vec3::new(0.0, 7.0, 24.0), Vec3::new(48.0, 14.0, 0.5)),
+        (Vec3::new(-24.0, 7.0, 0.0), Vec3::new(0.5, 14.0, 48.0)),
+        (Vec3::new(24.0, 7.0, 0.0), Vec3::new(0.5, 14.0, 48.0)),
+    ] {
+        place("Gallery wall", &cube, &stone, pos, scale);
+    }
+    for x in -8..=8 {
+        for z in -8..=8 {
+            let height = 0.8 + ((x * x + z * z + x * z) % 9) as f32 * 0.28;
+            place(
+                "Gallery sphere",
+                &sphere,
+                &stone,
+                Vec3::new(x as f32 * 2.6, height, z as f32 * 2.6),
+                Vec3::new(1.03, height, 1.03),
+            );
+        }
+    }
+    place(
+        "Gallery light",
+        &cube,
+        &lamp,
+        Vec3::new(0.0, 13.6, 0.0),
+        Vec3::new(18., 0.16, 12.),
+    );
+    Ok(())
+}
+
 #[test]
 #[ignore = "times completed offscreen GPU frames while game textures stream past a moving camera"]
 fn measure_material_approach() -> Result<()> {
@@ -531,6 +592,10 @@ fn measure_material_approach() -> Result<()> {
     };
     let (labels, intervals): (Vec<_>, Vec<_>) = lighting_stage_intervals().unzip();
     let mut props = install(&mut game, managed)?;
+    let gallery = std::env::var_os("SOLARIK_MATERIAL_CACHE_GALLERY").is_some();
+    if gallery {
+        install_cache_gallery(game.app.world_mut())?;
+    }
     let resident_paint = std::env::var_os("SOLARIK_MATERIAL_RESIDENT_PAINT").is_some();
     let second_frame: usize = std::env::var("SOLARIK_MATERIAL_SECOND_FRAME")
         .unwrap_or_else(|_| "121".into())
@@ -591,6 +656,8 @@ fn measure_material_approach() -> Result<()> {
     let mut frames = Vec::new();
     let mut cache_populations =
         std::env::var_os("SOLARIK_MATERIAL_CACHE_COUNTS").map(|_| Vec::new());
+    let mut pressure = Vec::new();
+    let mut shading_blocks = Vec::new();
     let mut previous_counts: Vec<u32> = Vec::new();
     for frame in 0..242 {
         let start = Instant::now();
@@ -610,8 +677,23 @@ fn measure_material_approach() -> Result<()> {
             second = Some(next);
         }
         let world = game.app.world_mut();
-        let primary_pose = approach(frame);
+        let primary_pose = if gallery && (64..192).contains(&frame) {
+            let t = (frame - 64) as f32 * 0.018;
+            let origin = Vec3::new(128., 0., 0.);
+            Transform::from_translation(origin + Vec3::new(16. * t.sin(), 5.6, 16. * t.cos()))
+                .looking_at(origin + Vec3::new(0., 2.5, 0.), Vec3::Y)
+        } else {
+            approach(frame)
+        };
         world.entity_mut(first.camera).insert(primary_pose);
+        if gallery && frame == 224 {
+            for view in std::iter::once(&first).chain(second.iter()) {
+                world
+                    .get_mut::<bevy_solarik::prelude::SolarikLighting>(view.camera)
+                    .unwrap()
+                    .reset = true;
+            }
+        }
         if let Some(view) = &second {
             let mut pose = primary_pose;
             if cycle {
@@ -732,12 +814,16 @@ fn measure_material_approach() -> Result<()> {
         previous_counts.clone_from(&completed);
         let mut view_stages_ms = Vec::new();
         if let Some(clocks) = &clocks {
-            for clock in clocks.iter().take(completed.len()) {
-                let times = clock.intervals(&game.device, &game.queue, &intervals)?;
-                assert!(
-                    times.iter().all(Option::is_some),
-                    "missing stage time on frame {frame}"
-                );
+            for (clock, draws) in clocks.iter().zip(&completed) {
+                let mut times = clock.intervals(&game.device, &game.queue, &intervals)?;
+                for (&label, time) in labels.iter().zip(&mut times) {
+                    if *draws == 1 && label == "world_cache" {
+                        // A cold camera has no cache update. A reused query set may hold an older timestamp.
+                        *time = None;
+                    } else {
+                        assert!(time.is_some(), "missing {label} time on frame {frame}");
+                    }
+                }
                 view_stages_ms.push(times);
             }
         }
@@ -801,6 +887,35 @@ fn measure_material_approach() -> Result<()> {
             }
             counts.sort_unstable();
             populations.push(counts);
+            let mut views = Vec::new();
+            for run in std::iter::once(&first).chain(second.iter()) {
+                let entity = game.render_entity(run.camera).unwrap();
+                let (cache, offset, capacity) = bevy_solarik::realtime::graphics_debug::cache_pool(
+                    game.app.sub_app(RenderApp).world(),
+                    entity,
+                )
+                .unwrap();
+                let counters = game.buffer_bytes(&cache, offset, 12)?;
+                let words: &[[u8; 4]; 3] = counters.as_chunks::<4>().0.try_into()?;
+                let [occupied, pending, probe_misses] = words.map(u32::from_le_bytes);
+                assert!(occupied <= capacity);
+                views.push([capacity, occupied, pending, probe_misses]);
+            }
+            pressure.push(views);
+            let extent_view = game.render_entity(first.camera).unwrap();
+            let dispatch = bevy_solarik::realtime::graphics_debug::last_shading_dispatch(
+                game.app.sub_app(RenderApp).world(),
+                extent_view,
+            )
+            .cloned();
+            let blocks = if let Some(buffer) = dispatch {
+                Some(u32::from_le_bytes(
+                    game.buffer_bytes(&buffer, 12, 4)?.try_into().unwrap(),
+                ))
+            } else {
+                None
+            };
+            shading_blocks.push(blocks);
         }
         if let Some(out) = out.as_deref()
             && ((width == 320 && [23, 24, 34, 55, 83, 120, 121, 143, 180, 241].contains(&frame))
@@ -832,7 +947,18 @@ fn measure_material_approach() -> Result<()> {
             let masks = game.actor_visibility_at(&first, size)?;
             fs::write(out.join(format!("mask-{frame:03}.rgba")), masks)?;
             if [23, 55, 180].contains(&frame) || image_frame == Some(frame) {
-                export_approach(&mut game, &props, out, size, frame)?;
+                export_approach(&mut game, &props, out, size, frame, primary_pose)?;
+                if gallery && let Some(run) = &second {
+                    let pose = *game.app.world().get::<Transform>(run.camera).unwrap();
+                    replay::export_scene(
+                        game.app.world_mut(),
+                        Subject::ActorBaked,
+                        pose,
+                        size,
+                        0,
+                        &out.join(format!("pose-{frame:03}-1.json")),
+                    )?;
+                }
             }
         }
     }
@@ -849,6 +975,8 @@ fn measure_material_approach() -> Result<()> {
                     "gpu_bytes": warm_gpu_bytes,
                 },
                 "cache_active_cells_sorted": cache_populations,
+                "cache_pool_capacity_occupied_pending_probe_misses": pressure,
+                "last_view_shading_blocks_at_extent": shading_blocks,
                 "stage_labels": labels,
                 "managed": managed,
                 "resident_paint": resident_paint,
@@ -871,10 +999,11 @@ fn export_approach(
     out: &Path,
     size: UVec2,
     frame: usize,
+    camera: Transform,
 ) -> Result<()> {
     let world = game.app.world_mut();
     let pose = out.join(format!("pose-{frame:03}.json"));
-    replay::export_scene(world, Subject::ActorBaked, approach(frame), size, 0, &pose)?;
+    replay::export_scene(world, Subject::ActorBaked, camera, size, 0, &pose)?;
     let images = world.resource::<Assets<Image>>();
     for (name, handle) in [("paint", &props.paint), ("leaf", &props.leaf)] {
         let source = images.get(handle).unwrap();

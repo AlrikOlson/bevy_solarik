@@ -198,7 +198,7 @@ impl ViewSkyHistory {
     ) {
         use core::sync::atomic::Ordering::Relaxed;
         let previous = self.0.load(Relaxed);
-        let offset = super::prepare::SKY_REVISIONS_OFFSET;
+        let offset = super::world_cache::SKY_REVISIONS_OFFSET;
         if sky.source.is_some() {
             let next = if previous == 1 { 2 } else { 1 };
             encoder.copy_buffer_to_buffer(

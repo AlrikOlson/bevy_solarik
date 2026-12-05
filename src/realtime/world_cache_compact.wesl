@@ -1,5 +1,5 @@
 import bevy_solarik::realtime::realtime_bindings::sky_changed;
-import bevy_solarik::realtime::realtime_bindings::world_cache;
+import bevy_solarik::realtime::realtime_bindings::{world_cache, CACHE_RECORD_PENDING};
 import bevy_solarik::realtime::world_cache_query::WORLD_CACHE_EMPTY_CELL;
 import bevy_solarik::scene::raytracing_scene_bindings::scene_support_is_valid;
 import bevy_solarik::realtime::realtime_bindings::constants;
@@ -23,9 +23,17 @@ fn decay_world_cache(@builtin(global_invocation_id) global_id: vec3<u32>) {
         world_cache_active_cells_count = 0u;
         world_cache_active_cells_dispatch = vec3u(0u, 1u, 1u);
     }
-    if world_cache.life[cell] == 0u { return; }
+    let state = world_cache.life[cell];
+    if state == 0u { return; }
+    if state == CACHE_RECORD_PENDING {
+        // A query can try the freed or expanded pool again this frame.
+        world_cache.life[cell] = 0u;
+        atomicStore(&world_cache.checksums[cell], WORLD_CACHE_EMPTY_CELL);
+        atomicSub(&world_cache.pending_records, 1u);
+        return;
+    }
     if !reset && (constants.reset & 2u) != 0u {
-        let geometry = world_cache.geometry_data[cell];
+        let geometry = world_cache.records[state >> 8u].geometry;
         if (constants.reset & 4u) != 0u {
             reset = !scene_support_is_valid(geometry.world_position, geometry.support_radius);
         } else {
@@ -46,18 +54,20 @@ fn cache_support_is_valid(position: vec3<f32>, support_radius: f32, stable_radiu
 // sampling. A geometric reset or natural expiry releases the hash slot.
 @if(WORLD_CACHE_NON_ATOMIC_LIFE_BUFFER)
 fn decay_world_cache_cell(index: u32, reset: bool, relight: bool) {
-    let previous_life = world_cache.life[index];
-    if previous_life == 0u { return; }
-    let life = select(previous_life - 1u, 0u, reset && !relight);
-    world_cache.life[index] = life;
+    let state = world_cache.life[index];
+    if state == 0u { return; }
+    let record = state >> 8u;
+    let life = select((state & 255u) - 1u, 0u, reset && !relight);
+    world_cache.life[index] = select((record << 8u) | life, 0u, life == 0u);
     if life == 0u || relight {
-        world_cache.radiance[index] = vec4f(0.0);
-        world_cache.luminance_deltas[index] = 0.0;
+        world_cache.records[record].radiance = vec4f(0.0);
+        world_cache.records[record].luminance_delta = 0.0;
+        world_cache.records[record].geometry.last_traced_frame = 0u;
+        world_cache.records[record].geometry.support_radius = 0.0;
         if life == 0u {
-            world_cache.checksums[index] = WORLD_CACHE_EMPTY_CELL;
-        } else {
-            world_cache.geometry_data[index].last_traced_frame = 0u;
-            world_cache.geometry_data[index].support_radius = 0.0;
+            atomicStore(&world_cache.checksums[index], WORLD_CACHE_EMPTY_CELL);
+            let ticket = atomicSub(&world_cache.occupied, 1u) - 1u;
+            world_cache.records[ticket].free_record = record + 1u;
         }
     }
 }
@@ -118,7 +128,8 @@ fn compact_world_cache_write_active_cells(
     var mask = packed & 255u;
     var offset = end - countOneBits(mask);
     while mask != 0u {
-        world_cache.active_cell_indices[offset] = group.x * 8u + firstTrailingBit(mask);
+        let cell = group.x * 8u + firstTrailingBit(mask);
+        world_cache.records[offset].active_record = world_cache.life[cell] >> 8u;
         mask &= mask - 1u;
         offset++;
     }

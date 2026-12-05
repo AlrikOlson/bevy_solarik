@@ -1,4 +1,4 @@
-import bevy_solarik::realtime::realtime_bindings::world_cache;
+import bevy_solarik::realtime::realtime_bindings::{world_cache, CACHE_RECORD_PENDING};
 import bevy_pbr::render::utils::rand_f;
 import bevy_pbr::render::utils::rand_vec2f;
 import bevy_render::maths::orthonormalize;
@@ -61,7 +61,7 @@ fn query_two_sided_world_cache_with_support(world_position: vec3<f32>, world_nor
     }
     let back = query_world_cache_with_support(world_position, -world_normal, view_position, ray_t, cell_lifetime, rng);
     return vec4(front.rgb + diffuse_transmission * back.rgb,
-        select(max(front.w, back.w), -1.0, front.w < 0.0 || back.w < 0.0));
+        select(max(front.w, back.w), min(front.w, back.w), front.w < 0.0 || back.w < 0.0));
 }
 
 @if((!WORLD_CACHE_NON_ATOMIC_LIFE_BUFFER))
@@ -96,40 +96,62 @@ fn query_world_cache_with_support(world_position_in: vec3<f32>, world_normal: ve
     let checksum = compute_checksum(world_position_quantized, world_normal_quantized);
 
     for (var i = 0u; i < WORLD_CACHE_MAX_SEARCH_STEPS; i++) {
-        let existing_checksum = atomicCompareExchangeWeak(&world_cache.checksums[key], WORLD_CACHE_EMPTY_CELL, checksum).old_value;
-
-        // Cell already exists or is empty - reset lifetime
-        if existing_checksum == checksum || existing_checksum == WORLD_CACHE_EMPTY_CELL {
+        var existing = atomicLoad(&world_cache.checksums[key]);
+        if existing == WORLD_CACHE_EMPTY_CELL {
+            let claim = atomicCompareExchangeWeak(&world_cache.checksums[key], WORLD_CACHE_EMPTY_CELL, checksum);
+            if claim.exchanged {
+                let record = allocate_cache_record();
+                if record == CACHE_RECORD_PENDING {
+                    atomicStore(&world_cache.life[key], CACHE_RECORD_PENDING);
+                    atomicAdd(&world_cache.pending_records, 1u);
+                    return vec4f(0.0, 0.0, 0.0, -2.0);
+                }
+                world_cache.records[record].hash_slot = key;
+                world_cache.records[record].geometry.world_position = world_position;
+                world_cache.records[record].geometry.world_normal = world_normal;
+                // New and recycled records have no completed trace yet.
+                atomicStore(&world_cache.life[key], (record << 8u) | cell_lifetime);
+                return vec4f(0.0, 0.0, 0.0, -1.0);
+            }
+            existing = claim.old_value;
+            if existing == WORLD_CACHE_EMPTY_CELL { continue; }
+        }
+        if existing == checksum {
+            let state = atomicLoad(&world_cache.life[key]);
+            if state == 0u { return vec4f(0.0, 0.0, 0.0, -1.0); }
+            if state == CACHE_RECORD_PENDING { return vec4f(0.0, 0.0, 0.0, -2.0); }
+            let record = state >> 8u;
+            let refreshed = (record << 8u) | cell_lifetime;
 @if(!WORLD_CACHE_QUERY_ATOMIC_MAX_LIFETIME) {
-            atomicStore(&world_cache.life[key], cell_lifetime);
+            if state != refreshed { atomicStore(&world_cache.life[key], refreshed); }
 }
-@if(!(!WORLD_CACHE_QUERY_ATOMIC_MAX_LIFETIME)) {
-            atomicMax(&world_cache.life[key], cell_lifetime);
+@if(WORLD_CACHE_QUERY_ATOMIC_MAX_LIFETIME) {
+            if state < refreshed { atomicMax(&world_cache.life[key], refreshed); }
 }
-        }
-
-        if existing_checksum == checksum {
-            // Cache entry already exists - get radiance
-            let geometry = world_cache.geometry_data[key];
-            // A checksum reserves an entry before the deferred update fills it.
-            // Jitter distance alone is not evidence of a completed sample.
-            if geometry.last_traced_frame == 0u { return vec4(0.0, 0.0, 0.0, -1.0); }
-            return vec4(world_cache.radiance[key].rgb,
+            if world_cache.records[record].geometry.last_traced_frame == 0u {
+                return vec4f(0.0, 0.0, 0.0, -1.0);
+            }
+            let geometry = world_cache.records[record].geometry;
+            return vec4f(world_cache.records[record].radiance.rgb,
                 geometry.support_radius + distance(world_position_in, geometry.world_position));
-        } else if existing_checksum == WORLD_CACHE_EMPTY_CELL {
-            // Cell is empty - initialize it
-            world_cache.geometry_data[key].world_position = world_position;
-            world_cache.geometry_data[key].world_normal = world_normal;
-            world_cache.geometry_data[key].last_traced_frame = 0u;
-            world_cache.geometry_data[key].support_radius = 0.0;
-            return vec4(0.0, 0.0, 0.0, -1.0);
-        } else {
-            // Collision - linear probe to next entry
-            key = wrap_key(key + 1u);
         }
+        key = wrap_key(key + 1u);
     }
 
-    return vec4(0.0, 0.0, 0.0, -1.0);
+    atomicAdd(&world_cache.probe_misses, 1u);
+    return vec4f(0.0, 0.0, 0.0, -2.0);
+}
+
+// Decay returns records before any query dispatch. Zero represents the initial
+// identity permutation, so growing the buffer appends immediately usable records.
+fn allocate_cache_record() -> u32 {
+    let ticket = atomicAdd(&world_cache.occupied, 1u);
+    if ticket >= arrayLength(&world_cache.records) {
+        atomicSub(&world_cache.occupied, 1u);
+        return CACHE_RECORD_PENDING;
+    }
+    let returned = world_cache.records[ticket].free_record;
+    return select(returned - 1u, ticket, returned == 0u);
 }
 
 fn get_cell_size(world_position: vec3<f32>, view_position: vec3<f32>, rng: ptr<function, u32>) -> f32 {

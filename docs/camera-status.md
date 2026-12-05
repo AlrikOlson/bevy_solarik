@@ -129,7 +129,11 @@ Across **24 matched pairs** on Apple M5 Max Metal, the median second-camera open
 
 All 48 openings and reopenings still exceeded 16.67 ms. Across the full 2,772 two-camera frames per build, the number over budget rose from 215 to 228 on the shared workstation. The first images in both camera orders showed the current paint directly and in the mirror. The highest change in whole-image mean absolute error against the Cycles paint reference was under 0.00003 scene-linear units. [Headless reference replay](../tools/reference-capture/src/material_approach_tests.rs).
 
-Set `SOLARIK_MATERIAL_CACHE_COUNTS=1` for a separate replay that reads the occupied world-cache cell counts after each completed frame. The material scene used at most 7,272 of 1,048,576 slots in a view. Each new camera still allocated 65.12 MiB for this cache. [Readback](../tools/reference-capture/src/material_approach_tests.rs) · [Cache allocation](../src/realtime/prepare.rs).
+Each camera now starts with 16,384 lighting records and keeps 1,048,576 world-space hash addresses. This costs 10.12 MiB on arrival. Completed GPU counts drive growth when a new view reveals dense geometry. A surface that exhausts the pool traces fresh lighting for that sample. Removing a camera releases its pool. If the viewport’s full-resolution GI buffer exceeds the device limit, the camera reports the required and available bytes. [Cache allocation](../src/realtime/world_cache.rs) · [Surface shading](../src/realtime/specular_gi.wesl).
+
+On the next 24 matched pairs the demand-sized cache reduced peak live allocation from 1,010.75 to **900.75 MiB**. Opening the second camera went from 20.63 to **19.76 ms** at the median and reopening went from 19.64 to **19.16 ms**. Two of the 48 first images met 16.67 ms. Over all 2,772 two-camera frames per build the number over budget fell from 250 to 220. The first 16 pairs had more missed frames with the change, and the eight confirmation pairs had fewer. [Headless camera harness](../tools/reference-capture/src/material_approach_tests.rs).
+
+Set `SOLARIK_MATERIAL_CACHE_COUNTS=1` in the headless material replay to record resident capacity, occupied records, pending addresses and exhausted hash probes. The same capture counts the 8×8 shading blocks submitted by the last view sharing the target dimensions. With `SOLARIK_MATERIAL_CACHE_GALLERY=1`, the replay reveals 289 curved objects, returns to the fitting room and resets both cameras. [Reference replay](../tools/reference-capture/src/material_approach_tests.rs).
 
 ## Follow a shader edit
 

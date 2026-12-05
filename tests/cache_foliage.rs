@@ -53,7 +53,7 @@ async fn probe(source: String, inputs: &[[[f32; 4]; 4]]) -> Vec<Vec<[f32; 4]>> {
     });
     let output = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
-        size: 64,
+        size: 80,
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     });
@@ -161,9 +161,26 @@ fn cache_foliage_propagation_gpu() {
             [10.0; 4],
         ]);
     }
+    // A full record pool must shade the connected hit even without a history reset.
+    inputs.push([
+        [0.5, 1.0, 5.0, 0.0],
+        [0.2, 0.5, 0.8, 0.0],
+        [0.0, 0.0, 0.0, -2.0],
+        [0.0, 0.0, 0.0, -2.0],
+    ]);
     let results = futures_lite::future::block_on(probe(source, &inputs));
     for (input, result) in inputs.iter().zip(results) {
         let [t, normal, mode, _] = input[0];
+        if mode == 5.0 {
+            for (channel, scattering) in [0.25, 0.5, 1.0].into_iter().enumerate() {
+                let expected = input[1][channel] * core::f32::consts::PI * scattering;
+                assert!((result[0][channel] - expected).abs() < 2e-5, "{result:?}");
+            }
+            assert_eq!(result[0][3], 2.0);
+            assert_eq!(result[1], [1.0, 0.0, 0.0, 0.0]);
+            assert_eq!(result[2][0], f32::INFINITY);
+            continue;
+        }
         for (channel, albedo) in [0.2, 0.5, 0.8].into_iter().enumerate() {
             let (front, back) = if normal > 0.0 {
                 (input[2][channel], input[3][channel])
@@ -236,8 +253,12 @@ fn cache_foliage_identity_gpu() {
 @group(0) @binding(2) var<storage, read_write> world_cache_life: array<atomic<u32>>;
 var<workgroup> world_cache_checksums: array<atomic<u32>, 64>;
 struct Geometry { world_position: vec3<f32>, last_traced_frame: u32, world_normal: vec3<f32>, support_radius: f32 }
-var<private> world_cache_geometry_data: array<Geometry, 64>;
-var<private> world_cache_radiance: array<vec4<f32>, 64>;
+struct Record { geometry: Geometry, radiance: vec4f, free_record: u32, hash_slot: u32 }
+var<private> world_cache_records: array<Record, 2>;
+var<workgroup> world_cache_occupied: atomic<u32>;
+var<workgroup> world_cache_pending_records: atomic<u32>;
+const CACHE_RECORD_PENDING = 0xffffffffu;
+var<workgroup> world_cache_probe_misses: atomic<u32>;
 const WORLD_CACHE_POSITION_BASE_CELL_SIZE = 0.15;
 const WORLD_CACHE_POSITION_LOD_SCALE = 15.0;
 const WORLD_CACHE_MAX_SEARCH_STEPS = 3u;
@@ -260,14 +281,15 @@ fn probe() {
     for (var i = 0u; i < 64u; i++) {
         if i == 31u && config[1].w > 0.0 { continue; }
         if atomicLoad(&world_cache_checksums[i]) != 0u {
-            world_cache_geometry_data[i].last_traced_frame = 1u;
-            world_cache_geometry_data[i].support_radius = 10.0;
-            if dot(world_cache_geometry_data[i].world_normal, n) > 0.99 {
+            let record = atomicLoad(&world_cache_life[i]) >> 8u;
+            world_cache_records[record].geometry.last_traced_frame = 1u;
+            world_cache_records[record].geometry.support_radius = 10.0;
+            if dot(world_cache_records[record].geometry.world_normal, n) > 0.99 {
                 front_key = i;
-                world_cache_radiance[i] = config[2];
+                world_cache_records[record].radiance = config[2];
             } else {
                 back_key = i;
-                world_cache_radiance[i] = config[3];
+                world_cache_records[record].radiance = config[3];
             }
         }
     }
@@ -277,15 +299,20 @@ fn probe() {
     let opaque = query_two_sided_world_cache(p, n, 0.0, p, 1.0, 2u, &opaque_rng);
     output[1] = vec4(abs(direct - opaque), f32(direct_rng) - f32(opaque_rng));
     output[0] = vec4(query_two_sided_world_cache(p, n, config[0].w, p, 1.0, 5u, &rng), reserved.w);
-    output[2] = vec4(f32(front_key), f32(back_key), f32(atomicLoad(&world_cache_life[front_key])), f32(atomicLoad(&world_cache_life[back_key])));
+    output[2] = vec4(f32(front_key), f32(back_key), f32(atomicLoad(&world_cache_life[front_key]) & 255u), f32(atomicLoad(&world_cache_life[back_key]) & 255u));
     // Updating one field must leave the opposite entry intact.
-    world_cache_radiance[front_key] = vec4(0.0);
+    world_cache_records[atomicLoad(&world_cache_life[front_key]) >> 8u].radiance = vec4(0.0);
     let populated_black = query_world_cache_with_support(p, n, p, 1.0, 1u, &rng);
     output[3] = vec4(query_world_cache(p, -n, p, 1.0, 1u, &rng) + cold_front + cold_back, populated_black.w);
+    let new_point = vec3f(9.0, 13.0, 17.0);
+    let pressure = query_world_cache_with_support(new_point, n, new_point, 1.0, 7u, &rng);
+    let repeated = query_world_cache_with_support(new_point, n, new_point, 1.0, 7u, &rng);
+    output[4] = vec4f(pressure.w, repeated.w, f32(atomicLoad(&world_cache_occupied)), f32(atomicLoad(&world_cache_pending_records)));
 }
 "#;
     let mut source = fixture.to_owned();
     for name in [
+        "allocate_cache_record",
         "query_two_sided_world_cache",
         "query_world_cache",
         "query_world_cache_with_support",
@@ -306,6 +333,7 @@ fn probe() {
                 ],
             )
             .replace("constants::WORLD_CACHE_SIZE", "32u")
+            .replace("arrayLength(&world_cache.records)", "2u")
             .replace(
                 "return wrap_key(key);",
                 "return select(wrap_key(key), 31u, config[1].w > 0.0);",
@@ -346,6 +374,12 @@ fn probe() {
             );
         }
         assert_eq!(result[1], [0.0; 4], "opaque energy or RNG changed");
+        let pending = if input[1][3] > 0.0 { 0.0 } else { 1.0 };
+        assert_eq!(
+            result[4],
+            [-2.0, -2.0, 2.0, pending],
+            "pressure must shade fresh and count each missing address once"
+        );
         assert_eq!(
             result[0][3], -1.0,
             "reservation plus jitter is not a completed trace"

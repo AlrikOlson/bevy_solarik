@@ -151,6 +151,10 @@ impl SolarikCameraStatus {
     }
 }
 
+/// Set during preparation when this viewport's reservoir exceeds the opened device.
+#[derive(Component)]
+pub(crate) struct ViewStorageLimit(pub(crate) SolarikAvailability);
+
 #[derive(Component)]
 pub struct ExtractedCameraStatus {
     published: Arc<RwLock<Option<SolarikCameraFrame>>>,
@@ -229,9 +233,10 @@ fn begin_frame(
         &mut ExtractedCameraStatus,
         Option<&ExtractedCamera>,
         Has<ViewTarget>,
+        Option<&ViewStorageLimit>,
     )>,
 ) {
-    for (camera, mut status, extracted, has_view) in &mut cameras {
+    for (camera, mut status, extracted, has_view, storage_limit) in &mut cameras {
         let target = extracted
             .and_then(|c| c.target.clone())
             .or_else(|| status.requested.normalize(None));
@@ -289,7 +294,11 @@ fn begin_frame(
                 .as_ref()
                 .filter(|s| s.bind_group.is_some())
                 .map(|s| s.history_generation),
-            realtime: initial(status.realtime, paths.realtime, device.realtime),
+            realtime: initial(
+                status.realtime,
+                paths.realtime,
+                storage_limit.map_or(device.realtime, |l| l.0),
+            ),
             reference: initial(status.reference, paths.reference, device.reference),
         });
     }

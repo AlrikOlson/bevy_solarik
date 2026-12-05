@@ -13,6 +13,10 @@ pub(crate) struct ViewHistory {
     pending_full_reset: AtomicBool,
 }
 impl ViewHistory {
+    pub(crate) fn has_rendered(&self) -> bool {
+        self.scene_generation.load(Ordering::Relaxed) != 0
+    }
+
     pub(crate) fn invalidate(&self) {
         self.pending_full_reset.store(true, Ordering::Relaxed);
     }

@@ -41,22 +41,26 @@ fn selected_world_cache_cell_count() -> u32 {
     return atomicLoad(&world_cache_b[PRIORITY_SELECTED_COUNT]);
 }
 
-fn world_cache_cell_age(cell: u32) -> u32 {
-    return constants.render_frame - world_cache.geometry_data[cell].last_traced_frame;
+fn active_record(index: u32) -> u32 {
+    return world_cache.records[index].active_record;
 }
 
-fn world_cache_priority_bucket(cell: u32) -> u32 {
-    if world_cache.radiance[cell].a == 0.0 { return 0u; }
-    let age = world_cache_cell_age(cell);
+fn world_cache_cell_age(record: u32) -> u32 {
+    return constants.render_frame - world_cache.records[record].geometry.last_traced_frame;
+}
+
+fn world_cache_priority_bucket(record: u32) -> u32 {
+    if world_cache.records[record].radiance.a == 0.0 { return 0u; }
+    let age = world_cache_cell_age(record);
 @if(ADAPTIVE_CACHE_BUDGET) {
     // Two strata per logarithmic age class: footprint/error only break ties
     // inside a class. Ages >= 32768 saturate; this is not a per-cell deadline.
     // Selected cells still trace complete diffuse work.
     let base = 1u + 2u * min(firstLeadingBit(max(age, 1u)), 15u);
-    let radiance = world_cache.radiance[cell].rgb;
-    let delta = abs(world_cache.luminance_deltas[cell]);
+    let radiance = world_cache.records[record].radiance.rgb;
+    let delta = abs(world_cache.records[record].luminance_delta);
     let intensity = dot(radiance, vec3(0.2126, 0.7152, 0.0722));
-    let distance_to_eye = distance(view.world_position, world_cache.geometry_data[cell].world_position);
+    let distance_to_eye = distance(view.world_position, world_cache.records[record].geometry.world_position);
     if !(delta >= 0.0 && delta < 3.4e38 && intensity >= 0.0 && intensity < 3.4e38
         && distance_to_eye >= 0.0 && distance_to_eye < 3.4e38) {
         return min(base + 1u, 31u); // Unknown error wins only within its age class.
@@ -100,10 +104,10 @@ fn histogram_world_cache_priority(
     if local == 0u { atomicStore(&priority_oldest, 0u); }
     workgroupBarrier();
     if id.x < world_cache_active_cells_count {
-        let cell = world_cache.active_cell_indices[id.x];
-        let bucket = world_cache_priority_bucket(cell);
+        let record = active_record(id.x);
+        let bucket = world_cache_priority_bucket(record);
         atomicAdd(&priority_counts[bucket], 1u);
-        if bucket != 0u { atomicMax(&priority_oldest, world_cache_cell_age(cell)); }
+        if bucket != 0u { atomicMax(&priority_oldest, world_cache_cell_age(record)); }
     }
     workgroupBarrier();
     if local < PRIORITY_BUCKET_COUNT {
@@ -162,7 +166,7 @@ fn select_world_cache_priority(
 ) {
     if local < PRIORITY_BUCKET_COUNT { atomicStore(&priority_counts[local], 0u); }
     workgroupBarrier();
-    var cell = 0u;
+    var record = 0u;
     var bucket = 0u;
     var rank = 0u;
     let valid = id.x < world_cache_active_cells_count;
@@ -170,8 +174,8 @@ fn select_world_cache_priority(
         // Rotate ties without changing age priority or depending on RNG state.
         let rotation = (constants.render_frame * WORLD_CACHE_CELL_UPDATES_SOFT_CAP)
             % max(world_cache_active_cells_count, 1u);
-        cell = world_cache.active_cell_indices[(id.x + rotation) % world_cache_active_cells_count];
-        bucket = world_cache_priority_bucket(cell);
+        record = active_record((id.x + rotation) % world_cache_active_cells_count);
+        bucket = world_cache_priority_bucket(record);
         if atomicLoad(&world_cache_b[PRIORITY_QUOTAS + bucket]) != 0u {
             rank = atomicAdd(&priority_counts[bucket], 1u);
         }
@@ -187,6 +191,6 @@ fn select_world_cache_priority(
     workgroupBarrier();
     rank += priority_bases[bucket];
     if valid && rank < atomicLoad(&world_cache_b[PRIORITY_QUOTAS + bucket]) {
-        world_cache.work_indices[atomicLoad(&world_cache_b[PRIORITY_OFFSETS + bucket]) + rank] = cell;
+        world_cache.work_indices[atomicLoad(&world_cache_b[PRIORITY_OFFSETS + bucket]) + rank] = record;
     }
 }

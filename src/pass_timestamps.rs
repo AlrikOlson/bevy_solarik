@@ -41,6 +41,7 @@ impl SolarikLightingStageTrace {
     pub(crate) const RESOLVE: (&str, (u32, u32)) = ("reconstruction", (15, 1));
 
     /// Names and (begin, end) indices. Slots 0–1 still bracket the whole opaque pass.
+    /// A new view skips the world-cache update and leaves its two query slots unwritten.
     pub const STAGES: [(&'static str, (u32, u32)); 7] = [
         Self::EMITTERS,
         Self::CACHE,

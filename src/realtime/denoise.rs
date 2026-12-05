@@ -101,6 +101,11 @@ impl FilterScratch {
             .get_or_init(|| Mutex::new(HistoryFrame::new(device, size)))
     }
 
+    #[cfg(feature = "graphics_debug")]
+    pub(super) fn last_shading_dispatch(&self) -> Option<&Buffer> {
+        self.work.get().map(|work| &work.dispatch)
+    }
+
     pub fn sampling_work(&self, device: &RenderDevice, size: UVec2) -> &ShadingWork {
         self.work.get_or_init(|| {
             let map = device
@@ -132,7 +137,14 @@ impl FilterScratch {
             let dispatch = device.create_buffer(&BufferDescriptor {
                 label: Some("solarik_shading_dispatch"),
                 size: 16,
-                usage: BufferUsages::STORAGE | BufferUsages::INDIRECT | BufferUsages::COPY_DST,
+                usage: BufferUsages::STORAGE
+                    | BufferUsages::INDIRECT
+                    | BufferUsages::COPY_DST
+                    | if cfg!(feature = "graphics_debug") {
+                        BufferUsages::COPY_SRC
+                    } else {
+                        BufferUsages::empty()
+                    },
                 mapped_at_creation: false,
             });
             ShadingWork {
