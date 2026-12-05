@@ -74,15 +74,15 @@ SOLARIK_BENCHMARK_CAPTURE=target/benchmark-captures \
   cargo test --release -p solarik-reference --bins glass_of_water -- --ignored --nocapture
 ```
 
-The test reduces Tungsten's 1280 x 720 image to 640 x 360 by averaging each 2 x 2 block of pixels. It renders the reference path tracer to 4,096 samples per pixel. It renders 30 realtime frames to let temporal accumulation settle, then averages the next 60 frames. It divides the image into an 8 x 8 grid of tiles and prints, for each tile, the ratio of Solarik's mean luminance to Tungsten's. A tile whose Tungsten mean is less than 5% of the image mean is printed as `-`. `SOLARIK_BENCHMARK_CAPTURE` writes the three images as scene-linear EXR files. The run takes 65 seconds on an Apple M5 Max.
+The test reduces Tungsten's 1280 x 720 image to 640 x 360 by averaging each 2 x 2 block of pixels. It renders the reference path tracer to 4,096 samples per pixel. It renders 30 realtime frames to let temporal accumulation settle, then averages the next 60 frames. It divides the image into an 8 x 8 grid of tiles and prints, for each tile, the ratio of Solarik's mean luminance to Tungsten's. It prints a third grid with the ratio of the realtime image to the reference path tracer's image. A tile whose mean in the image under the ratio is less than 5% of that image's mean is printed as `-`. `SOLARIK_BENCHMARK_CAPTURE` writes the three images as scene-linear EXR files. The run takes 64 seconds on an Apple M5 Max.
 
-The test currently asserts only that both images exist. Each difference listed below is an open renderer task. The task that removes a difference adds its tolerance assertion to the test.
+The test asserts that every realtime tile is within 10% of the same tile of the reference path tracer. Each difference from Tungsten listed below is an open renderer task. The task that removes a difference adds its tolerance assertion to the test.
 
 ## Glass of Water
 
-Measured on 2026-12-05. Each grid shows the ratio of Solarik to Tungsten for each tile. Row 0 is the top of the image, and rows 6 and 7 show the floor.
+Measured on 2026-12-05. Row 0 of each grid is the top of the image, and rows 6 and 7 show the floor.
 
-Reference path tracer, 4,096 samples per pixel. Whole image 1.081 of Tungsten. 33 of 64 tiles are within 5%.
+Reference path tracer, 4,096 samples per pixel, against Tungsten. Whole image 1.080 of Tungsten. 33 of 64 tiles are within 5%.
 
 ```text
  1.01  1.01  1.01  1.01  1.00  1.00  1.01  1.01
@@ -90,22 +90,35 @@ Reference path tracer, 4,096 samples per pixel. Whole image 1.081 of Tungsten. 3
  1.03  1.02  1.01  1.02  1.04  1.01  1.02  1.03
  1.05  1.04  1.02  1.05  1.07  1.02  1.03  1.05
  1.07  1.07  1.07  1.16  1.12  1.06  1.07  1.07
- 1.04  1.06  1.09  1.06  1.07  1.11  1.09  1.04
- 1.42  1.36  1.35  1.42  1.38  1.21  1.21  1.39
- 1.34  1.37  1.41  1.54  1.55  1.57  1.57  1.33
+ 1.04  1.06  1.09  1.06  1.06  1.11  1.09  1.04
+ 1.42  1.36  1.34  1.42  1.38  1.21  1.21  1.39
+ 1.34  1.37  1.41  1.54  1.55  1.58  1.57  1.33
 ```
 
-Realtime, mean of 60 frames. Whole image 1.075 of Tungsten. 21 of 64 tiles are within 10%.
+Realtime, mean of 60 frames, against Tungsten. Whole image 1.075 of Tungsten. 40 of 64 tiles are within 10%.
 
 ```text
- 0.91  0.88  0.82  1.00  1.03  1.15  1.17  1.19
- 0.93  0.89  0.80  0.92  0.99  1.12  1.16  1.19
- 0.96  0.89  0.83  0.96  1.09  1.10  1.17  1.20
- 0.94  0.91  0.88  1.05  1.07  1.15  1.19  1.25
- 1.00  0.94  0.96  1.06  1.14  1.22  1.26  1.29
- 1.07  1.00  1.08  1.15  1.13  1.28  1.23  1.36
- 1.38  1.26  1.32  1.35  1.38  1.25  1.22  1.62
- 1.28  1.25  1.22  1.57  1.39  1.76  1.84  1.55
+ 1.02  1.01  0.96  1.03  1.01  1.04  1.04  1.05
+ 1.06  1.05  0.98  0.97  0.96  1.00  1.03  1.04
+ 1.10  1.04  0.98  0.96  1.09  0.99  1.02  1.04
+ 1.09  1.06  1.01  1.07  1.06  1.01  1.04  1.08
+ 1.11  1.08  1.07  1.08  1.12  1.06  1.07  1.08
+ 1.14  1.11  1.14  1.14  1.12  1.15  1.09  1.10
+ 1.51  1.36  1.37  1.35  1.39  1.22  1.19  1.49
+ 1.39  1.38  1.30  1.49  1.49  1.55  1.57  1.39
+```
+
+Realtime, mean of 60 frames, against the reference path tracer. Whole image 0.995 of the reference. 64 of 64 tiles are within 10%.
+
+```text
+ 1.00  1.00  0.95  1.02  1.01  1.03  1.03  1.04
+ 1.04  1.03  0.97  0.97  0.96  1.00  1.01  1.02
+ 1.07  1.02  0.97  0.95  1.05  0.98  1.01  1.01
+ 1.04  1.02  0.98  1.02  0.99  1.00  1.00  1.03
+ 1.03  1.01  1.00  0.93  1.01  1.00  1.00  1.01
+ 1.09  1.05  1.05  1.07  1.05  1.03  1.00  1.05
+ 1.06  1.00  1.02  0.95  1.00  1.00  0.99  1.07
+ 1.03  1.00  0.93  0.97  0.96  0.98  1.00  1.04
 ```
 
 ### Fixed: black back faces of double-sided materials in realtime
@@ -120,9 +133,31 @@ The floor tiles are 1.21 to 1.57 of Tungsten in the reference. The floor and the
 
 The remaining difference comes from the shape of the conductor Fresnel curve. For the backdrop's green channel, the exact Fresnel term is 0.296 at 80° incidence. Schlick's approximation gives 0.405 at 80°, even with the grazing value set to 0.578596. OpenPBR's metal model represents both effects: a specular weight that multiplies the whole Fresnel term, and an F82 tint that sets the reflectance at 82° incidence.
 
-### Open: realtime rough-metal reflections
+### Fixed: realtime reflections on rough metal were displaced
 
-In the top row of tiles, the realtime backdrop goes from 0.82 of Tungsten on the left to 1.19 on the right. The reference measures 1.00 to 1.01 on the same row. Diagonal streaks are visible across the realtime backdrop and floor. Tungsten has a bright reflection of the light behind the glass. In the realtime image this reflection is spread across the backdrop.
+Before this fix, the realtime backdrop tiles went from 0.80 of the reference path tracer on the left of the image to 1.31 on the right. Diagonal streaks crossed the backdrop and the floor.
+
+When one pixel covers at most 0.00125 radians, the realtime renderer traces lighting rays for one pixel of each cell of 2 x 2, 3 x 3 or 4 x 4 pixels. The traced position moves one pixel to the right in each frame and one row down after each row of the cell. The other pixels of the cell copy the lighting of the nearest traced pixel. The denoiser blends the new lighting of each traced pixel with the lighting stored in the previous frame, which is that pixel's history. A traced pixel was a copying pixel in the previous frame, and the denoiser read its history from the pixel it had copied. That pixel lay one pixel to the same side in every frame, so the history moved one pixel per frame across the image.
+
+Each copying pixel now also records the pixel that was traced in its own cell, and the denoiser reads the history from that pixel. It reads the copied pixel only when the cell's traced pixel has another material, lies on another plane or faces another direction. A second change applies to cells 2 or 4 pixels wide, where a copying pixel can be equally far from two traced pixels. It now copies the traced pixel of its own cell. The earlier rule always copied the pixel to the right or below, which moved a reflection 0.9 pixels left and up.
+
+The `coarse_shading_tests` GPU test renders the reflection of a square light on a rough metal floor with cells 2, 3 and 4 pixels wide. It measures the distance between the luminance-weighted centre of the denoised reflection and the centre of the reflection rendered without the denoiser, where every pixel traces its own rays. Each value is taken from the mean of 288 frames.
+
+| Cell width | Before, pixels (x, y) | After, pixels (x, y) |
+| ---: | ---: | ---: |
+| 2 | (-5.39, -2.88) | (-0.12, 0.12) |
+| 3 | (4.32, 1.19) | (-0.33, -0.11) |
+| 4 | (4.08, 0.21) | (-0.06, -0.03) |
+
+On Glass of Water the realtime tiles are now 0.93 to 1.09 of the reference, and 40 of 64 tiles are within 10% of Tungsten, where 21 were before. On the backdrop outside the glass, the standard deviation of one pixel's luminance over 60 frames fell from 15.6% to 12.5% of its mean. The median frame time at 1280 x 720 on an Apple M5 Max rose from 53.19 ms to 53.73 ms (240 frames per run, mean of three runs).
+
+### Open: realtime grain on rough metal
+
+The realtime backdrop and floor show grain 3 to 10 pixels wide that the reference does not have. On the backdrop outside the glass, the luminance of one realtime pixel varies over 60 frames with a standard deviation of 12.5% of its mean. In the 60-frame mean, the means of 4 x 4 pixel blocks deviate 6.0% from a Gaussian blur of 24 pixels. In the reference they deviate 4.5%. The opaque denoiser averages at most 32 unfiltered samples around each traced pixel in one frame and gives that frame a weight of at least 1/16 against the history.
+
+### Open: the realtime backdrop is too bright next to the floor
+
+The backdrop darkens toward the floor. In a reference render of the scene without the glass, water and ice, the mean luminance of columns 0 to 239 falls from 0.206 at row 200 to 0.075 at row 265. The realtime image is 16% to 20% brighter than the reference in rows 255 to 269 of these columns. The opaque denoiser averages the pixels inside a disc around each pixel. Next to the floor it rejects the part of the disc that lies on the floor, so the average holds only the brighter backdrop pixels above.
 
 ### Open: realtime glass, water and ice
 

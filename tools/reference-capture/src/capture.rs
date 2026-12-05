@@ -61,6 +61,9 @@ mod benchmark_tests;
 #[path = "caustic_bench_tests.rs"]
 mod caustic_bench_tests;
 #[cfg(test)]
+#[path = "coarse_shading_tests.rs"]
+mod coarse_shading_tests;
+#[cfg(test)]
 #[path = "kitchen_sun.rs"]
 mod kitchen_sun;
 #[cfg(test)]

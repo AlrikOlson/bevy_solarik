@@ -55,6 +55,9 @@ pub enum Subject {
     /// Two double-sided squares; the camera sees the front face of the left
     /// one and the back face of the right one.
     TwoSided,
+    /// A rough metal floor that reflects one square emitter, seen with the
+    /// vertical field of view `GLOSSY_FLOOR_FOVS[index]`.
+    GlossyFloor(usize),
 }
 
 /// A camera pose with its vertical field of view and near plane.
@@ -69,6 +72,7 @@ impl Subject {
         match self {
             Self::Calibration => "calibration",
             Self::TwoSided => "two-sided",
+            Self::GlossyFloor(_) => "glossy-floor",
             Self::Arcade => "arcade",
             Self::Desk => "desk",
             Self::Vanity => "vanity",
@@ -128,6 +132,11 @@ impl Subject {
             Self::CausticBench(_) => caustic_bench::SPEC.camera(),
             Self::ShadowEdge(case) => shadow_edge::camera(case),
             Self::Calibration | Self::TwoSided => (Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO, 45.0),
+            Self::GlossyFloor(index) => (
+                Vec3::new(0.0, 4.0, 4.0),
+                Vec3::ZERO,
+                GLOSSY_FLOOR_FOVS[index],
+            ),
             Self::Actor | Self::ActorBaked => actor::camera(),
             Self::Kitchen | Self::KitchenPanes | Self::KitchenCounter => kitchen::camera(0.0),
             Self::Desk => (Vec3::new(1.85, 1.55, 3.25), Vec3::new(0.0, 0.74, 0.0), 35.0),
@@ -262,6 +271,7 @@ pub fn setup(world: &mut World, subject: Subject) -> Result<usize> {
         }
         Subject::Desk => desk(world)?,
         Subject::TwoSided => two_sided(world)?,
+        Subject::GlossyFloor(_) => glossy_floor(world)?,
         Subject::Arcade => arcade::setup(world)?,
         Subject::Actor | Subject::ActorBaked => {
             actor::setup(world, (subject == Subject::ActorBaked).then_some(120))?
@@ -336,6 +346,39 @@ fn two_sided(world: &mut World) -> Result<()> {
     place(
         world,
         &mesh,
+        &light,
+        Transform::from_translation(position).looking_at(2.0 * position, Vec3::Y),
+    );
+    Ok(())
+}
+
+/// Vertical fields of view, in degrees, of the `GlossyFloor` camera. At 360
+/// image rows the realtime renderer traces lighting rays at one pixel of each
+/// 2 x 2, 3 x 3 and 4 x 4 pixel cell for these three values, in this order;
+/// a unit test of `lighting_cell_width` in `bevy_solarik` checks these widths.
+pub const GLOSSY_FLOOR_FOVS: [f32; 3] = [24.0, 19.0, 16.0];
+
+/// An 8 m square metal floor at y = 0 with GGX alpha 0.04, and a 0.4 m
+/// square emitter at (0, 4, -4) that faces the origin. The camera at
+/// (0, 4, 4) looks at the origin, so the emitter's reflection is centred in
+/// the image and the emitter itself is outside the image.
+fn glossy_floor(world: &mut World) -> Result<()> {
+    let floor = ray_mesh(world, Mesh::from(Rectangle::new(8.0, 8.0)))?;
+    let metal = material(world, [0.8, 0.8, 0.8], 0.2, 1.0);
+    place(
+        world,
+        &floor,
+        &metal,
+        Transform::from_rotation(Quat::from_rotation_x(-PI / 2.0)),
+    );
+    let panel = ray_mesh(world, Mesh::from(Rectangle::new(0.4, 0.4)))?;
+    let light = emissive(world, [50.0, 50.0, 50.0]);
+    let position = Vec3::new(0.0, 4.0, -4.0);
+    // `looking_at` turns local -z toward its target, so the emitting +z face
+    // points at the origin.
+    place(
+        world,
+        &panel,
         &light,
         Transform::from_translation(position).looking_at(2.0 * position, Vec3::Y),
     );

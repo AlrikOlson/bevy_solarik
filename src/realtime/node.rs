@@ -1598,10 +1598,10 @@ pub fn solarik_lighting<const PRIMARY: bool>(
                 confidence: &s.light_change.confidence,
                 flags: shading_flags
                     | confidence_flag
-                    | ((render_frame & 1) << 8)
                     // Parallel rays retain their native filter footprint.
                     | (if sampling.is_some() { rate } else { 1 } << 16)
                     | (u32::from(mirror_pass.is_some()) << 27),
+                render_frame,
                 view: view_uniforms_binding,
                 previous: previous_view_uniforms_binding,
                 offsets: [

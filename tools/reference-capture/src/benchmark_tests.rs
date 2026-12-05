@@ -40,18 +40,19 @@ fn tungsten(index: usize) -> Result<(UVec2, Vec<[f32; 4]>)> {
     Ok((UVec2::new(w as u32, h as u32), out))
 }
 
-/// Ratios of mean luminance, Solarik over Tungsten: the whole image, and each
-/// tile whose Tungsten mean is at least 5% of the image mean.
+/// Ratios of the mean luminance of an image to that of a base image: the
+/// whole image, and each tile whose base mean is at least 5% of the base
+/// image's mean.
 struct Comparison {
     whole: f64,
     tiles: Vec<(usize, usize, f64)>,
 }
 
 impl Comparison {
-    fn new(image: &[[f32; 4]], tungsten: &[[f32; 4]], size: UVec2) -> Self {
+    fn new(image: &[[f32; 4]], base: &[[f32; 4]], size: UVec2) -> Self {
         let (w, h) = (size.x as usize, size.y as usize);
         let a: Vec<f64> = image.iter().map(luminance).collect();
-        let b: Vec<f64> = tungsten.iter().map(luminance).collect();
+        let b: Vec<f64> = base.iter().map(luminance).collect();
         let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
         let image_mean = mean(&b);
         let mut tiles = Vec::new();
@@ -91,7 +92,8 @@ impl Comparison {
             .count()
     }
 
-    /// The tile ratios as rows of text; `-` marks a tile below 5% of the image mean.
+    /// The tile ratios as rows of text; `-` marks a tile whose base mean is
+    /// below 5% of the base image's mean.
     fn grid(&self) -> String {
         let mut text = String::new();
         for ty in 0..TILES {
@@ -106,10 +108,10 @@ impl Comparison {
         text
     }
 
-    fn report(&self, name: &str, tolerance: f64) -> String {
+    fn report(&self, name: &str, base: &str, tolerance: f64) -> String {
         let (x, y, ratio) = self.worst();
         format!(
-            "{name}: whole image {:.3} of Tungsten; {} of {} tiles within {:.0}%; worst tile ({x}, {y}) {ratio:.3}",
+            "{name}: whole image {:.3} of {base}; {} of {} tiles within {:.0}%; worst tile ({x}, {y}) {ratio:.3}",
             self.whole,
             self.within(tolerance),
             self.tiles.len(),
@@ -166,8 +168,20 @@ fn realtime(index: usize, size: UVec2) -> Result<(Vec<[f32; 4]>, Vec<String>)> {
     Ok((sum, notes))
 }
 
-/// Renders scene `id` in both renderers and returns the two comparisons.
-fn compare_with_tungsten(id: &str, samples: u32) -> Result<(Comparison, Comparison, Vec<String>)> {
+/// The comparisons of one scene.
+struct Comparisons {
+    /// The reference path tracer against Tungsten.
+    reference: Comparison,
+    /// The realtime renderer against Tungsten.
+    realtime: Comparison,
+    /// The realtime renderer against the reference path tracer.
+    realtime_to_reference: Comparison,
+    /// What the importer skipped or approximated.
+    notes: Vec<String>,
+}
+
+/// Renders scene `id` in both renderers and compares the images.
+fn compare(id: &str, samples: u32) -> Result<Comparisons> {
     let index = scene::benchmark::index(id).ok_or("scene missing from benchmark/scenes.json")?;
     let (size, tungsten) = tungsten(index)?;
     let reference = reference(index, size, samples)?;
@@ -190,28 +204,39 @@ fn compare_with_tungsten(id: &str, samples: u32) -> Result<(Comparison, Comparis
             &tungsten,
         )?;
     }
-    Ok((
-        Comparison::new(&reference, &tungsten, size),
-        Comparison::new(&realtime, &tungsten, size),
+    Ok(Comparisons {
+        reference: Comparison::new(&reference, &tungsten, size),
+        realtime: Comparison::new(&realtime, &tungsten, size),
+        realtime_to_reference: Comparison::new(&realtime, &reference, size),
         notes,
-    ))
+    })
 }
 
 /// A glass with water and three ice cubes holding air bubbles, on a rough
 /// metal floor in front of a rough metal backdrop, lit by one rectangular
-/// light above and behind the camera. This test measures and prints; it
-/// asserts only that both images exist. Its known differences from Tungsten,
-/// listed in `docs/benchmark-scenes.md`, are open renderer tasks, and each
-/// task adds its own tolerance assertion here when it closes the difference.
+/// light above and behind the camera. The test prints the three comparisons.
+/// It asserts that every realtime tile is within 10% of the same tile of the
+/// reference path tracer. The known differences from Tungsten, listed in
+/// `docs/benchmark-scenes.md`, are open renderer tasks, and each task adds
+/// its own tolerance assertion here when it closes its difference.
 #[test]
 #[ignore = "needs the fetched scene; renders 4,096 reference samples per pixel at 640 x 360"]
 fn glass_of_water_against_tungsten() -> Result<()> {
-    let (reference, realtime, notes) = compare_with_tungsten("glass-of-water", 4096)?;
-    eprintln!("Importer notes: {notes:?}");
-    eprintln!("{}", reference.report("Reference", 0.05));
-    eprint!("{}", reference.grid());
-    eprintln!("{}", realtime.report("Realtime", 0.10));
-    eprint!("{}", realtime.grid());
-    assert!(reference.whole.is_finite() && realtime.whole.is_finite());
+    let result = compare("glass-of-water", 4096)?;
+    eprintln!("Importer notes: {:?}", result.notes);
+    eprintln!("{}", result.reference.report("Reference", "Tungsten", 0.05));
+    eprint!("{}", result.reference.grid());
+    eprintln!("{}", result.realtime.report("Realtime", "Tungsten", 0.10));
+    eprint!("{}", result.realtime.grid());
+    let to_reference = &result.realtime_to_reference;
+    eprintln!("{}", to_reference.report("Realtime", "the reference", 0.10));
+    eprint!("{}", to_reference.grid());
+    assert!(result.reference.whole.is_finite() && result.realtime.whole.is_finite());
+    let (x, y, ratio) = to_reference.worst();
+    assert_eq!(
+        to_reference.within(0.10),
+        to_reference.tiles.len(),
+        "realtime tile ({x}, {y}) is {ratio:.3} of the reference path tracer's"
+    );
     Ok(())
 }

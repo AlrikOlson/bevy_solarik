@@ -1,6 +1,6 @@
 import bevy_solarik::realtime::history_confidence::{HISTORY_CONFIDENCE, history_confidence};
 import bevy_solarik::realtime::mirror_motion::{MIRROR_DEPTH, MIRROR_READY, MIRROR_PRIOR_DEPTH};
-import bevy_solarik::realtime::opaque_sampling::{RESOLVED_MIRROR, NO_SCATTERING_SAMPLE, SPATIAL_MIRROR};
+import bevy_solarik::realtime::opaque_sampling::{RESOLVED_MIRROR, NO_SCATTERING_SAMPLE, SPATIAL_MIRROR, shaded_offset};
 import bevy_solarik::realtime::camera_visibility::{hides_raster, HAS_CAMERA_HITS};
 import bevy_pbr::deferred::types::unpack_24bit_normal;
 import bevy_pbr::render::rgb9e5::rgb9e5_to_vec3_;
@@ -24,11 +24,26 @@ import bevy_solarik::realtime::gbuffer_utils::{reconstruct_world_position, camer
 @group(0) @binding(12) var<uniform> sky_revisions: vec2u;
 // History confidence per 3 x 3 pixel block; valid when flags hold HISTORY_CONFIDENCE.
 @group(0) @binding(13) var light_confidence: texture_2d<f32>;
-var<immediate> flags: u32;
+struct FilterConstants { flags: u32, render_frame: u32 }
+var<immediate> settings: FilterConstants;
 
 fn donor(pixel: vec2u) -> u32 {
-    if (flags & 0x20000000u) == 0u { return 0u; }
+    if (settings.flags & 0x20000000u) == 0u { return 0u; }
     return textureLoad(samples, pixel, 0).x;
+}
+
+// Width in pixels of the cells that share one lighting sample; 1 when every
+// pixel traces its own rays.
+fn cell_width() -> u32 { return max(1u, (settings.flags >> 16u) & 7u); }
+
+// Address (1 + x + y * width) of the pixel in `pixel`'s cell that traces its
+// own lighting rays this frame, or 0 when cells are one pixel wide.
+fn cell_sample(pixel: vec2u) -> u32 {
+    let width = cell_width();
+    if width < 2u { return 0u; }
+    let size = textureDimensions(signal);
+    let shaded = min(pixel / width * width + shaded_offset(settings.render_frame, width), size - 1u);
+    return 1u + shaded.x + shaded.y * size.x;
 }
 
 fn source_pixel(address: u32, width: u32) -> vec2u {
@@ -37,7 +52,7 @@ fn source_pixel(address: u32, width: u32) -> vec2u {
 }
 
 fn hidden(pixel: vec2u) -> bool {
-    if (flags & HAS_CAMERA_HITS) == 0u { return false; }
+    if (settings.flags & HAS_CAMERA_HITS) == 0u { return false; }
     return hides_raster(textureLoad(camera_hits, pixel, 0));
 }
 
@@ -151,7 +166,7 @@ fn filter_mirror(id: vec2u, surface: vec4u, raw: vec3f) {
     var color = sum / weight;
     var count = 1.0;
     let q = vec2i(round(vec2f(id) - vec2f(size) * unpack2x16float(g.z)));
-    if (flags & 3u) != 0u && sky_revisions.x == sky_revisions.y && all(q >= vec2i(0)) && all(q < size) {
+    if (settings.flags & 3u) != 0u && sky_revisions.x == sky_revisions.y && all(q >= vec2i(0)) && all(q < size) {
         let old = textureLoad(previous_guides, q, 0);
         let expected = bitcast<f32>(g.w & MIRROR_PRIOR_DEPTH);
         let old_depth = bitcast<f32>(old.x & ~MIRROR_DEPTH);
@@ -166,6 +181,39 @@ fn filter_mirror(id: vec2u, surface: vec4u, raw: vec3f) {
     textureStore(signal, id, vec4f(color, count));
 }
 
+// The surface point whose lighting history is looked up.
+struct Receiver {
+    position: vec3f,
+    wo: vec3f,
+    normal: vec3f,
+    plane_normal: vec3f,
+    key: u32,
+    slope: f32,
+    plane_tolerance: f32,
+    // Largest accepted world-space distance to the previous sample.
+    reach: f32,
+}
+
+struct Prior {
+    signal: vec4f,
+    moments: vec2f,
+}
+
+// The filtered lighting and luminance moments that pixel `q` stored in the
+// previous frame, when that pixel traced the receiver's surface within
+// `reach` of the receiver. All values are zero otherwise.
+fn prior_at(q: vec2u, receiver: Receiver, size: vec2f) -> Prior {
+    let guide = textureLoad(previous_guides, q, 0);
+    let saved = textureLoad(previous_signal, q, 0);
+    if guide.x == 0u || (guide.x & MIRROR_DEPTH) != 0u || guide.y != receiver.key || saved.a < 1.0 { return Prior(); }
+    let point = reconstruct_world_position(q, bitcast<f32>(guide.x), size, previous.world_from_clip);
+    let wo = camera_outgoing(point, previous.view_from_world, previous.clip_from_view);
+    let angle = length(wo - receiver.wo) + 2.0 * length(normal_of(guide.z) - receiver.normal);
+    if abs(dot(point - receiver.position, receiver.plane_normal)) > receiver.plane_tolerance
+        || length(point - receiver.position) > receiver.reach || angle >= 0.5 * receiver.slope { return Prior(); }
+    return Prior(saved, unpack2x16float(guide.w));
+}
+
 @compute @workgroup_size(8, 8)
 fn reconstruct(@builtin(global_invocation_id) id: vec3u) {
     let size = vec2f(textureDimensions(signal));
@@ -174,7 +222,9 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3u) {
     if address == RESOLVED_MIRROR { return; }
     if address == NO_SCATTERING_SAMPLE || (address != 0u && address < SPATIAL_MIRROR) {
         textureStore(signal, id.xy, vec4f(0.0));
-        let old = select(vec4u(0u, address, 0xffffffffu, 0u), vec4u(0u), address == NO_SCATTERING_SAMPLE);
+        // A pixel that copies its lighting records the address of the pixel
+        // it copied and the address of the pixel traced in its own cell.
+        let old = select(vec4u(0u, address, 0xffffffffu, cell_sample(id.xy)), vec4u(0u), address == NO_SCATTERING_SAMPLE);
         textureStore(guides, id.xy, old);
         return;
     }
@@ -183,7 +233,7 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3u) {
     let depth = textureLoad(depths, pixel, 0);
     let surface = textureLoad(surfaces, pixel, 0);
     let measured = textureLoad(hdr, pixel).rgb / view.exposure;
-    if (flags & 0x08000000u) != 0u && depth > 0.0 && !hidden(id.xy) && mirror_pixel(surface) {
+    if (settings.flags & 0x08000000u) != 0u && depth > 0.0 && !hidden(id.xy) && mirror_pixel(surface) {
         filter_mirror(id.xy, surface, measured);
         return;
     }
@@ -196,10 +246,10 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3u) {
     // to the measured confidence of this pixel. A pixel below 0.5 filters with
     // the radius of a new history.
     let lighting_kept = select(1.0, history_confidence(light_confidence, id.xy),
-        (flags & HISTORY_CONFIDENCE) != 0u);
-    let established = (flags & 1u) != 0u && sky_revisions.x == sky_revisions.y;
+        (settings.flags & HISTORY_CONFIDENCE) != 0u);
+    let established = (settings.flags & 1u) != 0u && sky_revisions.x == sky_revisions.y;
     let settled = established && lighting_kept >= 0.5;
-    let spacing = f32(max(1u, (flags >> 16u) & 7u));
+    let spacing = f32(cell_width());
     let radius = min(spacing * select(28.0, 14.0, settled),
         select(0.18, 0.125, settled) * slope * abs(view.clip_from_view[1][1]) * size.y);
     // No primary surface guides exist for sky. Emission and sharp reflections
@@ -219,37 +269,38 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3u) {
     let rotation = mat2x2f(footprint.axis, vec2f(-footprint.axis.y, footprint.axis.x));
     let key = material_key(surface);
     let luminance = log_luma(raw);
-    var history = vec4f(0.0);
-    var old_moments = vec2f(0.0);
+    var prior: Prior;
     if established {
-        var q = vec2i(round(vec2f(id.xy) - size * textureLoad(motion, pixel, 0).xy));
+        let q = vec2i(round(vec2f(id.xy) - size * textureLoad(motion, pixel, 0).xy));
         if all(q >= vec2i(0)) && all(q < vec2i(size)) {
-            var guide = textureLoad(previous_guides, q, 0);
+            let pixel_span = max(1e-6, 2.0 * abs((view.clip_from_world * vec4f(position,1.0)).w)
+                / (size.y * abs(view.clip_from_view[1][1])));
+            let receiver = Receiver(position, wo, normal, footprint.plane_normal, key, slope, plane_tolerance,
+                (2.0 + spacing) * pixel_span / max(abs(dot(wo,normal)),0.1));
+            let guide = textureLoad(previous_guides, q, 0);
             if guide.x == 0u && guide.y != 0u && guide.z == 0xffffffffu {
-                q = vec2i(source_pixel(guide.y, u32(size.x)));
-                guide = textureLoad(previous_guides, q, 0);
-            }
-            let saved = textureLoad(previous_signal, q, 0);
-            if guide.x != 0u && (guide.x & MIRROR_DEPTH) == 0u && guide.y == key && saved.a >= 1.0 {
-                let old_point = reconstruct_world_position(vec2u(q), bitcast<f32>(guide.x), size, previous.world_from_clip);
-                let old_wo = camera_outgoing(old_point, previous.view_from_world, previous.clip_from_view);
-                let angle = length(old_wo - wo) + 2.0 * length(normal_of(guide.z) - normal);
-                let pixel_span = max(1e-6, 2.0 * abs((view.clip_from_world * vec4f(position,1.0)).w)
-                    / (size.y * abs(view.clip_from_view[1][1])));
-                if abs(dot(old_point - position, footprint.plane_normal)) <= plane_tolerance
-                    && length(old_point-position) <= (2.0 + spacing) * pixel_span / max(abs(dot(wo,normal)),0.1) && angle < 0.5 * slope {
-                    history = saved;
-                    old_moments = unpack2x16float(guide.w);
-                }
+                // This pixel copied its lighting in the previous frame. Its
+                // history is read from the pixel that was traced in its own
+                // cell, so a pixel at rest reads the same cell every frame.
+                // The copied pixel lies one pixel to the same side in every
+                // frame; reading it moved the history one pixel per frame
+                // and a reflection 4 to 6 pixels. It is read only where the
+                // cell's traced pixel fails the surface checks.
+                if guide.w != 0u { prior = prior_at(source_pixel(guide.w, u32(size.x)), receiver, size); }
+                if prior.signal.a == 0.0 { prior = prior_at(source_pixel(guide.y, u32(size.x)), receiver, size); }
+            } else {
+                prior = prior_at(vec2u(q), receiver, size);
             }
         }
     }
+    let history = prior.signal;
+    let old_moments = prior.moments;
     let old_variance = max(old_moments.y - old_moments.x * old_moments.x, 0.0);
     // Split the same 32 positions across two frames only for a converged, compatible receiver.
     // A new surface or a lighting change draws the entire footprint.
     let interleaved = spacing >= 3.0 && history.a >= 4.0
         && abs(luminance - old_moments.x) <= max(0.02, 3.0 * sqrt(old_variance));
-    let first = select(0u, (flags >> 8u) & 1u, interleaved);
+    let first = select(0u, settings.render_frame & 1u, interleaved);
     let stride = select(1u, 2u, interleaved);
     var moments = vec2f(luminance, luminance * luminance);
     var sum = raw;

@@ -311,7 +311,7 @@ impl Pipelines {
                 label: Some(entry.into()),
                 layout: vec![layout.clone()],
                 shader: shader.clone(),
-                immediate_size: 4,
+                immediate_size: 8,
                 entry_point: Some(entry.into()),
                 ..Default::default()
             })
@@ -368,7 +368,10 @@ impl Pipelines {
         for pipeline in pipelines {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &bind, &inputs.offsets);
-            pass.set_immediates(0, bytemuck::bytes_of(&history_valid));
+            pass.set_immediates(
+                0,
+                bytemuck::cast_slice(&[history_valid, inputs.render_frame]),
+            );
             pass.dispatch_workgroups(history.size.x.div_ceil(8), history.size.y.div_ceil(8), 1);
         }
     }
@@ -386,10 +389,46 @@ pub(super) struct Inputs<'a> {
     /// `light_change::HISTORY_CONFIDENCE`.
     pub confidence: &'a TextureView,
     pub flags: u32,
+    /// Frame counter that selects the shaded pixel of each lighting cell.
+    pub render_frame: u32,
     pub view: BindingResource<'a>,
     pub previous: BindingResource<'a>,
     pub offsets: [u32; 2],
     pub frame: u32,
     pub reset: bool,
     pub mirror_motion: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lighting_cell_width;
+    use bevy_camera::{CameraProjection, OrthographicProjection, PerspectiveProjection};
+    use bevy_math::Mat4;
+
+    fn perspective(vertical_degrees: f32) -> Mat4 {
+        PerspectiveProjection {
+            fov: vertical_degrees.to_radians(),
+            aspect_ratio: 16.0 / 9.0,
+            ..Default::default()
+        }
+        .get_clip_from_view()
+    }
+
+    /// One pixel covers 2 tan(field of view / 2) / rows radians. The three
+    /// narrow fields of view are those of the reference tool's glossy floor
+    /// test, which needs cells 2, 3 and 4 pixels wide.
+    #[test]
+    fn a_smaller_angle_per_pixel_widens_the_lighting_cell() {
+        assert_eq!(lighting_cell_width(perspective(45.0), 360), 1);
+        assert_eq!(lighting_cell_width(perspective(24.0), 360), 2);
+        assert_eq!(lighting_cell_width(perspective(19.0), 360), 3);
+        assert_eq!(lighting_cell_width(perspective(16.0), 360), 4);
+        assert_eq!(lighting_cell_width(perspective(45.0), 1080), 4);
+    }
+
+    #[test]
+    fn a_parallel_camera_keeps_one_pixel_cells() {
+        let projection = OrthographicProjection::default_3d().get_clip_from_view();
+        assert_eq!(lighting_cell_width(projection, 2160), 1);
+    }
 }

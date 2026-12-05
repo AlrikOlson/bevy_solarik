@@ -106,12 +106,26 @@ fn compatible(pixel: vec2u, anchor: vec2u) -> bool {
     return distance(point, plane_point) * incidence <= tolerance;
 }
 
+// Offset, inside each stride x stride pixel cell, of the pixel that traces
+// its own lighting rays in frame `render_frame`. The offset visits every pixel
+// of the cell once in stride * stride frames. The denoiser calls this with the
+// same frame number to find the traced pixel of a cell.
+fn shaded_offset(render_frame: u32, stride: u32) -> vec2u {
+    return vec2u(render_frame, render_frame / stride) % stride;
+}
+
 fn coarse_source(pixel: vec2u, stride: u32, phase: vec2u, size: vec2u) -> u32 {
     let own = min(pixel / stride * stride + phase, size - 1u);
     if all(pixel == own) { return 0u; }
     let last_cell = (size - 1u) / stride;
-    let near_cell = vec2u(clamp((vec2i(pixel) - vec2i(phase) + i32(stride / 2u)) / i32(stride),
-        vec2i(0), vec2i(last_cell)));
+    // The adjacent cell's traced pixel is nearer when this cell's is more than
+    // half a cell away. At exactly half a cell, which occurs in cells of even
+    // width, this cell's pixel is used: it lies to the left in some frames and
+    // to the right in others. Always using the adjacent cell's pixel at half a
+    // cell moved a reflection 0.9 pixels left and up in 2- and 4-pixel cells.
+    let away = vec2i(pixel) - vec2i(pixel / stride * stride + phase);
+    let step = select(vec2i(0), sign(away), 2 * abs(away) > vec2i(i32(stride)));
+    let near_cell = vec2u(clamp(vec2i(pixel / stride) + step, vec2i(0), vec2i(last_cell)));
     let nearest = min(near_cell * stride + phase, size - 1u);
     if compatible(pixel, nearest) { return 1u + nearest.x + nearest.y * size.x; }
     if any(nearest != own) && compatible(pixel, own) { return 1u + own.x + own.y * size.x; }
@@ -189,7 +203,7 @@ fn classify_samples(@builtin(global_invocation_id) id: vec3u, @builtin(local_inv
     workgroupBarrier();
     let size = vec2u(view.main_pass_viewport.zw);
     let stride = max(1u, constants.reset & 7u);
-    let phase = vec2u(constants.render_frame, constants.render_frame / stride) % stride;
+    let phase = shaded_offset(constants.render_frame, stride);
     let address = classify(id.xy, size, stride, phase);
     if address == 0u {
         receivers[atomicAdd(&count, 1u)] = 1u + id.x + id.y * size.x;
