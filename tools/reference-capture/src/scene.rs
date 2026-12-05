@@ -153,8 +153,10 @@ impl Subject {
     }
 }
 
-/// A cubemap of `size` x `size` texels per face holding `radiance(direction)`,
-/// in the face order and orientation of a cube texture view.
+/// A cubemap of `size` x `size` texels per face for `SolarikSkyLight`. Each
+/// texel holds `radiance(direction)` for the world direction that the
+/// renderer's sky lookup maps to it. Values above the largest 16-bit float,
+/// 65,504, are stored as 65,504.
 pub fn cubemap(size: u32, radiance: impl Fn(Vec3) -> Vec3) -> Image {
     let mut bytes = Vec::with_capacity((size * size * 6 * 8) as usize);
     for face in 0..6 {
@@ -171,8 +173,12 @@ pub fn cubemap(size: u32, radiance: impl Fn(Vec3) -> Vec3) -> Image {
                     _ => Vec3::new(-u, -v, -1.0),
                 }
                 .normalize();
-                for value in radiance(direction).extend(1.0).to_array() {
-                    bytes.extend_from_slice(&half::f16::from_f32(value).to_le_bytes());
+                // A cube texture is left-handed: the renderer looks up the
+                // world direction (x, y, z) at the cube direction (x, y, -z).
+                let world = direction * Vec3::new(1.0, 1.0, -1.0);
+                for value in radiance(world).extend(1.0).to_array() {
+                    let stored = half::f16::from_f32(value.min(half::f16::MAX.to_f32()));
+                    bytes.extend_from_slice(&stored.to_le_bytes());
                 }
             }
         }
@@ -621,4 +627,43 @@ fn desk(world: &mut World) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The RGB value of the only texel of `face` in a cubemap of size 1.
+    fn texel(image: &Image, face: usize) -> Vec3 {
+        let data = image.data.as_ref().expect("a cubemap holds its texels");
+        let value = |channel: usize| {
+            let at = face * 8 + 2 * channel;
+            half::f16::from_le_bytes([data[at], data[at + 1]]).to_f32()
+        };
+        Vec3::new(value(0), value(1), value(2))
+    }
+
+    #[test]
+    fn a_cubemap_texel_holds_the_radiance_of_its_world_direction() {
+        let cube = cubemap(1, |direction| direction * 0.5 + 0.5);
+        // The cube faces are +x, -x, +y, -y, +z, -z. The sky lookup reads the
+        // world direction (x, y, z) at the cube direction (x, y, -z).
+        let world = [
+            Vec3::X,
+            Vec3::NEG_X,
+            Vec3::Y,
+            Vec3::NEG_Y,
+            Vec3::NEG_Z,
+            Vec3::Z,
+        ];
+        for (face, direction) in world.into_iter().enumerate() {
+            assert_eq!(texel(&cube, face), direction * 0.5 + 0.5, "face {face}");
+        }
+    }
+
+    #[test]
+    fn a_cubemap_stores_radiance_above_the_half_float_range_as_65504() {
+        let cube = cubemap(1, |_| Vec3::new(174_122.0, 1.0, 0.0));
+        assert_eq!(texel(&cube, 0), Vec3::new(65_504.0, 1.0, 0.0));
+    }
 }

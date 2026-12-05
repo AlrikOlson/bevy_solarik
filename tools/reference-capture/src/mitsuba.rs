@@ -667,14 +667,25 @@ impl<'a, 'input> Reader<'a, 'input> {
         };
         let surface = match self.inner_bsdf(node) {
             Some(bsdf) => self.surface(bsdf)?,
-            None => Surface {
-                bsdf: Bsdf::Diffuse {
-                    reflectance: Texture::grey(0.5),
-                },
-                two_sided: false,
-                opacity: None,
-                bump: None,
-            },
+            None => {
+                let unknown = node
+                    .children()
+                    .filter(|c| c.is_element() && c.tag_name().name() == "ref")
+                    .filter(|c| c.attribute("name").is_none())
+                    .filter_map(|c| c.attribute("id"))
+                    .find(|id| !self.named.contains_key(id));
+                if let Some(unknown) = unknown {
+                    return Err(format!("shape {id:?} refers to the unknown id {unknown:?}").into());
+                }
+                Surface {
+                    bsdf: Bsdf::Diffuse {
+                        reflectance: Texture::grey(0.5),
+                    },
+                    two_sided: false,
+                    opacity: None,
+                    bump: None,
+                }
+            }
         };
         let mut emission = None;
         let mut interior = None;
@@ -905,12 +916,15 @@ pub fn parse(xml: &str, directory: &Path) -> Result<Scene> {
                 .ok_or("<default> without a value")?;
             reader.defaults.insert(name.to_owned(), value.to_owned());
         }
-        // Shapes may reuse the id of their BSDF, so only the elements that a
-        // <ref> can name are indexed.
-        if let Some(id) = child.attribute("id")
-            && matches!(child.tag_name().name(), "bsdf" | "texture" | "medium")
+    }
+    // Shapes may reuse the id of their BSDF, so only the elements that a
+    // <ref> can name are indexed. An id can sit on a nested element: the
+    // exporter writes a bump map as an unnamed wrapper around the named BSDF.
+    for element in root.descendants().filter(Node::is_element) {
+        if let Some(id) = element.attribute("id")
+            && matches!(element.tag_name().name(), "bsdf" | "texture" | "medium")
         {
-            reader.named.insert(id, child);
+            reader.named.insert(id, element);
         }
     }
     let sensor = root
@@ -1082,6 +1096,40 @@ mod tests {
         let camera = scene.camera.to_world;
         assert!((camera.z_axis.truncate() - Vec3::NEG_Z).length() < 1e-6);
         assert!((camera.x_axis.truncate() - Vec3::NEG_X).length() < 1e-6);
+    }
+
+    #[test]
+    fn a_shape_can_refer_to_a_bsdf_named_inside_an_unnamed_wrapper() {
+        let xml = r#"<scene version="3.0.0">
+            <sensor type="perspective"><float name="fov" value="40"/></sensor>
+            <bsdf type="bumpmap">
+                <texture name="map" type="checkerboard"/>
+                <bsdf type="twosided" id="Floor"><bsdf type="diffuse"><rgb name="reflectance" value="0.1 0.2 0.3"/></bsdf></bsdf>
+            </bsdf>
+            <shape type="cube"><ref id="Floor"/></shape>
+        </scene>"#;
+        let scene = parse(xml, Path::new(".")).unwrap();
+        let surface = &scene.shapes[0].surface;
+        assert_eq!(
+            surface.bsdf,
+            Bsdf::Diffuse {
+                reflectance: Texture::Rgb(Vec3::new(0.1, 0.2, 0.3))
+            }
+        );
+        assert!(surface.two_sided);
+        // The reference names the inner BSDF, so the wrapper's bump map does
+        // not apply to the shape.
+        assert!(surface.bump.is_none());
+    }
+
+    #[test]
+    fn a_shape_that_refers_to_an_unknown_id_is_an_error() {
+        let xml = r#"<scene version="3.0.0">
+            <sensor type="perspective"><float name="fov" value="40"/></sensor>
+            <shape type="cube" id="Box"><ref id="Missing"/></shape>
+        </scene>"#;
+        let error = parse(xml, Path::new(".")).unwrap_err().to_string();
+        assert_eq!(error, r#"shape "Box" refers to the unknown id "Missing""#);
     }
 
     #[test]

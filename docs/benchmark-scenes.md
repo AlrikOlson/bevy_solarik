@@ -1,6 +1,6 @@
 # Compare Solarik with Tungsten on CC0 benchmark scenes
 
-Solarik's reference path tracer and its realtime renderer can render 19 standard scenes from Benedikt Bitterli's [Rendering Resources](https://benedikt-bitterli.me/resources/). Each scene archive includes an image rendered by the Tungsten path tracer. The benchmark test compares both Solarik renderers with that image, tile by tile.
+Solarik's reference path tracer and its realtime renderer can render 17 of the 19 standard scenes from Benedikt Bitterli's [Rendering Resources](https://benedikt-bitterli.me/resources/). Each scene archive includes an image rendered by the Tungsten path tracer. The benchmark tests compare both Solarik renderers with that image, tile by tile. The [survey](#survey-of-all-scenes) lists the result and the cause of each difference for every scene.
 
 ![Glass of Water: Tungsten, Solarik reference path tracer at 4,096 samples per pixel, Solarik realtime mean of 60 frames](images/guides/benchmark-glass-of-water.jpg)
 
@@ -21,20 +21,20 @@ Set `SOLARIK_BENCHMARK_SCENES` to read the scenes from another directory.
 |---|---|---|---:|---|
 | `glass-of-water` | Glass of Water | aXel | 17 | Air bubbles in ice become cavities of index 1. Conductor `specular_reflectance` maps onto F0 only. |
 | `water-caustic` | Water Caustic | Benedikt Bitterli | 10 | |
-| `volumetric-caustic` | Volumetric Caustic | Benedikt Bitterli | 8 | |
+| `volumetric-caustic` | Volumetric Caustic | Benedikt Bitterli | 8 | The interior medium is skipped. The cube with a `null` BSDF that bounds the medium is skipped. |
 | `cornell-box` | Cornell Box | Benedikt Bitterli | 8 | |
 | `veach-mis` | Veach, MIS | Benedikt Bitterli | 9 | Beckmann becomes GGX. Conductor `specular_reflectance` maps onto F0 only. |
 | `veach-bidir` | Veach, Bidir Room | Benedikt Bitterli | 14 | Beckmann becomes GGX. |
 | `veach-ajar` | Veach, Ajar | Benedikt Bitterli | 22 | Beckmann becomes GGX. A textured `specular_reflectance` becomes 1. |
 | `material-testball` | Material Test Ball | Benedikt Bitterli | 4 | The `coating` BSDF becomes grey diffuse. |
 | `teapot` | Utah Teapot | Benedikt Bitterli | 3 | |
-| `teapot-full` | Utah Teapot (full) | Benedikt Bitterli | 5 | Exterior media are skipped. |
+| `teapot-full` | Utah Teapot (full) | Benedikt Bitterli | 5 | Interior and exterior media are skipped. |
 | `bathroom` | Contemporary Bathroom | Mareck | 856 | Conductor `specular_reflectance` maps onto F0 only. |
 | `bedroom` | Bedroom | SlykDrako | 72 | Beckmann becomes GGX. Conductor `specular_reflectance` maps onto F0 only. |
 | `lamp` | Little Lamp | UP3D | 51 | Conductor `specular_reflectance` maps onto F0 only. |
 | `car` | Old vintage car | piopis | 48 | |
 | `car2` | Pontiac GTO 67 | thecali | 63 | |
-| `house` | Victorian Style House | MrChimp2313 | 272 | |
+| `house` | Victorian Style House | MrChimp2313 | 272 | 7 environment map pixels above 65,504 are stored as 65,504. |
 | `spaceship` | 4060.b Spaceship | thecali | 91 | Beckmann becomes GGX. Conductor `specular_reflectance` maps onto F0 only. |
 | `hair-curl` | Hair Curls | Benedikt Bitterli | 0 | Hair curves and the `sunsky` emitter are skipped. |
 | `furball` | Fur Ball | Benedikt Bitterli | 0 | Hair curves and the `sunsky` emitter are skipped. |
@@ -48,7 +48,8 @@ All 19 scenes are licensed CC0-1.0. `Subject::Benchmark(index)` in `solarik-refe
 - **Camera.** The perspective sensor's `to_world` matrix, field of view, `fov_axis` and near clip plane are used. Mitsuba's camera looks along its local +z axis with +x to the left of the image. The importer converts the field of view to Bevy's vertical field of view for the film's aspect ratio.
 - **Shapes.** OBJ meshes, `rectangle` ([-1, 1]² facing +z), `cube` ([-1, 1]³), `sphere` and `disk` are read. Each shape's transform is baked into its vertices, and normals are transformed by the inverse transpose. A transform that mirrors the shape, or `flip_normals`, reverses the triangle winding. `face_normals` produces flat normals. An OBJ without normals gets smooth normals.
 - **Texture coordinates.** The OBJ v coordinate is replaced by 1 - v, as Mitsuba's `flip_tex_coords` default does. `bitmap` textures (PNG, JPEG, EXR) and `checkerboard` textures are read with their `to_uv` transforms.
-- **Lights.** An `area` emitter becomes the shape material's emissive radiance, emitted from the front face only, as in Mitsuba. An `envmap` (EXR, PFM or Radiance HDR) is resampled into a cubemap for `SolarikSkyLight`. Each cubemap face has a quarter of the map's width in texels, clamped to 64–1,024. A `constant` emitter becomes a uniform sky. Point, directional and `sunsky` emitters are skipped.
+- **Lights.** An `area` emitter becomes the shape material's emissive radiance. Mitsuba and Tungsten emit from the front face only. Solarik's reference path tracer also counts the emission when a ray hits the back face, and its light sampling uses the front face only; see [emission from back faces](#emission-from-back-faces). An `envmap` (EXR, PFM or Radiance HDR) is resampled into a cubemap for `SolarikSkyLight`. Each cubemap face has a quarter of the map's width in texels, clamped to 64–1,024. The cube texture holds 16-bit floats, so radiance above 65,504 is stored as 65,504 and the importer notes the number of affected pixels. In the realtime renderer the camera's background is a Bevy `Skybox` of the same cubemap. A `constant` emitter becomes a uniform sky. Point, directional and `sunsky` emitters are skipped.
+- **Named elements.** A `<ref>` can name a BSDF, texture or medium at any depth of the file. A shape that refers to an unknown id is an error.
 
 ### BSDF mapping
 
@@ -60,7 +61,8 @@ All 19 scenes are licensed CC0-1.0. `Subject::Benchmark(index)` in `solarik-refe
 | `dielectric`, `roughdielectric` | `specular_transmission` = 1, `thickness` = 1 (solid transport), `ior` = interior index / exterior index, `cull_mode` = none | Solarik takes an absolute index for the volume inside each closed mesh. A relative index below 1, such as an air bubble inside ice, becomes air of index 1. |
 | `thindielectric` | Thin glass: `specular_transmission` = 1, `thickness` = 0, `AlphaMode::Blend`, double-sided | None measured. |
 | `twosided` | `double_sided` = true, `cull_mode` = none | None. |
-| `mask` | The opacity map is stored in the base colour texture's alpha channel, with `AlphaMode::Mask(0.5)` | Opacity between 0 and 1 is rounded to 0 or 1. |
+| `mask` with an opacity bitmap | The opacity map is stored in the base colour texture's alpha channel, with `AlphaMode::Mask(0.5)` | Opacity between 0 and 1 is rounded to 0 or 1. |
+| `mask` with a constant opacity | `AlphaMode::Blend` with the opacity as the base colour's alpha: the share 1 − opacity of the light passes straight through | None measured. |
 | `bumpmap` | Skipped | The surface renders without its bump detail. |
 | `null` | The shape is skipped unless it emits light | None. |
 | Beckmann microfacet distribution | GGX with the same alpha | GGX has a longer tail of reflection at angles far from the mirror direction. |
@@ -77,6 +79,194 @@ SOLARIK_BENCHMARK_CAPTURE=target/benchmark-captures \
 The test reduces Tungsten's 1280 x 720 image to 640 x 360 by averaging each 2 x 2 block of pixels. It renders the reference path tracer to 4,096 samples per pixel. It renders 30 realtime frames to let temporal accumulation settle, then averages the next 60 frames. It divides the image into an 8 x 8 grid of tiles and prints, for each tile, the ratio of Solarik's mean luminance to Tungsten's. It prints a third grid with the ratio of the realtime image to the reference path tracer's image. A tile whose mean in the image under the ratio is less than 5% of that image's mean is printed as `-`. `SOLARIK_BENCHMARK_CAPTURE` writes the three images as scene-linear EXR files. The run takes 64 seconds on an Apple M5 Max.
 
 The test asserts that every realtime tile is within 10% of the same tile of the reference path tracer. Each difference from Tungsten listed below is an open renderer task. The task that removes a difference adds its tolerance assertion to the test.
+
+## Survey of all scenes
+
+```bash
+python3 tools/reference-capture/benchmark/fetch.py
+SOLARIK_BENCHMARK_CAPTURE=target/benchmark-captures \
+  cargo test --release -p solarik-reference --bins survey -- --ignored --nocapture
+```
+
+The `survey` test renders every scene of the manifest at half of Tungsten's film size in each direction. The reference path tracer renders 1,024 samples per pixel; `SOLARIK_BENCHMARK_SAMPLES` sets another count. The realtime renderer renders 30 frames to let temporal accumulation settle, and the test then takes each pixel's mean and standard deviation over the next 60 frames. `SOLARIK_BENCHMARK_ONLY=car,car2` limits the run to the named scenes. The test prints one table row per scene, then one line per scene with the importer's notes. The run of all scenes takes 158 seconds on an Apple M5 Max.
+
+Measured on 2026-12-05 on an Apple M5 Max:
+
+| Scene | Size | Reference / Tungsten | Tiles within 5% | Within 10% | Worst tile | Realtime / reference | Tiles within 10% | Worst tile | Deviation, median tile | Deviation, highest tile | Frame ms |
+|---|---|---:|---:|---:|---|---:|---:|---|---:|---|---:|
+| `glass-of-water` | 640 x 360 | 1.080 | 32 of 64 | 45 | (5, 7) 1.57 | 0.995 | 64 of 64 | (0, 5) 1.09 | 16.5% | (6, 6) 222.6% | 35.5 |
+| `water-caustic` | 512 x 512 | 1.869 | 1 of 64 | 2 | (6, 5) 0.03 | 0.412 | 0 of 50 | (3, 3) 0.00 | 6.5% | (4, 2) 28.4% | 3.4 |
+| `volumetric-caustic` | 512 x 512 | 2.985 | 0 of 64 | 0 | (2, 7) 11.35 | 0.277 | 2 of 64 | (3, 0) 0.01 | 1.7% | (0, 0) 5.6% | 4.0 |
+| `cornell-box` | 512 x 512 | 1.183 | 0 of 63 | 40 | (4, 0) 1.28 | 0.820 | 6 of 63 | (2, 0) 0.69 | 2.2% | (5, 7) 11.4% | 2.2 |
+| `veach-mis` | 640 x 360 | 1.039 | 17 of 59 | 27 | (6, 6) 1.68 | 0.993 | 62 of 62 | (0, 7) 0.91 | 1.8% | (2, 3) 255.6% | 2.4 |
+| `veach-bidir` | 512 x 512 | 1.173 | 0 of 64 | 0 | (4, 4) 1.54 | 0.729 | 3 of 64 | (5, 4) 0.35 | 3.9% | (4, 4) 190.5% | 4.7 |
+| `veach-ajar` | 640 x 360 | 2.076 | 0 of 64 | 0 | (2, 7) 8.95 | 0.562 | 0 of 64 | (0, 6) 0.32 | 15.8% | (4, 5) 177.2% | 6.4 |
+| `material-testball` | 640 x 360 | 1.262 | 0 of 64 | 3 | (3, 4) 7.58 | 0.958 | 14 of 64 | (7, 5) 1.66 | 2.7% | (3, 5) 21.9% | 2.3 |
+| `teapot` | 640 x 360 | 1.079 | 9 of 64 | 13 | (7, 7) 0.43 | 0.943 | 23 of 64 | (7, 7) 2.25 | 2.4% | (3, 6) 43.7% | 2.6 |
+| `teapot-full` | 640 x 360 | 1.063 | 7 of 64 | 12 | (3, 4) 3.49 | 0.908 | 15 of 64 | (1, 7) 0.38 | 3.4% | (2, 3) 104.3% | 5.4 |
+| `bathroom` | 512 x 512 | 1.021 | 19 of 52 | 26 | (3, 5) 1.91 | 0.951 | 35 of 55 | (3, 2) 1.31 | 23.4% | (7, 2) 168.4% | 10.6 |
+| `bedroom` | 640 x 360 | 1.035 | 18 of 60 | 34 | (1, 6) 2.09 | 0.957 | 36 of 61 | (0, 5) 0.71 | 20.6% | (6, 6) 97.9% | 27.8 |
+| `lamp` | 512 x 512 | 1.038 | 15 of 64 | 31 | (0, 2) 0.66 | 0.972 | 61 of 64 | (2, 2) 0.76 | 2.7% | (4, 1) 34.5% | 6.8 |
+| `car` | 640 x 360 | 1.087 | 37 of 64 | 47 | (1, 5) 1.79 | 0.958 | 59 of 64 | (1, 5) 0.58 | 18.8% | (1, 5) 161.0% | 8.1 |
+| `car2` | 640 x 360 | 0.715 | 0 of 64 | 1 | (6, 2) 0.63 | 0.966 | 51 of 64 | (1, 5) 0.81 | 1.5% | (4, 5) 134.8% | 6.8 |
+| `house` | 640 x 360 | 1.237 | 0 of 64 | 2 | (0, 6) 0.21 | 0.960 | 37 of 64 | (3, 6) 0.56 | 18.4% | (3, 3) 172.4% | 6.7 |
+| `spaceship` | 640 x 360 | 1.005 | 62 of 64 | 63 | (6, 3) 1.26 | 0.994 | 62 of 64 | (6, 3) 0.81 | 1.0% | (3, 4) 112.2% | 5.6 |
+
+`hair-curl` and `furball` hold only hair curves, which the importer does not read.
+
+- **Reference / Tungsten** is the mean luminance of the reference path tracer's image divided by the mean luminance of Tungsten's image. The image is divided into 8 x 8 tiles. The next two columns count the tiles whose ratio is within 5% and within 10% of 1. A tile whose Tungsten mean is below 5% of the image mean is not counted. The worst tile is the tile whose ratio is farthest from 1 on a logarithmic scale, written as (column, row) from the top left.
+- **Realtime / reference** holds the same ratios for the mean of 60 realtime frames against the reference path tracer.
+- **Deviation** is the standard deviation of each realtime pixel's luminance over the 60 frames, summed over a tile and divided by the tile's summed mean luminance. It measures the change of the image between consecutive frames of a still camera.
+- **Frame ms** is the median time of one realtime frame at the listed size.
+
+A pixel of Tungsten's image that is not finite is left out of every mean. `water-caustic` has 1 such pixel.
+
+### Causes of the differences
+
+Tungsten's own scene description of each scene, `scene.json` in the scene's Tungsten archive, was compared with the Mitsuba file that the importer reads. Test builds of the path tracer measured the first two causes.
+
+#### Emission from back faces
+
+Tungsten and Mitsuba emit light from the front face of an emitting surface only. Solarik's reference path tracer adds a surface's emission when a ray hits either face. Its light sampling takes the front face only, and so does the realtime renderer. The Cornell box light is a rectangle that faces down, 0.02 scene units below the ceiling of a room 2 units high. In the reference image its back face lights the ceiling around it.
+
+A test build of the path tracer that emits from the front face only gives these whole-image ratios to Tungsten:
+
+| Scene | Reference / Tungsten | With front-face emission |
+|---|---:|---:|
+| `cornell-box` | 1.183 | 1.001, 63 of 63 tiles within 5% |
+| `veach-bidir` | 1.173 | 1.027 |
+| `veach-ajar` | 2.076 | 1.757 |
+| `volumetric-caustic` | 2.985 | 1.744 |
+
+Against that test build the realtime Cornell box is 0.969 of the reference, with 49 of 63 tiles within 10%.
+
+#### Path length
+
+Tungsten ends every path after a fixed number of segments, counting the camera ray as segment 1. The limit is 64 segments for 11 scenes and lower for 8 scenes. Solarik's path tracer has no limit: it ends a path by Russian roulette only. A test build with front-face emission and Tungsten's limit gives:
+
+| Scene | Tungsten's limit, segments | Reference / Tungsten | With front-face emission and the limit |
+|---|---:|---:|---:|
+| `veach-mis` | 2 | 1.039, 17 of 59 tiles within 5% | 1.018, 44 of 59 |
+| `veach-bidir` | 6 | 1.173, 0 of 64 | 0.997, 62 of 64 |
+| `lamp` | 6 | 1.038, 15 of 64 | 1.035, 16 of 64 |
+| `volumetric-caustic` | 6 | 2.985, 0 of 64 | 1.695, 2 of 64 |
+| `water-caustic` | 8 | 1.869, 1 of 64 | 1.045, 2 of 64 |
+| `veach-ajar` | 12 | 2.076, 0 of 64 | 1.547, 0 of 64 |
+| `bathroom` | 16 | 1.021, 19 of 52 | 1.021, 19 of 52 |
+| `glass-of-water` | 32 | 1.080, 32 of 64 | 1.078, 33 of 64 |
+
+`veach-mis` holds direct light only in Tungsten's image, so its metal plates are black outside the reflections of the lights. The reference without the limit also shows the plates reflecting the lit walls.
+
+#### Texture transform in ray-traced hits
+
+A ray-traced hit ignores `StandardMaterial::uv_transform`. The floors of `teapot`, `teapot-full` and `material-testball` carry a checkerboard whose transform multiplies the texture coordinates by 10. The reference path tracer draws the checkerboard without the transform, so each square is 10 times as wide as in Tungsten's image. The realtime renderer takes the surfaces that the camera sees from the rasterized image, which applies the transform, so its floor matches Tungsten's. It takes reflections and indirect light from ray-traced hits, which do not apply the transform.
+
+#### Environment light
+
+The reference path tracer reaches the environment only when a BSDF sample leaves the scene. It does not sample the environment map by its brightness. The brightest pixel of the `car` map has radiance 27.1 and the map's mean luminance is 0.35. The reference image of `car` shows noise on the ground at 1,024 samples per pixel. The `house` map holds 7 pixels above 65,504, with a maximum of 174,122. The sky cube texture stores 16-bit floats with a maximum of 65,504, so the importer stores those 7 pixels as 65,504. The reference image of `house` holds isolated bright pixels.
+
+#### Scene files
+
+The Mitsuba files differ from the Tungsten scenes that produced the images:
+
+- `car2`: the Tungsten scene multiplies the environment map by 1.5. The Mitsuba file omits the factor. The unshadowed ground has luminance 0.0703 in Tungsten's image. The Mitsuba file's map and ground reflectance give 0.0468, and the reference measures 0.0465 to 0.0469.
+- `car`, `car2`: the car paint is a clear coat over rough aluminium in Tungsten (`smooth_coat`; in `car` index 1.5, thickness 0.75 and absorption 1.110, 0.926, 0; in `car2` index 1.3, thickness 1 and absorption 1.367, 0.926, 2.015). The Mitsuba files replace it by a rough conductor.
+- `house`: the Tungsten scene is lit by an analytic sky and a sun. The Mitsuba file uses a photographed environment map.
+- `veach-ajar`: the floor is a rough conductor whose reflectance is a checkerboard of 0.8 and 0.2. The importer does not read a textured `specular_reflectance` and uses 1. A test build with reflectance 0.5, front-face emission and the 12-segment limit is 1.048 of Tungsten, with the tiles above the floor between 0.98 and 1.11.
+- The Mitsuba files state Tungsten's path length limit plus 1.
+
+#### Missing capabilities
+
+- **Clear coat.** `material-testball` is a clear coat (index 1.7, thickness 5, absorption 0.1, 0.2, 0.5) over rough copper. Solarik's ray-traced material has no coat layer, and the importer replaces the BSDF by grey diffuse.
+- **Participating media.** `volumetric-caustic` fills the room with a gas that scatters light (scattering coefficient 1 per scene unit). The importer skips it, so the beam of light that the glass sphere focuses in the gas is absent. The tea of `teapot-full` absorbs light (absorption 0.1486, 0.321, 0.736 per scene unit); the importer skips it and the tea is colourless.
+- **Caustics from surface lights.** `water-caustic` is lit through a water surface by a light of 0.005 x 0.004 scene units. Tungsten rendered it with a photon map. The reference path tracer finds these light paths only when a BSDF sample hits the light: with the 8-segment limit its mean is 1.045 of Tungsten, but 2 of 64 tiles are within 5%, because the light arrives in isolated bright pixels. The realtime renderer focuses light through glass and water for directional lights only and is 0.412 of the reference.
+- **Hair.** `hair-curl` and `furball`.
+- **Metal Fresnel.** See [Glass of Water](#open-metal-fresnel-at-grazing-angles-both-renderers). The floor tiles of `glass-of-water` are 1.21 to 1.57 of Tungsten. In the `veach-ajar` test build with floor reflectance 0.5, the floor tiles are 1.13 to 1.47 of Tungsten.
+
+#### Not attributed to a cause
+
+Four scenes are within 5% of Tungsten on the whole image and still hold tiles outside 5%: `bathroom` has 19 of 52 tiles within 5%, `bedroom` 18 of 60, `veach-mis` 17 of 59 and `lamp` 15 of 64. The importer notes for these scenes name two approximations whose effect has not been measured separately: GGX in place of the Beckmann distribution, and a conductor `specular_reflectance` below 1 that scales the reflectance at normal incidence only.
+
+#### Realtime renderer against the reference path tracer
+
+- **Shadows of light from emitting surfaces.** The floor of the realtime Cornell box has almost no shadow next to the two boxes. Tungsten's image and the reference image show both shadows. The realtime renderer traces one shadow ray per pixel and filters the shadow over the penumbra width only in a scene with at most 3 directional or sphere lights and no emitting mesh. The Cornell box is lit by an emitting mesh, so its direct light passes through the opaque denoiser.
+- **Rooms lit after several bounces.** `veach-ajar` is 0.562 of the reference and `veach-bidir` 0.729. Against the test build with front-face emission and Tungsten's path length they are 0.758 and 0.856.
+- **Sunlight from an environment map.** The realtime image of `house` shows the sunlit parts of the walls as rectangular patches about 4 pixels wide, and isolated black pixels on the walls.
+- **Glass sphere.** The glass sphere of `volumetric-caustic` renders as a black ring.
+- **Change between frames.** The highest tile of the deviation column is above 100% in 10 scenes. The realtime images of `car`, `spaceship` and `veach-mis` show the cause: isolated bright or dark pixels on chrome, glass and glossy metal that differ from frame to frame. The median tile is 23.4% in `bathroom`, 20.6% in `bedroom`, 18.8% in `car` and 18.4% in `house`.
+- **Frame time.** `glass-of-water` takes 35.5 ms per frame and `bedroom` 27.8 ms at 640 x 360. Every other scene takes 2.2 to 10.6 ms.
+
+### Images
+
+Each image shows, from left to right, Tungsten's image, the reference path tracer at 1,024 samples per pixel and the mean of 60 realtime frames, with the same tone mapping.
+
+![Glass of Water: Tungsten, Solarik reference path tracer, Solarik realtime](images/guides/benchmark-survey-glass-of-water.jpg)
+
+`glass-of-water`
+
+![Water Caustic: Tungsten, Solarik reference path tracer, Solarik realtime](images/guides/benchmark-survey-water-caustic.jpg)
+
+`water-caustic`
+
+![Volumetric Caustic: Tungsten, Solarik reference path tracer, Solarik realtime](images/guides/benchmark-survey-volumetric-caustic.jpg)
+
+`volumetric-caustic`
+
+![Cornell Box: Tungsten, Solarik reference path tracer, Solarik realtime](images/guides/benchmark-survey-cornell-box.jpg)
+
+`cornell-box`
+
+![Veach, MIS: Tungsten, Solarik reference path tracer, Solarik realtime](images/guides/benchmark-survey-veach-mis.jpg)
+
+`veach-mis`
+
+![Veach, Bidir Room: Tungsten, Solarik reference path tracer, Solarik realtime](images/guides/benchmark-survey-veach-bidir.jpg)
+
+`veach-bidir`
+
+![Veach, Ajar: Tungsten, Solarik reference path tracer, Solarik realtime](images/guides/benchmark-survey-veach-ajar.jpg)
+
+`veach-ajar`
+
+![Material Test Ball: Tungsten, Solarik reference path tracer, Solarik realtime](images/guides/benchmark-survey-material-testball.jpg)
+
+`material-testball`
+
+![Utah Teapot: Tungsten, Solarik reference path tracer, Solarik realtime](images/guides/benchmark-survey-teapot.jpg)
+
+`teapot`
+
+![Utah Teapot (full): Tungsten, Solarik reference path tracer, Solarik realtime](images/guides/benchmark-survey-teapot-full.jpg)
+
+`teapot-full`
+
+![Contemporary Bathroom: Tungsten, Solarik reference path tracer, Solarik realtime](images/guides/benchmark-survey-bathroom.jpg)
+
+`bathroom`
+
+![Bedroom: Tungsten, Solarik reference path tracer, Solarik realtime](images/guides/benchmark-survey-bedroom.jpg)
+
+`bedroom`
+
+![Little Lamp: Tungsten, Solarik reference path tracer, Solarik realtime](images/guides/benchmark-survey-lamp.jpg)
+
+`lamp`
+
+![Old vintage car: Tungsten, Solarik reference path tracer, Solarik realtime](images/guides/benchmark-survey-car.jpg)
+
+`car`
+
+![Pontiac GTO 67: Tungsten, Solarik reference path tracer, Solarik realtime](images/guides/benchmark-survey-car2.jpg)
+
+`car2`
+
+![Victorian Style House: Tungsten, Solarik reference path tracer, Solarik realtime](images/guides/benchmark-survey-house.jpg)
+
+`house`
+
+![4060.b Spaceship: Tungsten, Solarik reference path tracer, Solarik realtime](images/guides/benchmark-survey-spaceship.jpg)
+
+`spaceship`
 
 ## Glass of Water
 

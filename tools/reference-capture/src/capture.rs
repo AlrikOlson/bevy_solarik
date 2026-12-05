@@ -7,7 +7,7 @@ use super::{
 };
 use bevy::{
     camera::{CameraMainTextureUsages, Exposure, RenderTarget},
-    core_pipeline::tonemapping::DebandDither,
+    core_pipeline::{Skybox, tonemapping::DebandDither},
     prelude::*,
     render::{
         RenderApp, RenderPlugin,
@@ -27,7 +27,7 @@ use bevy_solarik::{
     SolarikSamplingSeed,
     pathtracer::{Pathtracer, PathtracingPlugin, reference_film},
     realtime::{SolarikLighting, graphics_debug::completed_frames},
-    scene::RaytracingSceneBindings,
+    scene::{RaytracingSceneBindings, SolarikSkyLight},
 };
 pub(crate) use replay::{ReplayRequest, export_poses};
 use serde_json::{Value, json};
@@ -222,6 +222,14 @@ fn spawn_camera(
     coverage: Coverage,
 ) -> Result<Entity> {
     let view = subject.view()?;
+    // The realtime renderer reads SolarikSkyLight for rays that leave the
+    // scene. The camera's own background is Bevy's skybox of the same cube.
+    let skybox = match (subject, mode) {
+        (Subject::Benchmark(_), Mode::Realtime) => world
+            .get_resource::<SolarikSkyLight>()
+            .and_then(|sky| Some((sky.image.clone()?, sky.intensity))),
+        _ => None,
+    };
     let mut entity = world.spawn((
         Camera3d::default(),
         Camera {
@@ -248,6 +256,13 @@ fn spawn_camera(
     } else {
         entity.insert(SolarikLighting::default());
         coverage.install(&mut entity);
+        if let Some((image, brightness)) = skybox {
+            entity.insert(Skybox {
+                image: Some(image),
+                brightness,
+                ..default()
+            });
+        }
     }
     Ok(entity.id())
 }

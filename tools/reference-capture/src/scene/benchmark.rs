@@ -347,7 +347,7 @@ impl Loader<'_> {
     /// The base colour with the opacity map in its alpha channel.
     fn masked(&mut self, colour: &Colour, opacity: &Texture) -> Result<Option<Handle<Image>>> {
         let Texture::Bitmap { path, .. } = opacity else {
-            self.note("a constant or procedural opacity is skipped".into());
+            self.note("a procedural opacity is skipped".into());
             return Ok(None);
         };
         let mask = image_file(path, false)?;
@@ -487,11 +487,28 @@ impl Loader<'_> {
             material.base_color = Color::linear_rgb(colour.value.x, colour.value.y, colour.value.z);
             material.uv_transform = colour.to_uv;
             material.base_color_texture = colour.texture.clone();
-            if let Some(opacity) = &surface.opacity
-                && let Some(masked) = self.masked(&colour, opacity)?
-            {
-                material.base_color_texture = Some(masked);
-                material.alpha_mode = AlphaMode::Mask(0.5);
+            match &surface.opacity {
+                // A constant opacity lets the share 1 - opacity of the light
+                // pass straight through. Blended coverage does the same.
+                Some(Texture::Rgb(opacity)) => {
+                    let coverage = opacity.element_sum() / 3.0;
+                    if coverage < 1.0 {
+                        material.base_color = Color::linear_rgba(
+                            colour.value.x,
+                            colour.value.y,
+                            colour.value.z,
+                            coverage,
+                        );
+                        material.alpha_mode = AlphaMode::Blend;
+                    }
+                }
+                Some(opacity) => {
+                    if let Some(masked) = self.masked(&colour, opacity)? {
+                        material.base_color_texture = Some(masked);
+                        material.alpha_mode = AlphaMode::Mask(0.5);
+                    }
+                }
+                None => {}
             }
         } else if surface.opacity.is_some() {
             self.note("an opacity map on a surface without a base colour is skipped".into());
@@ -672,7 +689,10 @@ fn latlong(width: usize, height: usize, pixels: &[Vec3], direction: Vec3) -> Vec
         .lerp(at(x0, y0 + 1.0).lerp(at(x0 + 1.0, y0 + 1.0), fx), fy)
 }
 
-fn environment(world: &mut World, environment: &Environment) -> Result<()> {
+/// The sky light of `environment`, and the number of map pixels with a
+/// channel above 65,504, which the cube texture stores as 65,504.
+fn environment(world: &mut World, environment: &Environment) -> Result<usize> {
+    let mut clamped = 0;
     let (image, intensity) = match environment {
         Environment::Constant(radiance) => (cubemap(4, |_| *radiance), 1.0),
         Environment::Map {
@@ -681,6 +701,10 @@ fn environment(world: &mut World, environment: &Environment) -> Result<()> {
             scale,
         } => {
             let (width, height, pixels) = read_environment(path)?;
+            clamped = pixels
+                .iter()
+                .filter(|pixel| pixel.max_element() > half::f16::MAX.to_f32())
+                .count();
             let to_local = Mat3::from_mat4(*to_world).inverse();
             let size = (width / 4).clamp(64, 1024) as u32;
             (
@@ -696,7 +720,7 @@ fn environment(world: &mut World, environment: &Environment) -> Result<()> {
         image: Some(image),
         intensity,
     });
-    Ok(())
+    Ok(clamped)
 }
 
 /// Spawns the scene's shapes and its environment. Returns the notes of the
@@ -747,7 +771,12 @@ pub fn setup(world: &mut World, index: usize) -> Result<Vec<String>> {
         ));
     }
     if let Some(sky) = &scene.environment {
-        environment(loader.world, sky)?;
+        let clamped = environment(loader.world, sky)?;
+        if clamped > 0 {
+            loader.note(format!(
+                "{clamped} environment map pixels above 65,504 are stored as 65,504"
+            ));
+        }
     }
     Ok(loader.notes)
 }
