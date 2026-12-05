@@ -197,6 +197,23 @@ cargo run --locked --release -p solarik-reference -- --scene studio --replay --v
 
 `--scene subsurface` renders the slab and wedge cases compared with Blender Cycles. [Commands, measurements and limits](subsurface.md).
 
+## Noise and lag of a moving light
+
+`--frames` saves every frame of the first replay trajectory as a scene-linear EXR in `SCENE-MODE-frames/`. A reference replay with `--motion-reference-spp N` renders each frame with N samples per pixel and no history. The `sun-fence` scene turns a sun over a picket fence by 1 degree per frame for 60 frames, jumps it by 90 degrees at frame 60, switches it off at frame 90 and on again at frame 105. `validation/motion_noise.py` compares the realtime frames with the reference frames per region and per event: noise, flicker, bias, the error in each of the 8 frames after an event and the light left after the sun switches off. Its header defines each measure.
+
+```sh
+cargo run --locked --release -p solarik-reference -- --scene sun-fence --replay --frames \
+  --mode realtime --size 640x360 --seeds 17,811 --out target/sun-fence-realtime
+cargo run --locked --release -p solarik-reference -- --scene sun-fence --replay --frames \
+  --mode reference --motion-reference-spp 512 --size 640x360 --seeds 17,811 --out target/sun-fence-reference
+uv run --no-project --with numpy --with openexr --with pillow python \
+  tools/reference-capture/validation/motion_noise.py sun-fence \
+  target/sun-fence-realtime/sun-fence-realtime-frames \
+  target/sun-fence-reference/sun-fence-reference-frames target/sun-fence.json --plot target/sun-fence.png
+```
+
+The `studio` scene takes the same commands; its reference used 1024 samples per pixel. [Measurements](temporal-response.md#history-through-light-and-object-changes).
+
 ## Drafting lamp
 
 The bulb on this 43-instance desk measured scene-linear RGB **(16, 9, 3)**. Its display PNG recorded **(255, 255, 255)**. Reduce exposure by four stops and the EXR still has an amber bulb. The clipped PNG has lost the channel ratios.

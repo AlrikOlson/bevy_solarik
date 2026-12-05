@@ -4,7 +4,7 @@ use bevy::{mesh::VertexAttributeValues, prelude::*};
 use serde_json::{Value, json};
 use solarik_reference::{
     device_allocation,
-    scene::{Subject, actor, kitchen, mirrors, studio},
+    scene::{Subject, actor, kitchen, mirrors, studio, sun_fence},
 };
 use std::{
     fs,
@@ -35,6 +35,8 @@ fn poses(subject: Subject) -> &'static [(&'static str, u32); 4] {
         &KITCHEN_POSES
     } else if matches!(subject, Subject::Studio | Subject::StudioOpaque) {
         &studio::POSES
+    } else if subject == Subject::SunFence {
+        &sun_fence::POSES
     } else {
         &ACTOR_POSES
     }
@@ -151,6 +153,11 @@ fn apply_pose(world: &mut World, subject: Subject, frame: u32) -> Result<Transfo
         let (eye, target, _) = studio::camera();
         return Ok(Transform::from_translation(eye).looking_at(target, Vec3::Y));
     }
+    if subject == Subject::SunFence {
+        sun_fence::animate(world, frame)?;
+        let (eye, target, _) = sun_fence::camera();
+        return Ok(Transform::from_translation(eye).looking_at(target, Vec3::Y));
+    }
     if subject == Subject::Mirrors {
         mirrors::animate(world, frame);
         let (eye, target, _) = mirrors::camera(frame, false);
@@ -175,6 +182,8 @@ pub(crate) struct ReplayRequest<'a> {
     pub reference_spp: std::num::NonZeroU32,
     /// Also encode the first trajectory as MP4 and WebM.
     pub video: bool,
+    /// Also save every frame of the first trajectory as linear EXR.
+    pub frames: bool,
 }
 
 /// One pass over the replay frames.
@@ -186,6 +195,8 @@ struct Trajectory<'a> {
     suffix: String,
     /// Directory for each frame's display image when encoding video.
     video_frames: Option<&'a Path>,
+    /// Directory for each frame's linear image.
+    linear_frames: Option<&'a Path>,
 }
 
 impl Renderer {
@@ -203,8 +214,13 @@ impl Renderer {
         out: &Path,
         captures: &mut Vec<(String, Film)>,
     ) -> Result<Value> {
-        let (seed, spp, suffix, video_frames) =
-            (pass.seed, pass.spp, pass.suffix.as_str(), pass.video_frames);
+        let (seed, spp, suffix, video_frames, linear_frames) = (
+            pass.seed,
+            pass.spp,
+            pass.suffix.as_str(),
+            pass.video_frames,
+            pass.linear_frames,
+        );
         let mut frames = Vec::new();
         let mut times = Vec::new();
         let mut peak_bytes = 0;
@@ -321,6 +337,19 @@ impl Renderer {
                     &self.display_frame(run)?,
                 )?;
             }
+            if let Some(directory) = linear_frames {
+                let size = self
+                    .app
+                    .world()
+                    .get::<Camera>(run.camera)
+                    .and_then(Camera::physical_target_size)
+                    .ok_or("camera lost its target size")?;
+                output::write_linear(
+                    &directory.join(format!("frame-{frame:03}.exr")),
+                    size,
+                    &self.linear_frame(run, count)?,
+                )?;
+            }
             frames.push(record);
             times.push(ms);
             if let Some(&(name, _)) = poses(run.subject).iter().find(|(_, index)| *index == frame) {
@@ -366,6 +395,7 @@ impl Renderer {
             budget,
             reference_spp,
             video,
+            frames,
         } = request;
         use bevy_solarik::pathtracer::PathtracerSamplesPerFrame;
         let spp = if run.mode == Mode::Reference {
@@ -383,6 +413,10 @@ impl Renderer {
         if video {
             fs::create_dir(&video_frames)?;
         }
+        let linear_frames = out.join(format!("{stem}-frames"));
+        if frames {
+            fs::create_dir(&linear_frames)?;
+        }
         // Complete the independent pair before image encoding. Long custom
         // seed lists can reuse the same eight-image working set.
         for pair in seeds.chunks(2) {
@@ -398,6 +432,7 @@ impl Renderer {
                         format!("-{seed}")
                     },
                     video_frames: (video && first).then_some(video_frames.as_path()),
+                    linear_frames: (frames && first).then_some(linear_frames.as_path()),
                 };
                 trajectories.push(self.trajectory(run, &pass, out, &mut captures)?);
             }

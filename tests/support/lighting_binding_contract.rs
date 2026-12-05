@@ -25,6 +25,7 @@ fn every_lighting_entry_point_fits_its_view_layout() {
         ("world_cache_priority", CACHE_BINDINGS),
         ("world_cache_update", CACHE_BINDINGS),
         ("restir_di", DIRECT_BINDINGS),
+        ("light_confidence", super::LIGHT_CHANGE_BINDINGS),
         ("restir_gi", INDIRECT_BINDINGS),
         ("specular_gi", SPECULAR_BINDINGS),
         ("mirror_visibility", super::MIRROR_BINDINGS),

@@ -1,3 +1,5 @@
+import bevy_solarik::realtime::history_confidence::HISTORY_CONFIDENCE;
+import bevy_solarik::realtime::light_change::{frame_light_change, light_change_relights_cache};
 import bevy_solarik::realtime::surface_path::shade_surface_scattering;
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::{trace_surface_ray, advance_ray_cone};
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::sampling::trace_light_footprint;
@@ -94,7 +96,7 @@ fn sample_gi(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(global_inv
 }
         let cell_life = atomicLoad(&world_cache.life[cell_index]) & 255u;
         let radiance = query_two_sided_world_cache_with_support(ray_hit.world_position, ray_hit.geometric_world_normal, ray_hit.material.diffuse_transmission, view.world_position, ray.t, cell_life, &rng);
-        if radiance.w < -1.0 || (radiance.w < 0.0 && (constants.reset & 1u) != 0u) {
+        if radiance.w < -1.0 || (radiance.w < 0.0 && cache_light_discarded()) {
             // The old neighborhood has no current radiance. A cosine ray carries
             // pi times fresh outgoing scattering. Direct sampling owns emission.
             incoming = PI * shade_surface_scattering(ray_hit, -ray_direction, &rng);
@@ -112,6 +114,12 @@ fn sample_gi(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(global_inv
     world_cache.active_cells_new_radiance[active_cell_id.x] = pending;
 }
 
+// This frame resets the cache or discards its light after a large measured
+// lighting change (light_change.wesl).
+fn cache_light_discarded() -> bool {
+    return (constants.reset & 1u) != 0u || light_change_relights_cache();
+}
+
 @compute @workgroup_size(64, 1, 1)
 fn blend_new_samples(@builtin(global_invocation_id) active_cell_id: vec3<u32>) {
     let selected_count = selected_world_cache_cell_count();
@@ -127,12 +135,16 @@ fn blend_new_samples(@builtin(global_invocation_id) active_cell_id: vec3<u32>) {
     let sample_count = min(old_radiance.a + 1.0, WORLD_CACHE_MAX_TEMPORAL_SAMPLES);
     let update_probability = min(1.0, f32(WORLD_CACHE_CELL_UPDATES_SOFT_CAP) / f32(world_cache_active_cells_count));
     var blend_amount = cache_blend_amount(sample_count, luminance(old_radiance.rgb), luminance_delta, update_probability);
-    if (constants.reset & 1u) != 0u {
+    if cache_light_discarded() {
         blend_amount = 1.0;
+    } else if (constants.reset & HISTORY_CONFIDENCE) != 0u {
+        // After a light or bounded geometry change, new samples replace at
+        // least the fraction of the view's direct light that changed.
+        blend_amount = max(blend_amount, frame_light_change());
     }
 
     let blended_radiance = mix(old_radiance.rgb, new_radiance, blend_amount);
-    let blended_luminance_delta = select(mix(luminance_delta, luminance(blended_radiance) - luminance(old_radiance.rgb), 1.0 / 8.0), 0.0, (constants.reset & 1u) != 0u);
+    let blended_luminance_delta = select(mix(luminance_delta, luminance(blended_radiance) - luminance(old_radiance.rgb), 1.0 / 8.0), 0.0, cache_light_discarded());
 
     // Exponential history retains old contributions unless fully replaced.
     // Round support outward; nonfinite support deliberately fails local reuse.

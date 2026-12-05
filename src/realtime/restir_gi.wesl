@@ -1,3 +1,5 @@
+import bevy_solarik::realtime::history_confidence::{HISTORY_CONFIDENCE, history_confidence};
+import bevy_solarik::realtime::realtime_bindings::light_confidence;
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::{trace_surface_ray, advance_ray_cone};
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::sampling::sample_light_footprint;
 import bevy_solarik::realtime::realtime_bindings::sky_changed;
@@ -276,7 +278,9 @@ fn load_temporal_reservoir(pixel_id: vec2<u32>, depth: f32, world_position: vec3
     let temporal_pixel_id_float = round(vec2<f32>(pixel_id) - (motion_vector * view.main_pass_viewport.zw));
     var point_temporal_pixel_id = vec2<u32>(temporal_pixel_id_float);
 
-    if sky_changed() || (constants.reset & 1u) != 0u || (constants.reset & 6u) == 2u {
+    // A bounded geometry change without measured confidence discards all temporal samples.
+    let measured = (constants.reset & HISTORY_CONFIDENCE) != 0u;
+    if sky_changed() || (constants.reset & 1u) != 0u || ((constants.reset & 6u) == 2u && !measured) {
         return NeighborInfo(empty_reservoir(), vec3(0.0), vec3(0.0), vec3(0.0));
     }
 
@@ -288,6 +292,12 @@ fn load_temporal_reservoir(pixel_id: vec2<u32>, depth: f32, world_position: vec3
     var temporal = load_temporal_reservoir_inner(previous_sample_pixel(permuted_temporal_pixel_id), depth, world_position, world_normal);
 
     temporal.reservoir = age_temporal_reservoir(temporal.reservoir);
+    // After a light or bounded geometry change the previous sample keeps a
+    // share of its weight equal to the measured confidence of this pixel. Its
+    // stored radiance predates the change, so a changed region drops it.
+    if measured {
+        temporal.reservoir.confidence_weight *= history_confidence(light_confidence, pixel_id);
+    }
 
     return temporal;
 }

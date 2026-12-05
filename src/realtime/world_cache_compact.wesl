@@ -1,3 +1,4 @@
+import bevy_solarik::realtime::light_change::light_change_relights_cache;
 import bevy_solarik::realtime::realtime_bindings::sky_changed;
 import bevy_solarik::realtime::realtime_bindings::{world_cache, CACHE_RECORD_PENDING};
 import bevy_solarik::realtime::world_cache_query::WORLD_CACHE_EMPTY_CELL;
@@ -18,7 +19,8 @@ var<workgroup> w2: array<u32, 1024u>;
 @compute @workgroup_size(1024, 1, 1)
 fn decay_world_cache(@builtin(global_invocation_id) global_id: vec3<u32>) {
     let cell = global_id.x;
-    var reset = sky_changed() || (constants.reset & 1u) != 0u;
+    let relit = light_change_relights_cache();
+    var reset = sky_changed() || (constants.reset & 1u) != 0u || relit;
     if reset && cell == 0u {
         world_cache_active_cells_count = 0u;
         world_cache_active_cells_dispatch = vec3u(0u, 1u, 1u);
@@ -40,7 +42,7 @@ fn decay_world_cache(@builtin(global_invocation_id) global_id: vec3<u32>) {
             reset = !cache_support_is_valid(geometry.world_position, geometry.support_radius, constants.stable_radius);
         }
     }
-    let relight = (constants.reset & 8u) != 0u && !sky_changed();
+    let relight = ((constants.reset & 8u) != 0u || relit) && !sky_changed();
     decay_world_cache_cell(cell, reset, relight);
 }
 

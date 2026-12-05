@@ -1,3 +1,4 @@
+import bevy_solarik::realtime::light_change::light_change_relights_cache;
 import bevy_solarik::realtime::realtime_bindings::sky_changed;
 import bevy_solarik::realtime::realtime_bindings::world_cache;
 import bevy_solarik::realtime::realtime_bindings::WORLD_CACHE_CELL_UPDATES_SOFT_CAP;
@@ -154,7 +155,7 @@ fn budget_world_cache_priority() {
     atomicStore(&world_cache_b[PRIORITY_HIGH_PRIORITY], high_priority);
 }
     atomicStore(&world_cache_b[PRIORITY_SELECTED_REFRESH], offset - first_light);
-    atomicStore(&world_cache_b[PRIORITY_RESET], u32(sky_changed() || (constants.reset & 1u) != 0u));
+    atomicStore(&world_cache_b[PRIORITY_RESET], u32(sky_changed() || (constants.reset & 1u) != 0u || light_change_relights_cache()));
     atomicStore(&world_cache_b[PRIORITY_LOCAL_RESET], (constants.reset >> 1u) & 1u);
     world_cache_active_cells_dispatch = vec3((offset + 63u) / 64u, 1u, 1u);
 }

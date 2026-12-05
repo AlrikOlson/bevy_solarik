@@ -6,6 +6,7 @@ pub use denoise::SolarikDenoising;
 mod extract;
 #[cfg(feature = "graphics_debug")]
 pub mod graphics_debug;
+mod light_change;
 mod node;
 mod pass_bindings;
 mod prepare;
@@ -114,6 +115,9 @@ impl Plugin for SolarikLightingPlugin {
         load_shader_library!(app, "optical_lighting.wesl");
         load_shader_library!(app, "direct_receiver.wesl");
         load_shader_library!(app, "analytic_direct.wesl");
+        load_shader_library!(app, "history_confidence.wesl");
+        load_shader_library!(app, "light_change.wesl");
+        embedded_asset!(app, "light_confidence.wesl");
         load_shader_library!(app, "primary_glass.wesl");
         embedded_asset!(app, "optical_reconstruction.wesl");
         embedded_asset!(app, "opaque_filter.wesl");

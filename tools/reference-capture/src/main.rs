@@ -23,9 +23,9 @@ use std::{
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const USAGE: &str = concat!(
-    "solarik-reference --out DIRECTORY [--scene calibration|desk|arcade|vanity|kitchen|kitchen-panes|kitchen-counter|actor|actor-baked|mirrors|subsurface|studio|studio-opaque|all] ",
+    "solarik-reference --out DIRECTORY [--scene calibration|desk|arcade|vanity|kitchen|kitchen-panes|kitchen-counter|actor|actor-baked|mirrors|subsurface|studio|studio-opaque|sun-fence|all] ",
     "[--mode reference|realtime|both|geometry] [--coverage fixed|grid|taa|spatial] [--size WIDTHxHEIGHT] [--samples N | --gpu-ms N | --frame-ms N] ",
-    "[--seeds 17,811,...] [--replay] [--video] [--motion-reference-spp N] [--denoising raw|spatiotemporal]\n--video also encodes the first replay trajectory as MP4 and WebM (needs ffmpeg).\nDefaults: calibration and desk, both renderers, 256x160, ",
+    "[--seeds 17,811,...] [--replay] [--video] [--frames] [--motion-reference-spp N] [--denoising raw|spatiotemporal]\n--video also encodes the first replay trajectory as MP4 and WebM (needs ffmpeg).\n--frames also saves every frame of the first replay trajectory as linear EXR.\nDefaults: calibration and desk, both renderers, 256x160, ",
     "16 samples, two seeds (17,811). Output must be a new directory."
 );
 
@@ -41,6 +41,7 @@ struct Options {
     scenes: Vec<Subject>,
     replay: bool,
     video: bool,
+    frames: bool,
     motion_reference_spp: std::num::NonZeroU32,
     denoising: SolarikDenoising,
     modes: Vec<Mode>,
@@ -55,6 +56,7 @@ impl Options {
         let mut out = None;
         let mut replay = false;
         let mut video = false;
+        let mut frames = false;
         let mut denoising = SolarikDenoising::default();
         let mut motion_reference_spp = std::num::NonZeroU32::MIN;
         let mut scenes = vec![Subject::Calibration, Subject::Desk];
@@ -76,6 +78,10 @@ impl Options {
                 video = true;
                 continue;
             }
+            if key == "--frames" {
+                frames = true;
+                continue;
+            }
             let value = args
                 .next()
                 .ok_or_else(|| format!("missing value for {key}\n{USAGE}"))?;
@@ -92,6 +98,7 @@ impl Options {
                         "actor-baked" => vec![Subject::ActorBaked],
                         "studio" => vec![Subject::Studio],
                         "studio-opaque" => vec![Subject::StudioOpaque],
+                        "sun-fence" => vec![Subject::SunFence],
                         "kitchen" => vec![Subject::Kitchen],
                         "kitchen-panes" => vec![Subject::KitchenPanes],
                         "kitchen-counter" => vec![Subject::KitchenCounter],
@@ -186,15 +193,19 @@ impl Options {
                     | Subject::ActorBaked
                     | Subject::Mirrors
                     | Subject::Studio
-                    | Subject::StudioOpaque]
+                    | Subject::StudioOpaque
+                    | Subject::SunFence]
             )
         {
             return Err(
-                "replay supports kitchen, actor, actor-baked, mirrors, studio and studio-opaque. Geometry export also supports arcade".into(),
+                "replay supports kitchen, actor, actor-baked, mirrors, studio, studio-opaque and sun-fence. Geometry export also supports arcade".into(),
             );
         }
         if video && !replay {
             return Err("--video applies to replays".into());
+        }
+        if frames && !replay {
+            return Err("--frames applies to replays".into());
         }
         if motion_reference_spp.get() > 1 && (!replay || !modes.contains(&Mode::Reference)) {
             return Err("--motion-reference-spp applies to reference replays".into());
@@ -202,6 +213,7 @@ impl Options {
         Ok(Some(Self {
             replay,
             video,
+            frames,
             motion_reference_spp,
             denoising,
             out,
@@ -272,6 +284,7 @@ fn main() -> Result<()> {
                         budget: options.budget,
                         reference_spp: options.motion_reference_spp,
                         video: options.video,
+                        frames: options.frames,
                     },
                     staging.path(),
                 )?;

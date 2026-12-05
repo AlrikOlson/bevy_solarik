@@ -27,8 +27,12 @@
 // The history has no luminance test: in the tail of a scattering profile most
 // walks carry no light and a few carry much, and a test that drops the history
 // after a bright estimate keeps that estimate and raises the mean. Lighting
-// changes are known instead from the scene's history events.
+// changes are known instead from the scene's history events and, after a light
+// or bounded geometry change, from the measured confidence of each 3 x 3 pixel
+// block (history_confidence.wesl).
 // With denoising off it adds this frame's estimate unchanged.
+import bevy_solarik::realtime::history_confidence::{HISTORY_CONFIDENCE, history_confidence};
+import bevy_solarik::realtime::realtime_bindings::light_confidence;
 import bevy_pbr::deferred::types::unpack_24bit_normal;
 import bevy_pbr::render::utils::{rand_f, rand_range_u};
 import bevy_render::maths::PI;
@@ -81,7 +85,10 @@ const FILTER_MIN_NORMAL_COSINE = 0.8;
 const MAX_HISTORY_FRAMES = 32.0;
 // In a frame with a scene history event (a light, object, material or sky
 // change), the history holds at most this many frames, so the subsurface light
-// follows the change within 8 frames.
+// follows the change within 8 frames. A longer history lowers the noise of one
+// walk per pixel but lags a light that keeps moving: in the studio replay a
+// 32 frame history scaled by the measured confidence raised the face's error
+// averaged over frames 10 to 79 from 23% to 75% of its mean luminance.
 const CHANGED_HISTORY_FRAMES = 8.0;
 // Reprojected history is kept while its normal is within acos(0.9) = 26 degrees.
 const HISTORY_MIN_NORMAL_COSINE = 0.9;
@@ -267,7 +274,7 @@ fn accumulate(pixel: vec2u, depth: f32, position: vec3f, normal: vec3f, wo: vec3
         / (abs(view.clip_from_view[1][1]) * size.y));
     let plane_tolerance = max(0.001 * distance(view.world_position, position), pixel_span);
 
-    // Step 5 first: the history length selects the filter radius.
+    // Step 5 first: the kept history length selects the filter radius.
     var history = vec4f(0.0);
     if (constants.reset & SUBSURFACE_HISTORY) != 0u {
         let motion = textureLoad(motion_vectors, attachment_pixel(pixel), 0).xy;
@@ -288,12 +295,23 @@ fn accumulate(pixel: vec2u, depth: f32, position: vec3f, normal: vec3f, wo: vec3
         }
     }
 
+    let changed = (constants.reset & SUBSURFACE_LIGHTING_CHANGED) != 0u || sky_changed();
+    var longest = select(MAX_HISTORY_FRAMES, CHANGED_HISTORY_FRAMES, changed);
+    // In the frames around a light or bounded geometry change the history
+    // length also scales with the measured confidence of this pixel: 1 frame
+    // at confidence 0, the full length at confidence 1.
+    if (constants.reset & HISTORY_CONFIDENCE) != 0u && !sky_changed() {
+        longest = 1.0 + (longest - 1.0) * history_confidence(light_confidence, pixel);
+    }
+    // Frames of history this frame keeps.
+    let kept = min(history.w, longest - 1.0);
+
     // Step 4: a disc of FILTER_TAPS neighbours, rotated randomly each frame.
-    // Without history the disc starts at MAX_FILTER_PIXELS and shrinks linearly
-    // to the profile-limited radius over SETTLED_FRAMES frames: a reset frame
-    // trades a wider profile for less noise, as the opaque denoiser does.
-    let fraction = select(SETTLED_FILTER_RADIUS, NEW_FILTER_RADIUS, history.w < SETTLED_FRAMES);
-    let unsettled = MAX_FILTER_PIXELS * max(0.0, 1.0 - history.w / SETTLED_FRAMES);
+    // Without kept history the disc starts at MAX_FILTER_PIXELS and shrinks
+    // linearly to the profile-limited radius over SETTLED_FRAMES frames: a reset
+    // frame trades a wider profile for less noise, as the opaque denoiser does.
+    let fraction = select(SETTLED_FILTER_RADIUS, NEW_FILTER_RADIUS, kept < SETTLED_FRAMES);
+    let unsettled = MAX_FILTER_PIXELS * max(0.0, 1.0 - kept / SETTLED_FRAMES);
     let radius = min(max(fraction * center.a / pixel_span, unsettled), MAX_FILTER_PIXELS);
     let world_radius = radius * pixel_span;
     var sum = center.rgb;
@@ -319,9 +337,7 @@ fn accumulate(pixel: vec2u, depth: f32, position: vec3f, normal: vec3f, wo: vec3
     }
     var colour = sum / total;
 
-    let changed = (constants.reset & SUBSURFACE_LIGHTING_CHANGED) != 0u || sky_changed();
-    let longest = select(MAX_HISTORY_FRAMES, CHANGED_HISTORY_FRAMES, changed);
-    let count = 1.0 + min(history.w, longest - 1.0);
+    let count = 1.0 + kept;
     colour = mix(colour, history.rgb, 1.0 - 1.0 / count);
     textureStore(subsurface_history, pixel, vec4u(pack2x16float(colour.rg), pack2x16float(vec2f(colour.b, count)),
         bitcast<u32>(depth), textureLoad(gbuffer, attachment_pixel(pixel), 0).a));

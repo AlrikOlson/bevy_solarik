@@ -1,3 +1,4 @@
+import bevy_solarik::realtime::history_confidence::{HISTORY_CONFIDENCE, history_confidence};
 import bevy_solarik::realtime::mirror_motion::{MIRROR_DEPTH, MIRROR_READY, MIRROR_PRIOR_DEPTH};
 import bevy_solarik::realtime::opaque_sampling::{RESOLVED_MIRROR, NO_SCATTERING_SAMPLE, SPATIAL_MIRROR};
 import bevy_solarik::realtime::camera_visibility::{hides_raster, HAS_CAMERA_HITS};
@@ -21,6 +22,8 @@ import bevy_solarik::realtime::gbuffer_utils::{reconstruct_world_position, camer
 @group(0) @binding(10) var camera_hits: texture_2d<u32>;
 @group(0) @binding(11) var samples: texture_2d<u32>;
 @group(0) @binding(12) var<uniform> sky_revisions: vec2u;
+// History confidence per 3 x 3 pixel block; valid when flags hold HISTORY_CONFIDENCE.
+@group(0) @binding(13) var light_confidence: texture_2d<f32>;
 var<immediate> flags: u32;
 
 fn donor(pixel: vec2u) -> u32 {
@@ -189,10 +192,16 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3u) {
     let slope = roughness * roughness;
     // A new history draws over a larger part of the projected rough lobe.
     // Established histories can recover the same energy with a smaller radius.
+    // After a light or bounded geometry change, history is kept in proportion
+    // to the measured confidence of this pixel. A pixel below 0.5 filters with
+    // the radius of a new history.
+    let lighting_kept = select(1.0, history_confidence(light_confidence, id.xy),
+        (flags & HISTORY_CONFIDENCE) != 0u);
     let established = (flags & 1u) != 0u && sky_revisions.x == sky_revisions.y;
+    let settled = established && lighting_kept >= 0.5;
     let spacing = f32(max(1u, (flags >> 16u) & 7u));
-    let radius = min(spacing * select(28.0, 14.0, established),
-        select(0.18, 0.125, established) * slope * abs(view.clip_from_view[1][1]) * size.y);
+    let radius = min(spacing * select(28.0, 14.0, settled),
+        select(0.18, 0.125, settled) * slope * abs(view.clip_from_view[1][1]) * size.y);
     // No primary surface guides exist for sky. Emission and sharp reflections
     // retain their measured native texture and silhouette.
     if depth == 0.0 || hidden(id.xy) || radius < 1.5 || slope <= 0.0225
@@ -276,7 +285,7 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3u) {
     if history.a > 0.0 {
         let variance = max(moments.y - moments.x * moments.x, 0.0) + old_variance;
         let confidence = saturate(1.0 - abs(old_moments.x - moments.x) / max(0.02, 3.0 * sqrt(variance)));
-        count += min(history.a, 15.0) * confidence;
+        count += min(history.a, 15.0) * confidence * lighting_kept;
         color = mix(color, history.rgb, 1.0 - 1.0 / count);
         moments = mix(moments, old_moments, 1.0 - 1.0 / count);
     }

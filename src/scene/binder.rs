@@ -133,9 +133,13 @@ pub struct RaytracingSceneBindings {
     /// (`MATERIAL_FLAG_SUBSURFACE`). Selects the realtime subsurface pass.
     pub(crate) has_subsurface: bool,
     pub(crate) has_canopy: bool,
-    /// Region about the render origin untouched by this frame's geometry.
-    /// Infinity means unchanged; zero means unknown or global lighting change.
+    /// Region about the render origin untouched by this event's geometry.
+    /// Infinity means unchanged; zero means unknown or a global change other
+    /// than a light edit.
     pub(crate) history_stable_radius: f32,
+    /// Directional or local lights were added, removed, moved or changed
+    /// colour or intensity in this event.
+    pub(crate) history_lights_changed: bool,
     pub(crate) history_generation: u64,
     /// A new density field invalidates a progressive camera's accumulated light.
     pub(crate) fog_revision: u64,
@@ -214,7 +218,10 @@ pub(crate) struct SceneCache {
     slots: bevy_render::scene_slots::SceneSlots,
     instance_inputs: Vec<Option<RayInstanceInput>>,
     input_roots: super::input_roots::InputRoots,
+    /// Radius untouched by this frame's geometry and global changes. Light-only
+    /// changes leave it infinite and set `lights_changed`.
     history_stable_radius: f32,
+    lights_changed: bool,
     motion_only: bool,
     regions: super::history::Regions,
     dependencies: super::dependencies::Dependencies,
@@ -273,6 +280,53 @@ struct SceneInputs {
     medium: GpuLightMedium,
     weather: Option<AssetId<Image>>,
     rings: crate::rings::RingData,
+}
+
+/// How a frame's scene inputs differ from the previous frame's, for lighting history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InputChange {
+    None,
+    /// Only directional or local lights were added, removed, moved or changed
+    /// colour or intensity.
+    Lights,
+    /// The environment, ray distance limits, alpha testing, medium, weather or
+    /// rings changed, or there is no previous frame.
+    Global,
+}
+
+impl SceneInputs {
+    fn change_from(&self, previous: Option<&Self>) -> InputChange {
+        let Some(previous) = previous else {
+            return InputChange::Global;
+        };
+        let Self {
+            directional,
+            local,
+            sky,
+            sky_intensity,
+            ray_max,
+            ray_min,
+            alpha_testing,
+            medium,
+            weather,
+            rings,
+        } = self;
+        let others_equal = *sky == previous.sky
+            && *sky_intensity == previous.sky_intensity
+            && *ray_max == previous.ray_max
+            && *ray_min == previous.ray_min
+            && *alpha_testing == previous.alpha_testing
+            && *medium == previous.medium
+            && *weather == previous.weather
+            && *rings == previous.rings;
+        if !others_equal {
+            InputChange::Global
+        } else if *directional != previous.directional || *local != previous.local {
+            InputChange::Lights
+        } else {
+            InputChange::None
+        }
+    }
 }
 
 fn update_instance_inputs(
@@ -679,12 +733,17 @@ pub(crate) fn prepare_raytracing_scene_bindings(
     // old/new support; emitter, environment and unknown extensions remain global.
     // Known material registries are diffed by used material in Dependencies.
     // Preparing or evicting an unused terrain tile must not erase canopy GI.
-    let global_history_change = fog_changed
+    // A light-only change keeps the geometry radius and is published as its
+    // own flag, so passes that test each pixel's lighting keep their history.
+    let input_change = inputs.change_from(scene_cache.inputs.as_ref());
+    let other_global_change = fog_changed
         || changes.global
         || canopy.history_global_changed
-        || scene_cache.inputs.as_ref() != Some(&inputs)
+        || input_change == InputChange::Global
         || collimated.is_changed()
         || fallback_texture.is_changed();
+    let lights_changed = input_change == InputChange::Lights;
+    let global_history_change = other_global_change || lights_changed;
     bevy_render::diagnostic::profile_value(
         "scene.history_registry_changed",
         f64::from(detailed.is_changed() || gaussian.is_changed() || lommel.is_changed()),
@@ -695,11 +754,12 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         f64::from(global_history_change),
         "count",
     );
-    scene_cache.history_stable_radius = if global_history_change {
+    scene_cache.history_stable_radius = if other_global_change {
         0.0
     } else {
         f32::INFINITY
     };
+    scene_cache.lights_changed = lights_changed;
     scene_cache.motion_only = !global_history_change && canopy.changed_bounds.is_empty();
     scene_cache.regions.clear(global_history_change);
     for &[min, max] in &canopy.changed_bounds {
@@ -723,8 +783,11 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         )
     };
     let mut history_binding_changed = false;
-    if scene_cache.history_stable_radius.is_finite() {
-        raytracing_scene_bindings.history_stable_radius = scene_cache.history_stable_radius;
+    let geometry_radius = scene_cache.history_stable_radius;
+    let history_event = scene_cache.lights_changed || geometry_radius.is_finite();
+    if history_event {
+        raytracing_scene_bindings.history_stable_radius = geometry_radius;
+        raytracing_scene_bindings.history_lights_changed = scene_cache.lights_changed;
         raytracing_scene_bindings.history_only_color_images = changes.only_color_images
             && instance_inputs_unchanged
             && !full_inputs
@@ -759,12 +822,17 @@ pub(crate) fn prepare_raytracing_scene_bindings(
     }
     bevy_render::diagnostic::profile_value(
         "scene.history_changed",
-        f64::from(scene_cache.history_stable_radius.is_finite()),
+        f64::from(history_event),
         "count",
     );
     bevy_render::diagnostic::profile_value(
         "scene.history_full_reset",
-        f64::from(scene_cache.history_stable_radius == 0.0),
+        f64::from(geometry_radius == 0.0),
+        "count",
+    );
+    bevy_render::diagnostic::profile_value(
+        "scene.history_lights_changed",
+        f64::from(history_event && scene_cache.lights_changed),
         "count",
     );
     // Motion only updates this fixed-size buffer. Do it before either fast
@@ -1720,6 +1788,7 @@ impl RaytracingSceneBindings {
             has_subsurface: false,
             has_canopy: false,
             history_stable_radius: 0.0,
+            history_lights_changed: false,
             history_generation: 0,
             fog_revision: 0,
             has_fog: false,
@@ -2281,6 +2350,46 @@ mod tests {
             0.0,
             "missing material fails closed"
         );
+    }
+
+    fn inputs() -> SceneInputs {
+        SceneInputs {
+            directional: vec![(Entity::PLACEHOLDER, GpuDirectionalLight::default())],
+            local: vec![(Entity::PLACEHOLDER, GpuLocalLight::default())],
+            sky: None,
+            sky_intensity: 1.0,
+            ray_max: 1000.0,
+            ray_min: 1e-4,
+            alpha_testing: true,
+            medium: GpuLightMedium::default(),
+            weather: None,
+            rings: crate::rings::RingData::default(),
+        }
+    }
+
+    #[test]
+    fn light_edits_alone_are_told_apart_from_other_input_changes() {
+        let previous = inputs();
+        assert_eq!(inputs().change_from(None), InputChange::Global);
+        assert_eq!(inputs().change_from(Some(&previous)), InputChange::None);
+        let mut sun = inputs();
+        sun.directional[0].1.direction_to_light = Vec3::Y;
+        assert_eq!(sun.change_from(Some(&previous)), InputChange::Lights);
+        let mut lamp = inputs();
+        lamp.local[0].1.radiance = Vec3::ONE;
+        assert_eq!(lamp.change_from(Some(&previous)), InputChange::Lights);
+        let mut removed = inputs();
+        removed.local.clear();
+        assert_eq!(removed.change_from(Some(&previous)), InputChange::Lights);
+        let mut sky = inputs();
+        sky.sky_intensity = 2.0;
+        assert_eq!(sky.change_from(Some(&previous)), InputChange::Global);
+        // A light edit in the same frame as an environment edit is a global change.
+        sky.directional[0].1.direction_to_light = Vec3::Y;
+        assert_eq!(sky.change_from(Some(&previous)), InputChange::Global);
+        let mut rays = inputs();
+        rays.ray_max = 10.0;
+        assert_eq!(rays.change_from(Some(&previous)), InputChange::Global);
     }
 
     #[test]

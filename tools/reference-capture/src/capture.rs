@@ -677,6 +677,9 @@ impl Renderer {
         if matches!(run.subject, Subject::Studio | Subject::StudioOpaque) {
             scene::studio::release(world);
         }
+        if run.subject == Subject::SunFence {
+            scene::sun_fence::release(world);
+        }
         let objects: Vec<_> = world
             .query_filtered::<Entity, With<SceneObject>>()
             .iter(world)

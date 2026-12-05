@@ -146,6 +146,6 @@ cargo test --locked --test subsurface_walk -- --ignored --nocapture
 
 ## Known limits
 
-- **Speckle while lights move.** Any change to a directional or local light resets all lighting history in that frame. While the light moves, one walk per pixel with an 8 frame history leaves bright single-pixel samples on the candle, the marble and the shadowed face. Opaque surfaces show the same reset as less visible speckle.
+- **Speckle while lights move.** While a light or object changes, the subsurface history holds at most 1 + 7 × confidence frames, where the confidence measures the change of the light arriving at each 3 × 3 pixel block ([history through light and object changes](temporal-response.md#history-through-light-and-object-changes)). One walk per pixel over at most 8 frames still leaves bright single-pixel samples on the candle and the face: in the studio replay their pixel-scale noise is unchanged. A longer history lowers it but lags the moving light.
 - **Specular layer with the denoiser.** The opaque denoiser blurs the shadow edge of the specular layer, so the slab cases with a specular layer exceed their limits with the denoiser on. Without the denoiser they pass. In the wedge with a specular layer, two green bands are 3.05% and 3.33% above Cycles with and without the denoiser.
 - **Overlapping meshes.** A walk ends at any surface of its own mesh. Overlapping closed meshes of the same material lose light at the overlap.

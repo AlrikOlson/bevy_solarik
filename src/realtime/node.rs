@@ -38,11 +38,19 @@ use bevy_render::{
 use bevy_shader::{Shader, ShaderDefVal};
 use bevy_utils::default;
 
-use super::pass_bindings::{
-    CACHE_BINDINGS, DIRECT_BINDINGS, INDIRECT_BINDINGS, MIRROR_BINDINGS, PRIMARY_BINDINGS,
-    PROPOSAL_BINDINGS, SHADING_COPY_BINDINGS, SHADING_MAP_BINDINGS, SPECULAR_BINDINGS,
-    VISIBILITY_BINDINGS, pass_group, pass_layout,
+use super::light_change::{
+    FILTER_PASSES, HISTORY_CONFIDENCE, HistoryEvent, PREVIOUS_CONFIDENCE, block_grid,
 };
+use super::pass_bindings::{
+    CACHE_BINDINGS, DIRECT_BINDINGS, INDIRECT_BINDINGS, LIGHT_CHANGE_BINDINGS, MIRROR_BINDINGS,
+    PRIMARY_BINDINGS, PROPOSAL_BINDINGS, SHADING_COPY_BINDINGS, SHADING_MAP_BINDINGS,
+    SPECULAR_BINDINGS, VISIBILITY_BINDINGS, pass_group, pass_layout,
+};
+
+/// Step of the random seed between consecutive render frames. The gradient
+/// pass in `restir_di.wesl` (`FRAME_SEED_STEP` in `light_change.wesl`) steps
+/// back by it to replay the previous frame's light samples.
+const FRAME_SEED_STEP: u32 = 5782582;
 
 /// Resource holding the Solarik lighting pipeline configuration.
 #[derive(Resource)]
@@ -84,6 +92,12 @@ pub struct SolarikLightingPipelines {
     presample_light_tiles_pipeline: CachedComputePipelineId,
     di_initial_and_temporal_pipeline: super::view_pipelines::ScenePipelines,
     di_spatial_and_shade_pipeline: super::view_pipelines::ScenePipelines,
+    /// `light_gradients` in `restir_di.wesl`, with the direct layout.
+    light_gradients_pipeline: super::view_pipelines::ScenePipelines,
+    light_change_layout: BindGroupLayoutDescriptor,
+    filter_light_gradients_pipeline: CachedComputePipelineId,
+    light_confidence_pipeline: CachedComputePipelineId,
+    light_change_total_pipeline: CachedComputePipelineId,
     gi_initial_and_temporal_pipeline: super::view_pipelines::ScenePipelines,
     gi_camera_entry_pipeline: super::view_pipelines::ScenePipelines,
     gi_spatial_and_shade_pipeline: super::view_pipelines::ScenePipelines,
@@ -231,6 +245,12 @@ pub fn prepare_primary_glass(
         p.di_spatial_and_shade_pipeline
             .select(scene.shader_variant())
             .id(&cache),
+        p.light_gradients_pipeline
+            .select(scene.shader_variant())
+            .id(&cache),
+        p.filter_light_gradients_pipeline,
+        p.light_confidence_pipeline,
+        p.light_change_total_pipeline,
         p.gi_initial_and_temporal_pipeline
             .select(scene.shader_variant())
             .id(&cache),
@@ -504,6 +524,10 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         Some(presample_light_tiles_pipeline),
         Some(di_initial_and_temporal_pipeline),
         Some(di_spatial_and_shade_pipeline),
+        Some(light_gradients_pipeline),
+        Some(filter_light_gradients_pipeline),
+        Some(light_confidence_pipeline),
+        Some(light_change_total_pipeline),
         Some(gi_initial_and_temporal_pipeline),
         Some(gi_spatial_and_shade_pipeline),
         Some(specular_gi_pipeline),
@@ -548,6 +572,15 @@ pub fn solarik_lighting<const PRIMARY: bool>(
                 .select(scene_bindings.shader_variant())
                 .id(&pipeline_cache),
         ),
+        selected_pipeline(
+            pipelines
+                .light_gradients_pipeline
+                .select(scene_bindings.shader_variant())
+                .id(&pipeline_cache),
+        ),
+        selected_pipeline(pipelines.filter_light_gradients_pipeline),
+        selected_pipeline(pipelines.light_confidence_pipeline),
+        selected_pipeline(pipelines.light_change_total_pipeline),
         selected_pipeline(
             pipelines
                 .gi_initial_and_temporal_pipeline
@@ -721,6 +754,9 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         (38, work_dispatch.as_entire_binding()),
         (39, &s.light_tile_resolved_samples),
         (40, caustics.map.as_entire_binding()),
+        (44, s.light_change.buffer.as_entire_binding()),
+        (45, &s.light_change.confidence),
+        (46, &s.light_change.confidence),
     ));
     let group = |layout| pass_group(&render_device, &pipeline_cache, layout, &entries[..]);
     let bind_group = group(if PRIMARY {
@@ -754,12 +790,18 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         frame_count.0
     };
     let frame_index = render_frame
-        .wrapping_mul(5782582)
+        .wrapping_mul(FRAME_SEED_STEP)
         .wrapping_add(s.seed.unwrap_or(0));
+    // Light-only changes leave the geometry radius infinite. Passes that test
+    // each pixel's lighting keep their history; the others restart below.
     let stable_radius = s.history.stable_radius(
         scene_bindings.history_generation,
         scene_bindings.history_stable_radius,
     );
+    let lights_changed = !solarik_lighting.reset
+        && scene_bindings.history_lights_changed
+        && s.history
+            .has_one_pending_event(scene_bindings.history_generation);
     let regional = std::env::var("SOLARIK_REGIONAL_HISTORY").is_ok_and(|v| v == "1")
         && scene_bindings.history_regional
         && s.history
@@ -773,6 +815,9 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     } else {
         0u32
     };
+    // History of these passes has no per-pixel light test: any light change
+    // restarts it, as a global scene change does.
+    let unguarded_flags = if lights_changed { 1u32 } else { reset_flags };
 
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
@@ -944,6 +989,31 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         return;
     }
 
+    // A light change or a bounded geometry change keeps the history of the
+    // indirect, denoising and subsurface passes where the measured direct
+    // lighting did not change (light_change.rs). The measurement runs in the
+    // frame of each such change and the 7 frames after it.
+    let event = if reset_flags == 1 {
+        HistoryEvent::Reset
+    } else if lights_changed || reset_flags & 2 != 0 {
+        HistoryEvent::Measured
+    } else {
+        HistoryEvent::None
+    };
+    let confidence_run = s.light_change.advance(render_frame, event);
+    let confidence_flag = if confidence_run.is_some() {
+        HISTORY_CONFIDENCE
+    } else {
+        0
+    };
+    let indirect_flags = if confidence_run.is_some() {
+        reset_flags | HISTORY_CONFIDENCE
+    } else {
+        unguarded_flags
+    };
+    let blocks = block_grid(s.view_size);
+    let (block_x, block_y) = (blocks.x.div_ceil(8), blocks.y.div_ceil(8));
+
     // Metal stage-boundary counters require a new pass. Each stage binds its
     // own view resources. Restore the shared scene binding after each split.
     macro_rules! trace_stage {
@@ -969,7 +1039,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         0,
         bytemuck::cast_slice(&[
             frame_index,
-            reset_flags,
+            unguarded_flags,
             render_frame,
             stable_radius.to_bits(),
         ]),
@@ -977,9 +1047,61 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     pass.dispatch_workgroups(light_tile_count(s.view_size), 1, 1);
     d.end(&mut pass);
 
+    // The direct reservoirs and per-pixel luminances still hold the previous
+    // frame's final samples. Measuring before the world cache update lets the
+    // cache use this frame's change.
+    if let Some(run) = confidence_run {
+        let d = diagnostics.time_span(&mut pass, "solarik_lighting/light_change");
+        pass.set_bind_group(
+            1,
+            &bind_group,
+            &[
+                view_uniform_offset.offset,
+                previous_view_uniform_offset.offset,
+            ],
+        );
+        pass.set_pipeline(light_gradients_pipeline);
+        pass.set_immediates(
+            0,
+            bytemuck::cast_slice(&[
+                frame_index,
+                reset_flags | shading_flags,
+                render_frame,
+                stable_radius.to_bits(),
+            ]),
+        );
+        pass.dispatch_workgroups(block_x, block_y, 1);
+        pass.set_bind_group(
+            1,
+            &group(&pipelines.light_change_layout),
+            &[
+                view_uniform_offset.offset,
+                previous_view_uniform_offset.offset,
+            ],
+        );
+        pass.set_pipeline(filter_light_gradients_pipeline);
+        for index in 0..FILTER_PASSES {
+            pass.set_immediates(
+                0,
+                bytemuck::cast_slice(&[frame_index, index << 8, render_frame, 0]),
+            );
+            pass.dispatch_workgroups(block_x, block_y, 1);
+        }
+        let previous = if run.previous { PREVIOUS_CONFIDENCE } else { 0 };
+        pass.set_pipeline(light_confidence_pipeline);
+        pass.set_immediates(
+            0,
+            bytemuck::cast_slice(&[frame_index, previous, render_frame, 0]),
+        );
+        pass.dispatch_workgroups(block_x, block_y, 1);
+        pass.set_pipeline(light_change_total_pipeline);
+        pass.dispatch_workgroups(1, 1, 1);
+        d.end(&mut pass);
+    }
+
     // On a color-only publication the old points and normals still lie on the
     // current scene. Discard all their energy before issuing this frame's rays.
-    let relight_positions = reset_flags == 1
+    let relight_positions = unguarded_flags == 1
         && !solarik_lighting.reset
         && scene_bindings.history_only_color_images
         && s.history
@@ -1004,7 +1126,10 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         let selected_work = indirect_group(&s.world_cache_active_cells_dispatch);
         pass.set_bind_group(2, &active_work, &[]);
 
-        let cache_flags = reset_flags | (u32::from(relight_positions) << 3);
+        // A measured light change blends new samples by the measured fraction
+        // instead of resetting the cache.
+        let cache_reset = indirect_flags;
+        let cache_flags = cache_reset | (u32::from(relight_positions) << 3);
         pass.set_pipeline(decay_world_cache_pipeline);
         pass.set_immediates(
             0,
@@ -1017,7 +1142,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         );
         pass.dispatch_workgroups((WORLD_CACHE_SIZE / 1024) as u32, 1, 1);
 
-        if reset_flags & 1 == 0 || relight_positions {
+        if cache_reset & 1 == 0 || relight_positions {
             pass.set_pipeline(compact_world_cache_single_block_pipeline);
             pass.dispatch_workgroups((WORLD_CACHE_SIZE / 1024) as u32, 1, 1);
 
@@ -1045,7 +1170,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
             0,
             bytemuck::cast_slice(&[
                 frame_index,
-                reset_flags,
+                cache_reset,
                 render_frame,
                 stable_radius.to_bits(),
             ]),
@@ -1060,7 +1185,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
             0,
             bytemuck::cast_slice(&[
                 frame_index,
-                reset_flags,
+                cache_reset,
                 render_frame,
                 stable_radius.to_bits(),
             ]),
@@ -1130,7 +1255,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
                 frame_index,
                 shading_flags,
                 render_frame,
-                u32::from(consecutive && (reset_flags == 0 || local_motion)),
+                u32::from(consecutive && (unguarded_flags == 0 || local_motion)),
             ]),
         );
         pass.dispatch_workgroups(dx, dy, 1);
@@ -1180,27 +1305,18 @@ pub fn solarik_lighting<const PRIMARY: bool>(
             previous_view_uniform_offset.offset,
         ],
     );
+    let direct_constants = [
+        frame_index,
+        reset_flags | shading_flags,
+        render_frame,
+        stable_radius.to_bits(),
+    ];
     dispatch_shading(
         &mut pass,
         di_initial_and_temporal_pipeline,
-        [
-            frame_index,
-            reset_flags | shading_flags,
-            render_frame,
-            stable_radius.to_bits(),
-        ],
+        direct_constants,
     );
-
-    dispatch_shading(
-        &mut pass,
-        di_spatial_and_shade_pipeline,
-        [
-            frame_index,
-            reset_flags | shading_flags,
-            render_frame,
-            stable_radius.to_bits(),
-        ],
-    );
+    dispatch_shading(&mut pass, di_spatial_and_shade_pipeline, direct_constants);
 
     d.end(&mut pass);
 
@@ -1235,7 +1351,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         light_source.map_or(gi_initial_and_temporal_pipeline, |(_, pipeline)| pipeline),
         [
             frame_index,
-            reset_flags | shading_flags,
+            indirect_flags | shading_flags,
             render_frame,
             stable_radius.to_bits(),
         ],
@@ -1256,7 +1372,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         gi_spatial_and_shade_pipeline,
         [
             frame_index,
-            reset_flags | shading_flags,
+            indirect_flags | shading_flags,
             render_frame,
             stable_radius.to_bits(),
         ],
@@ -1346,11 +1462,12 @@ pub fn solarik_lighting<const PRIMARY: bool>(
             } else {
                 0
             }
-            | if reset_flags != 0 {
+            | if unguarded_flags != 0 {
                 super::subsurface_history::SUBSURFACE_LIGHTING_CHANGED
             } else {
                 0
-            };
+            }
+            | confidence_flag;
         (passes, targets, frame, group, flags)
     });
     let subsurface_offsets = [
@@ -1391,7 +1508,9 @@ pub fn solarik_lighting<const PRIMARY: bool>(
                     offset: SKY_REVISIONS_OFFSET,
                     size: bevy_render::render_resource::BufferSize::new(8),
                 },
+                confidence: &s.light_change.confidence,
                 flags: shading_flags
+                    | confidence_flag
                     | ((render_frame & 1) << 8)
                     // Parallel rays retain their native filter footprint.
                     | (if sampling.is_some() { rate } else { 1 } << 16)
@@ -1403,7 +1522,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
                     previous_view_uniform_offset.offset,
                 ],
                 frame: frame_count.0,
-                reset: reset_flags != 0,
+                reset: unguarded_flags != 0 && confidence_run.is_none(),
                 mirror_motion: local_motion,
             },
         );
@@ -1587,6 +1706,15 @@ pub fn init_solari_lighting_pipelines(
             43,
             texture_storage_2d(TextureFormat::Rgba32Uint, StorageTextureAccess::WriteOnly),
         ),
+        (44, storage_buffer_sized(false, None)),
+        (
+            45,
+            texture_storage_2d(TextureFormat::R32Float, StorageTextureAccess::WriteOnly),
+        ),
+        (
+            46,
+            texture_2d(TextureSampleType::Float { filterable: false }),
+        ),
     ));
     let receiver_layout = pass_layout(
         "solarik_caustic_receivers",
@@ -1604,6 +1732,8 @@ pub fn init_solari_lighting_pipelines(
     );
     let proposal_layout = pass_layout("solarik_light_proposals", &entries[..], PROPOSAL_BINDINGS);
     let direct_layout = pass_layout("solarik_direct", &entries[..], DIRECT_BINDINGS);
+    let light_change_layout =
+        pass_layout("solarik_light_change", &entries[..], LIGHT_CHANGE_BINDINGS);
     let cache_layout = pass_layout("solarik_cache", &entries[..], CACHE_BINDINGS);
     let indirect_layout = pass_layout("solarik_indirect", &entries[..], INDIRECT_BINDINGS);
     let mirror_layout = pass_layout("solarik_mirror_visibility", &entries[..], MIRROR_BINDINGS);
@@ -1980,6 +2110,39 @@ pub fn init_solari_lighting_pipelines(
                 vec![],
             ),
         ),
+        light_gradients_pipeline: super::view_pipelines::ScenePipelines::new(deferred_pipeline(
+            &direct_layout,
+            "solarik_lighting_light_gradients_pipeline",
+            "light_gradients",
+            load_embedded_asset!(asset_server.as_ref(), "restir_di.wesl"),
+            None,
+            vec![],
+        )),
+        filter_light_gradients_pipeline: create_pipeline(
+            &light_change_layout,
+            "solarik_lighting_filter_light_gradients_pipeline",
+            "filter_light_gradients",
+            load_embedded_asset!(asset_server.as_ref(), "light_confidence.wesl"),
+            None,
+            vec![],
+        ),
+        light_confidence_pipeline: create_pipeline(
+            &light_change_layout,
+            "solarik_lighting_light_confidence_pipeline",
+            "light_confidence",
+            load_embedded_asset!(asset_server.as_ref(), "light_confidence.wesl"),
+            None,
+            vec![],
+        ),
+        light_change_total_pipeline: create_pipeline(
+            &light_change_layout,
+            "solarik_lighting_light_change_total_pipeline",
+            "light_change_total",
+            load_embedded_asset!(asset_server.as_ref(), "light_confidence.wesl"),
+            None,
+            vec![],
+        ),
+        light_change_layout,
         gi_initial_and_temporal_pipeline: diffuse_initial(false),
         gi_camera_entry_pipeline: diffuse_initial(true),
         gi_spatial_and_shade_pipeline: super::view_pipelines::ScenePipelines::new(

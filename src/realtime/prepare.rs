@@ -79,6 +79,9 @@ pub struct SolarikLightingResources {
     pub di_reservoirs_a: TextureView,
     pub(super) scratch: Arc<ViewLightingScratch>,
     pub(super) previous_surface: TextureView,
+    /// Lighting change measurement and history confidence: 4 bytes per pixel
+    /// and 28 bytes per 3 × 3 pixel block, 14.8 MB at 1920 × 1080.
+    pub(super) light_change: super::light_change::ViewLightChange,
     /// Walk estimates and histories of the subsurface passes. Created the
     /// first time this view renders a scene with a subsurface material.
     pub(super) subsurface: std::sync::OnceLock<super::subsurface_history::SubsurfaceTargets>,
@@ -299,6 +302,7 @@ pub(super) fn prepare_solari_lighting_resources(
             di_reservoirs_a,
             scratch: view_scratch,
             previous_surface,
+            light_change: super::light_change::ViewLightChange::new(&render_device, view_size),
             subsurface: Default::default(),
             #[cfg(feature = "graphics_debug")]
             optical_shading: Default::default(),

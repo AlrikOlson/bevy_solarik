@@ -75,6 +75,13 @@ fn sky_changed() -> bool { return world_cache.sky_revisions.x != world_cache.sky
 @group(1) @binding(42) var previous_subsurface_history: texture_2d<u32>;
 @group(1) @binding(43) var subsurface_history: texture_storage_2d<rgba32uint, write>;
 
+// Lighting change measurement: the word layout is in `light_change.wesl`.
+@group(1) @binding(44) var<storage, read_write> light_change: array<u32>;
+// History confidence per 3 x 3 pixel block. The confidence pass writes it
+// through binding 45; later passes of the same frame read it through binding 46.
+@group(1) @binding(45) var light_confidence_out: texture_storage_2d<r32float, write>;
+@group(1) @binding(46) var light_confidence: texture_2d<f32>;
+
 @if((DLSS_RR_GUIDE_BUFFERS))
 @group(2) @binding(0) var diffuse_albedo: texture_storage_2d<rgba8unorm, write>;
 @if((DLSS_RR_GUIDE_BUFFERS))
@@ -87,7 +94,8 @@ fn sky_changed() -> bool { return world_cache.sky_revisions.x != world_cache.sky
 @group(2) @binding(4) var specular_motion_vectors: texture_storage_2d<rg16float, write>;
 
 // frame_index retains the renderer's scrambled RNG seed. It is not a clock.
-// reset bit 0: all history; bit 1: geometry changed; bit 2: regional support available.
+// reset bit 0: all history; bit 1: geometry changed; bit 2: regional support available;
+// bit 4: a history confidence was measured (history_confidence.wesl).
 // The primary glass pass uses bit 31 for camera-owned optical reconstruction.
 // A finite stable_radius bounds the region untouched by changed occluders.
 struct PushConstants {

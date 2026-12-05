@@ -301,6 +301,7 @@ impl Pipelines {
                     texture_2d(TextureSampleType::Uint),
                     texture_2d(TextureSampleType::Uint),
                     uniform_buffer::<UVec2>(false),
+                    texture_2d(TextureSampleType::Float { filterable: false }),
                 ),
             ),
         );
@@ -357,6 +358,7 @@ impl Pipelines {
                 inputs.hits,
                 inputs.sampling_map,
                 BindingResource::Buffer(inputs.sky_revisions),
+                inputs.confidence,
             )),
         );
         let consecutive = history.last == Some(inputs.frame.wrapping_sub(1));
@@ -380,6 +382,9 @@ pub(super) struct Inputs<'a> {
     pub hits: &'a TextureView,
     pub sampling_map: &'a TextureView,
     pub sky_revisions: bevy_render::render_resource::BufferBinding<'a>,
+    /// History confidence per 3 × 3 pixel block, read when `flags` holds
+    /// `light_change::HISTORY_CONFIDENCE`.
+    pub confidence: &'a TextureView,
     pub flags: u32,
     pub view: BindingResource<'a>,
     pub previous: BindingResource<'a>,

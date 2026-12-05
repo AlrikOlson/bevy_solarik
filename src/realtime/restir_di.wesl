@@ -18,7 +18,7 @@ import bevy_solarik::scene::brdf::evaluate_diffuse_brdf;
 import bevy_solarik::scene::brdf::{evaluate_specular_brdf, specular_brdf_pdf, view_facing_normal};
 import bevy_solarik::scene::sampling::power_heuristic;
 import bevy_solarik::realtime::specular_gi::DIFFUSE_GI_REUSE_ROUGHNESS_THRESHOLD;
-import bevy_solarik::realtime::gbuffer_utils::{gpixel_resolve, camera_outgoing, pixel_angle, lighting_sample_count};
+import bevy_solarik::realtime::gbuffer_utils::{ResolvedGPixel, gpixel_resolve, camera_outgoing, pixel_angle, lighting_sample_count};
 import bevy_solarik::realtime::gbuffer_utils::pixel_dissimilar;
 import bevy_solarik::realtime::gbuffer_utils::permute_pixel;
 import bevy_solarik::realtime::gbuffer_utils::raster_reconstruction_error;
@@ -48,6 +48,11 @@ import bevy_solarik::realtime::gbuffer_utils::matching_previous_surface;
 import bevy_solarik::realtime::realtime_bindings::{view, previous_view};
 import bevy_solarik::realtime::realtime_bindings::attachment_pixel;
 import bevy_solarik::realtime::realtime_bindings::constants as lighting_constants;
+import bevy_solarik::realtime::history_confidence::BLOCK;
+import bevy_render::maths::PI;
+import bevy_solarik::realtime::light_change::{
+    FRAME_SEED_STEP, block_grid, half_precision, previous_direct_luminance, store_direct_luminance, store_gradient,
+};
 
 // https://intro-to-restir.cwyman.org/presentations/2023ReSTIR_Course_Notes.pdf
 // https://d1qx31qr3h6wln.cloudfront.net/publications/ReSTIR%20GI.pdf
@@ -150,15 +155,43 @@ fn spatial_and_shade(@builtin(global_invocation_id) dispatch: vec3<u32>) {
         sample = reservoir_sample(result);
     }
     if all(sample.energy == vec3f(0.0)) {
+        store_direct_luminance(global_id.xy, 0.0);
         textureStore(view_output, attachment_pixel(global_id.xy), vec4f(surface.material.emissive * view.exposure, 1.0));
         return;
     }
 
+    let direct = shade_direct(global_id.xy, depth, surface, wo, sample);
+    store_direct_luminance(global_id.xy, change_luminance(direct, surface, sample.wi));
+    textureStore(view_output, attachment_pixel(global_id.xy), vec4((direct.light + surface.material.emissive) * view.exposure, 1.0));
+}
+
+struct DirectShading {
+    // Light the pixel reflects towards the camera.
+    light: vec3f,
+    // Light that reaches the surface through the shadow ray, before the BRDF.
+    arriving: vec3f,
+}
+
+// Exposed luminance that the gradient pass compares between frames. A
+// subsurface material's diffuse light leaves at other points, so its change
+// is measured from the light arriving at this point, weighted by a Lambertian
+// BRDF of its base colour.
+fn change_luminance(shading: DirectShading, surface: ResolvedGPixel, wi: vec3f) -> f32 {
+    var light = shading.light;
+    if surface.material.subsurface {
+        light += shading.arriving * surface.material.base_color / PI * max(dot(surface.world_normal, wi), 0.0);
+    }
+    return dot(light * view.exposure, vec3f(0.2126, 0.7152, 0.0722));
+}
+
+// Direct light of `sample` at a camera pixel: one shadow connection times the
+// diffuse BRDF and, above the glossy roughness threshold, the specular BRDF.
+fn shade_direct(pixel: vec2u, depth: f32, surface: ResolvedGPixel, wo: vec3f, sample: DirectSample) -> DirectShading {
     var raster_error = 0.0;
     // Finite-canopy and Gaussian primary surfaces write analytic intersection
     // depth. Ordinary raster meshes (including VG) retain the snapping bound.
-    if (textureLoad(gbuffer, attachment_pixel(global_id.xy), 0).a & 0x28000000u) == 0u {
-        raster_error = raster_reconstruction_error(global_id.xy, depth, surface.world_normal,
+    if (textureLoad(gbuffer, attachment_pixel(pixel), 0).a & 0x28000000u) == 0u {
+        raster_error = raster_reconstruction_error(pixel, depth, surface.world_normal,
             view.main_pass_viewport.zw, view.world_from_clip, RASTER_SUBPIXEL_STEP);
     }
     let connection = shade_direct_sample(sample, surface.world_position, surface.world_normal, raster_error);
@@ -174,10 +207,76 @@ fn spatial_and_shade(@builtin(global_invocation_id) dispatch: vec3<u32>) {
         }
         brdf += weight * evaluate_specular_brdf(wo, sample.wi, surface.world_normal, surface.material);
     }
-    var pixel_color = connection.rgb * brdf;
-    pixel_color += surface.material.emissive;
-    pixel_color *= view.exposure;
-    textureStore(view_output, attachment_pixel(global_id.xy), vec4(pixel_color, 1.0));
+    return DirectShading(connection.rgb * brdf, connection.rgb);
+}
+
+// One thread per 3 x 3 pixel block (light_change.wesl). Of the block's pixels
+// that the previous frame shaded, take the one whose previous direct luminance
+// was largest, shade its previous light sample again at its current surface
+// with this frame's lights and ray-tracing scene, and store the absolute
+// change and the larger of the two luminances. After Schied et al. (HPG 2018)
+// and RTXDI's ComputeGradients.hlsl, which shades the previous sample forward
+// in the same way when no previous-frame ray-tracing scene exists.
+@compute @workgroup_size(8, 8, 1)
+fn light_gradients(@builtin(global_invocation_id) id: vec3u) {
+    let grid = block_grid();
+    if any(id.xy >= grid) { return; }
+    let size = vec2u(view.main_pass_viewport.zw);
+    var previous_luminance = -1.0;
+    var pixel = vec2u(0u);
+    var previous_pixel = vec2u(0u);
+    for (var i = 0u; i < BLOCK * BLOCK; i++) {
+        let candidate = id.xy * BLOCK + vec2u(i % BLOCK, i / BLOCK);
+        if any(candidate >= size) || textureLoad(depth_buffer, attachment_pixel(candidate), 0) == 0.0 { continue; }
+        let motion = textureLoad(motion_vectors, attachment_pixel(candidate), 0).xy;
+        let source = round(vec2f(candidate) - motion * view.main_pass_viewport.zw);
+        if any(source < vec2f(0.0)) || any(source >= view.main_pass_viewport.zw) { continue; }
+        let luminance = previous_direct_luminance(vec2u(source));
+        if luminance > previous_luminance {
+            previous_luminance = luminance;
+            pixel = candidate;
+            previous_pixel = vec2u(source);
+        }
+    }
+    var gradient = vec2f(0.0);
+    if previous_luminance >= 0.0 {
+        // A block that was dark still measures a light that turned on.
+        let now = half_precision(reshaded_direct_luminance(pixel, previous_pixel));
+        gradient = vec2f(abs(now - previous_luminance), max(now, previous_luminance));
+    }
+    store_gradient(0u, id.x + id.y * grid.x, gradient);
+}
+
+// Exposed luminance of the previous frame's direct light sample of
+// `previous_pixel`, shaded at the current surface of `pixel`.
+fn reshaded_direct_luminance(pixel: vec2u, previous_pixel: vec2u) -> f32 {
+    let depth = textureLoad(depth_buffer, attachment_pixel(pixel), 0);
+    let packed = textureLoad(gbuffer, attachment_pixel(pixel), 0);
+    if mirror_pixel(packed) { return 0.0; }
+    let surface = gpixel_resolve(packed, depth, pixel, view.main_pass_viewport.zw, view.world_from_clip);
+    if !needs_light_reservoir(surface.material) { return 0.0; }
+    let wo = camera_outgoing(surface.world_position, view.view_from_world, view.clip_from_view);
+    let receiver = direct_receiver(surface.world_position, surface.world_normal, surface.material, wo);
+    var sample: DirectSample;
+    let count = analytic_light_count();
+    if count != 0u {
+        // spatial_and_shade drew the previous sample from this random sequence.
+        let previous_index = previous_pixel.x + previous_pixel.y * u32(view.main_pass_viewport.z);
+        var rng = previous_index + lighting_constants.frame_index - FRAME_SEED_STEP;
+        sample = sample_analytic_lights(receiver, count, &rng);
+    } else {
+        var reservoir = load_reservoir_a(previous_pixel);
+        if !reservoir_valid(reservoir) { return 0.0; }
+        let light_id = previous_frame_light_id_translations[reservoir.sample.light_id >> 16u];
+        if light_id == LIGHT_NOT_PRESENT_THIS_FRAME { return 0.0; }
+        reservoir.sample.light_id = (light_id << 16u) | (reservoir.sample.light_id & 0xFFFFu);
+        let resolved = resolve_light_sample(reservoir.sample, light_sources[light_id]);
+        let contribution = resolved_reservoir_contribution(reservoir, resolved, receiver);
+        sample = DirectSample(resolved.world_position, contribution.wi,
+            contribution.radiance * reservoir.unbiased_contribution_weight, contribution.mesh_pdf);
+    }
+    if all(sample.energy == vec3f(0.0)) { return 0.0; }
+    return change_luminance(shade_direct(pixel, depth, surface, wo, sample), surface, sample.wi);
 }
 
 fn reservoir_sample(result: ReservoirMergeResult) -> DirectSample {
@@ -242,9 +341,11 @@ fn load_temporal_reservoir(pixel_id: vec2<u32>, depth: f32, world_position: vec3
     let temporal_pixel_id_float = round(vec2<f32>(pixel_id) - (motion_vector * view.main_pass_viewport.zw));
     var point_temporal_pixel_id = vec2<u32>(temporal_pixel_id_float);
 
-    // DI reservoirs retain unoccluded weights; final visibility is traced now.
-    // Global events and the legacy radius path keep their full fallback.
-    if (lighting_constants.reset & 1u) != 0u || (lighting_constants.reset & 6u) == 2u {
+    // DI reservoirs keep unshadowed weights. Temporal reuse re-evaluates each
+    // previous light with this frame's light data, and shading traces fresh
+    // visibility, so only a global reset discards them. Moved or deformed
+    // occluders and moved or recoloured lights keep them.
+    if (lighting_constants.reset & 1u) != 0u {
         return NeighborInfo(empty_reservoir(), DirectReceiver());
     }
 

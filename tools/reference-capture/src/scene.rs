@@ -4,6 +4,7 @@ pub mod kitchen;
 pub mod mirrors;
 pub mod studio;
 pub mod subsurface;
+pub mod sun_fence;
 mod vanity;
 
 use super::Result;
@@ -37,6 +38,8 @@ pub enum Subject {
     Studio,
     /// The studio with opaque materials in place of subsurface scattering.
     StudioOpaque,
+    /// A fence under a sun that turns, jumps 90 degrees, switches off and on.
+    SunFence,
 }
 
 impl Subject {
@@ -55,6 +58,7 @@ impl Subject {
             Self::Subsurface(case) => &subsurface::SPEC.cases[case].name,
             Self::Studio => "studio",
             Self::StudioOpaque => "studio-opaque",
+            Self::SunFence => "sun-fence",
         }
     }
 
@@ -67,6 +71,7 @@ impl Subject {
             Self::Mirrors => mirrors::camera(0, false),
             Self::Subsurface(case) => subsurface::SPEC.camera(case),
             Self::Studio | Self::StudioOpaque => studio::camera(),
+            Self::SunFence => sun_fence::camera(),
             Self::Calibration => (Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO, 45.0),
             Self::Actor | Self::ActorBaked => actor::camera(),
             Self::Kitchen | Self::KitchenPanes | Self::KitchenCounter => kitchen::camera(0.0),
@@ -159,6 +164,7 @@ pub fn setup(world: &mut World, subject: Subject) -> Result<usize> {
         Subject::Subsurface(case) => subsurface::setup(world, case)?,
         Subject::Studio => studio::setup(world, studio::Interior::Subsurface)?,
         Subject::StudioOpaque => studio::setup(world, studio::Interior::Opaque)?,
+        Subject::SunFence => sun_fence::setup(world)?,
         Subject::Vanity => vanity::setup(world)?,
         Subject::Kitchen | Subject::KitchenPanes | Subject::KitchenCounter => {
             kitchen::setup(world, subject)?;
