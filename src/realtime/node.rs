@@ -363,13 +363,16 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     ),
     mut denoise_histories: Query<&mut super::denoise::History>,
     cameras: super::world_cache::SourceViews,
-    spatial_reflections: Query<
-        (),
-        (
-            With<SolarikReflectionAntialiasing>,
-            Without<bevy_render::camera::TemporalJitter>,
-        ),
-    >,
+    (spatial_reflections, lighting_rates): (
+        Query<
+            (),
+            (
+                With<SolarikReflectionAntialiasing>,
+                Without<bevy_render::camera::TemporalJitter>,
+            ),
+        >,
+        Query<&super::denoise::SolarikLightingRate>,
+    ),
     mut ctx: RenderContext,
 ) {
     let entity = view.entity();
@@ -702,7 +705,11 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     } else {
         &pipelines.empty_visibility
     };
-    let rate = super::denoise::lighting_cell_width(extracted_view.clip_from_view, s.view_size.y);
+    let rate = lighting_rates
+        .get(entity)
+        .copied()
+        .unwrap_or_default()
+        .cell_width(extracted_view.clip_from_view, s.view_size.y);
     // Parallel views have no angular ray separation. Share at most adjacent opaque
     // receivers after testing their world-space footprint; optical paths keep their own rate.
     let opaque_rate = if extracted_view.clip_from_view.w_axis.w != 0.0 {

@@ -90,6 +90,8 @@ SOLARIK_BENCHMARK_CAPTURE=target/benchmark-captures \
 
 The `survey` test renders every scene of the manifest at half of Tungsten's film size in each direction. The reference path tracer renders 1,024 samples per pixel; `SOLARIK_BENCHMARK_SAMPLES` sets another count. The realtime renderer renders 30 frames to let temporal accumulation settle, and the test then takes each pixel's mean and standard deviation over the next 60 frames. `SOLARIK_BENCHMARK_ONLY=car,car2` limits the run to the named scenes. The test prints one table row per scene, then one line per scene with the importer's notes. The run of all scenes takes 158 seconds on an Apple M5 Max.
 
+The realtime images use the default [lighting rate](showcase.md#lighting-rays-per-pixel), in which the pixels of a square cell share one set of lighting rays. At the survey's image sizes the cells are 4 pixels wide in `water-caustic`, `volumetric-caustic` and `cornell-box`; 3 pixels in `glass-of-water`, `veach-mis`, `material-testball`, `teapot`, `teapot-full`, `car2` and `house`; 2 pixels in `veach-bidir` and `lamp`; and 1 pixel in `veach-ajar`, `bathroom`, `bedroom`, `car` and `spaceship`.
+
 Measured on 2026-12-05 on an Apple M5 Max:
 
 | Scene | Size | Reference / Tungsten | Tiles within 5% | Within 10% | Worst tile | Realtime / reference | Tiles within 10% | Worst tile | Deviation, median tile | Deviation, highest tile | Frame ms |
@@ -195,6 +197,7 @@ Four scenes are within 5% of Tungsten on the whole image and still hold tiles ou
 - **Glass sphere.** The glass sphere of `volumetric-caustic` renders as a black ring.
 - **Change between frames.** The highest tile of the deviation column is above 100% in 10 scenes. The realtime images of `car`, `spaceship` and `veach-mis` show the cause: isolated bright or dark pixels on chrome, glass and glossy metal that differ from frame to frame. The median tile is 23.4% in `bathroom`, 20.6% in `bedroom`, 18.8% in `car` and 18.4% in `house`.
 - **Frame time.** `glass-of-water` takes 35.5 ms per frame and `bedroom` 27.8 ms at 640 x 360. Every other scene takes 2.2 to 10.6 ms.
+- **At 1920 x 1080.** The [showcase videos](showcase.md#benchmark-scenes) render eight of the scenes at 1920 x 1080 with every pixel tracing its own lighting rays. Each video uses the tone map that the scene's Tungsten scene file names, so its first frame has the brightness and contrast of Tungsten's published image where the renderers agree. The videos show five more realtime defects, each next to Tungsten's image: grain on walls seen in a mirror (`bathroom`, `bedroom`), a pattern of light and dark pixels on curtains that pass 46.9% of the light (`bedroom`), rough glass that shows as clear glass (`bedroom`), glass bulbs without the reflection of the emitting window (`bathroom`), and squares of constant colour 8 to 12 pixels wide on water and ice (`glass-of-water`). Median frame times are 23.7 ms (`lamp`) to 168.6 ms (`bedroom`).
 
 ### Images
 

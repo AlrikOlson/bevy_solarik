@@ -37,6 +37,31 @@ pub enum SolarikDenoising {
     Spatiotemporal,
 }
 
+/// The number of pixels that share one set of lighting rays. Add to a realtime
+/// camera to change it.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Default, Reflect, ExtractComponent)]
+#[extract_app(RenderApp)]
+pub enum SolarikLightingRate {
+    /// A square cell of pixels shares one set of lighting rays. The cell is 1
+    /// to 4 pixels wide, wider when one pixel covers a smaller angle: 4 pixels
+    /// at 1920 x 1080 with a 45 degree vertical field of view.
+    #[default]
+    Automatic,
+    /// Every pixel traces its own lighting rays. A view that `Automatic`
+    /// renders with 4-pixel cells traces 16 times as many lighting rays.
+    EveryPixel,
+}
+
+impl SolarikLightingRate {
+    /// Width in pixels of the cells that share one set of lighting rays.
+    pub(super) fn cell_width(self, projection: Mat4, height: u32) -> u32 {
+        match self {
+            Self::Automatic => lighting_cell_width(projection, height),
+            Self::EveryPixel => 1,
+        }
+    }
+}
+
 /// Closely spaced camera rays can share rough outgoing scattering when their
 /// native surface guides agree. Parallel cameras keep one-pixel cells.
 pub(super) fn lighting_cell_width(projection: Mat4, height: u32) -> u32 {
@@ -401,7 +426,7 @@ pub(super) struct Inputs<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::lighting_cell_width;
+    use super::{SolarikLightingRate, lighting_cell_width};
     use bevy_camera::{CameraProjection, OrthographicProjection, PerspectiveProjection};
     use bevy_math::Mat4;
 
@@ -424,6 +449,23 @@ mod tests {
         assert_eq!(lighting_cell_width(perspective(19.0), 360), 3);
         assert_eq!(lighting_cell_width(perspective(16.0), 360), 4);
         assert_eq!(lighting_cell_width(perspective(45.0), 1080), 4);
+    }
+
+    #[test]
+    fn the_every_pixel_rate_overrides_the_automatic_cell_width() {
+        let projection = perspective(45.0);
+        assert_eq!(
+            SolarikLightingRate::default(),
+            SolarikLightingRate::Automatic
+        );
+        assert_eq!(
+            SolarikLightingRate::Automatic.cell_width(projection, 1080),
+            4
+        );
+        assert_eq!(
+            SolarikLightingRate::EveryPixel.cell_width(projection, 1080),
+            1
+        );
     }
 
     #[test]

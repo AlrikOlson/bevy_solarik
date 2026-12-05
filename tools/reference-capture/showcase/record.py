@@ -4,10 +4,11 @@
     python3 tools/reference-capture/showcase/record.py marble-bust
 
 Reads tools/reference-capture/showcase/<name>.json, stores the assets in
-target/showcase/assets/<asset id>/ and writes <name>.mp4, <name>.webm,
-<name>.vtt, <name>.json and <name>-still.png to target/showcase/. Files that
-are already present with the right checksum are not downloaded again. The
-recorder renders offscreen and opens no window.
+target/showcase/assets/<asset id>/, unpacks a named benchmark scene into
+target/benchmark-scenes/<id>/ and writes <name>.mp4, <name>.vtt, <name>.json
+and <name>-still.png to target/showcase/. Files that are already present with
+the right checksum are not downloaded again. The recorder renders offscreen and
+opens no window.
 
 Options after the name are passed to the recorder, for example
 `--width 960 --frames 120` for a quick preview.
@@ -63,7 +64,13 @@ def main() -> None:
     name = sys.argv[1]
     description_path = DESCRIPTIONS / f"{name}.json"
     description = json.loads(description_path.read_text())
-    for asset in description["assets"]:
+    if "benchmark" in description:
+        fetch_scene = ROOT / "tools" / "reference-capture" / "benchmark" / "fetch.py"
+        subprocess.run(
+            [sys.executable, str(fetch_scene), description["benchmark"]["id"]],
+            cwd=ROOT, check=True,
+        )
+    for asset in description.get("assets", []):
         fetch(asset)
     command = [
         "cargo", "run", "--release", "--locked", "-p", "solarik-reference",

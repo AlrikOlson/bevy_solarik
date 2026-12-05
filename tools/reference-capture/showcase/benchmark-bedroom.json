@@ -1,0 +1,108 @@
+{
+  "title": "Bedroom: daylight from two windows and a ceiling lamp that is switched on",
+  "features": [
+    "Indirect light from two emitting window panes on wood, cloth and painted walls",
+    "A ceiling lamp that rises from 0 to 40 lumens between second 4 and second 6",
+    "A mirror, and curtains that pass part of the light through an opacity mask"
+  ],
+  "seconds": 10,
+  "still_seconds": 7.0,
+  "benchmark": {
+    "id": "bedroom"
+  },
+  "lights": [
+    {
+      "kind": {
+        "point": {
+          "position": [
+            1.0,
+            1.85,
+            1.54
+          ],
+          "radius_m": 0.06
+        }
+      },
+      "color": [
+        1.0,
+        0.72,
+        0.42
+      ],
+      "intensity": [
+        {
+          "t": 0,
+          "v": [
+            0.0
+          ]
+        },
+        {
+          "t": 4,
+          "v": [
+            0.0
+          ]
+        },
+        {
+          "t": 6,
+          "v": [
+            40.0
+          ]
+        },
+        {
+          "t": 10,
+          "v": [
+            40.0
+          ]
+        }
+      ]
+    }
+  ],
+  "camera": {
+    "eye": [
+      {
+        "t": 0,
+        "v": [
+          3.456,
+          1.212,
+          3.299
+        ]
+      },
+      {
+        "t": 5,
+        "v": [
+          3.0,
+          1.27,
+          2.75
+        ]
+      },
+      {
+        "t": 10,
+        "v": [
+          2.55,
+          1.3,
+          2.2
+        ]
+      }
+    ],
+    "target": [
+      {
+        "t": 0,
+        "v": [
+          0.094,
+          1.137,
+          0.396
+        ]
+      },
+      {
+        "t": 10,
+        "v": [
+          0.0,
+          1.0,
+          0.2
+        ]
+      }
+    ],
+    "fov_deg": 39.43,
+    "exposure_ev100": -0.263,
+    "tone_curve": "filmic",
+    "lighting_rate": "every_pixel"
+  }
+}

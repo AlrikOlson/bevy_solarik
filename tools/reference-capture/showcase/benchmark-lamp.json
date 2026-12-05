@@ -1,0 +1,95 @@
+{
+  "title": "Little Lamp: a desk lamp under a ceiling panel, with its bulb switched on",
+  "features": [
+    "Soft shadows of thin lamp arms and a cable from an emitting ceiling panel",
+    "A sphere light in the lamp shade that rises from 0 to 1500 lumens between second 3 and second 5",
+    "Reflections on painted and bare metal"
+  ],
+  "seconds": 10,
+  "still_seconds": 6.0,
+  "benchmark": {
+    "id": "lamp"
+  },
+  "lights": [
+    {
+      "kind": {
+        "point": {
+          "position": [
+            2.2,
+            3.55,
+            0.0
+          ],
+          "radius_m": 0.15
+        }
+      },
+      "color": [
+        1.0,
+        0.72,
+        0.42
+      ],
+      "intensity": [
+        {
+          "t": 0,
+          "v": [
+            0.0
+          ]
+        },
+        {
+          "t": 3,
+          "v": [
+            0.0
+          ]
+        },
+        {
+          "t": 5,
+          "v": [
+            1500.0
+          ]
+        },
+        {
+          "t": 10,
+          "v": [
+            1500.0
+          ]
+        }
+      ]
+    }
+  ],
+  "camera": {
+    "eye": [
+      {
+        "t": 0,
+        "v": [
+          13.2969,
+          5.8,
+          -7.4904
+        ]
+      },
+      {
+        "t": 5,
+        "v": [
+          14.8658,
+          5.6,
+          -3.2353
+        ]
+      },
+      {
+        "t": 10,
+        "v": [
+          16.1,
+          5.8,
+          1.4
+        ]
+      }
+    ],
+    "target": [
+      0.6,
+      2.5,
+      1.4
+    ],
+    "fov_deg": 25,
+    "exposure_ev100": -0.263,
+    "tone_curve": "filmic",
+    "lighting_rate": "every_pixel"
+  }
+}

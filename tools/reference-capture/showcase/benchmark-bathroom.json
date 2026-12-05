@@ -1,0 +1,237 @@
+{
+  "title": "Contemporary Bathroom: window light through a blind and four pendant lamps that are switched on",
+  "features": [
+    "Light from one emitting window through the slats of a blind",
+    "A wall mirror that reflects the room",
+    "Four sphere lights inside the glass pendant bulbs that rise from 0 to 3 lumens each between second 2 and second 4"
+  ],
+  "seconds": 10,
+  "still_seconds": 7.0,
+  "benchmark": {
+    "id": "bathroom"
+  },
+  "lights": [
+    {
+      "kind": {
+        "point": {
+          "position": [
+            -1.73,
+            1.895,
+            -2.19
+          ],
+          "radius_m": 0.02
+        }
+      },
+      "color": [
+        1.0,
+        0.72,
+        0.42
+      ],
+      "intensity": [
+        {
+          "t": 0,
+          "v": [
+            0.0
+          ]
+        },
+        {
+          "t": 2,
+          "v": [
+            0.0
+          ]
+        },
+        {
+          "t": 4,
+          "v": [
+            3.0
+          ]
+        },
+        {
+          "t": 10,
+          "v": [
+            3.0
+          ]
+        }
+      ]
+    },
+    {
+      "kind": {
+        "point": {
+          "position": [
+            -1.485,
+            1.895,
+            -2.2
+          ],
+          "radius_m": 0.02
+        }
+      },
+      "color": [
+        1.0,
+        0.72,
+        0.42
+      ],
+      "intensity": [
+        {
+          "t": 0,
+          "v": [
+            0.0
+          ]
+        },
+        {
+          "t": 2,
+          "v": [
+            0.0
+          ]
+        },
+        {
+          "t": 4,
+          "v": [
+            3.0
+          ]
+        },
+        {
+          "t": 10,
+          "v": [
+            3.0
+          ]
+        }
+      ]
+    },
+    {
+      "kind": {
+        "point": {
+          "position": [
+            -1.235,
+            1.895,
+            -2.2
+          ],
+          "radius_m": 0.02
+        }
+      },
+      "color": [
+        1.0,
+        0.72,
+        0.42
+      ],
+      "intensity": [
+        {
+          "t": 0,
+          "v": [
+            0.0
+          ]
+        },
+        {
+          "t": 2,
+          "v": [
+            0.0
+          ]
+        },
+        {
+          "t": 4,
+          "v": [
+            3.0
+          ]
+        },
+        {
+          "t": 10,
+          "v": [
+            3.0
+          ]
+        }
+      ]
+    },
+    {
+      "kind": {
+        "point": {
+          "position": [
+            -0.98,
+            1.895,
+            -2.21
+          ],
+          "radius_m": 0.02
+        }
+      },
+      "color": [
+        1.0,
+        0.72,
+        0.42
+      ],
+      "intensity": [
+        {
+          "t": 0,
+          "v": [
+            0.0
+          ]
+        },
+        {
+          "t": 2,
+          "v": [
+            0.0
+          ]
+        },
+        {
+          "t": 4,
+          "v": [
+            3.0
+          ]
+        },
+        {
+          "t": 10,
+          "v": [
+            3.0
+          ]
+        }
+      ]
+    }
+  ],
+  "camera": {
+    "eye": [
+      {
+        "t": 0,
+        "v": [
+          0.007,
+          0.912,
+          -0.228
+        ]
+      },
+      {
+        "t": 5,
+        "v": [
+          -0.25,
+          1.0,
+          -0.4
+        ]
+      },
+      {
+        "t": 10,
+        "v": [
+          -0.5,
+          1.1,
+          -0.6
+        ]
+      }
+    ],
+    "target": [
+      {
+        "t": 0,
+        "v": [
+          -2.788,
+          0.97,
+          -2.678
+        ]
+      },
+      {
+        "t": 10,
+        "v": [
+          -1.2,
+          1.0,
+          -2.9
+        ]
+      }
+    ],
+    "fov_deg": 55,
+    "exposure_ev100": -0.263,
+    "tone_curve": "filmic",
+    "lighting_rate": "every_pixel"
+  }
+}

@@ -1,7 +1,7 @@
 //! Frame readback and video encoding shared by the capture tool and the showcase recorder.
 use super::Result;
 use bevy::render::renderer::{RenderDevice, RenderQueue};
-use std::{path::Path, sync::mpsc};
+use std::{ffi::OsString, path::Path, sync::mpsc};
 
 /// Read mip level 0, layer 0 of `texture` into tightly packed rows of
 /// `pixel_size` bytes per pixel.
@@ -89,52 +89,42 @@ pub fn write_rgba_png(path: &Path, width: u32, height: u32, pixels: &[u8]) -> Re
     Ok(())
 }
 
-/// Encode the frames named by [`frame_file`] in `frames` at `fps` frames per
-/// second into `stem.mp4` (H.264, CRF 16) and `stem.webm` (VP9, CRF 24), both
-/// 4:2:0. Requires `ffmpeg` on the PATH; it runs without a window.
-pub fn encode_video(frames: &Path, fps: u32, stem: &Path) -> Result<()> {
-    let pattern = frames.join("frame-%04d.png");
-    let codecs: [(&str, &[&str]); 2] = [
-        (
-            "mp4",
-            &[
-                "-c:v",
-                "libx264",
-                "-preset",
-                "slow",
-                "-crf",
-                "16",
-                "-movflags",
-                "+faststart",
-            ],
-        ),
-        (
-            "webm",
-            &[
-                "-c:v",
-                "libvpx-vp9",
-                "-crf",
-                "24",
-                "-b:v",
-                "0",
-                "-row-mt",
-                "1",
-            ],
-        ),
+/// The `ffmpeg` arguments that encode the frames named by [`frame_file`] in
+/// `frames` at `fps` frames per second into `stem.mp4`.
+fn encoder_arguments(frames: &Path, fps: u32, stem: &Path) -> Vec<OsString> {
+    let before_input = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y"];
+    let codec = [
+        "-c:v",
+        "libx264",
+        "-preset",
+        "slow",
+        "-crf",
+        "16",
+        "-pix_fmt",
+        "yuv420p",
+        "-movflags",
+        "+faststart",
     ];
-    for (extension, codec) in codecs {
-        let status = std::process::Command::new("ffmpeg")
-            .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"])
-            .args(["-framerate", &fps.to_string(), "-i"])
-            .arg(&pattern)
-            .args(codec)
-            .args(["-pix_fmt", "yuv420p"])
-            .arg(stem.with_extension(extension))
-            .status()
-            .map_err(|e| format!("could not run ffmpeg: {e}"))?;
-        if !status.success() {
-            return Err(format!("ffmpeg failed to encode {extension}: {status}").into());
-        }
+    before_input
+        .into_iter()
+        .map(OsString::from)
+        .chain(["-framerate".into(), fps.to_string().into(), "-i".into()])
+        .chain([frames.join("frame-%04d.png").into_os_string()])
+        .chain(codec.into_iter().map(OsString::from))
+        .chain([stem.with_extension("mp4").into_os_string()])
+        .collect()
+}
+
+/// Encode the frames named by [`frame_file`] in `frames` at `fps` frames per
+/// second into `stem.mp4` (H.264, CRF 16, 4:2:0). No other video file is
+/// written. Requires `ffmpeg` on the PATH; it runs without a window.
+pub fn encode_video(frames: &Path, fps: u32, stem: &Path) -> Result<()> {
+    let status = std::process::Command::new("ffmpeg")
+        .args(encoder_arguments(frames, fps, stem))
+        .status()
+        .map_err(|e| format!("could not run ffmpeg: {e}"))?;
+    if !status.success() {
+        return Err(format!("ffmpeg failed to encode the MP4: {status}").into());
     }
     Ok(())
 }
@@ -147,5 +137,41 @@ mod tests {
     fn frame_names_match_the_encoder_pattern() {
         assert_eq!(frame_file(0), "frame-0000.png");
         assert_eq!(frame_file(1234), "frame-1234.png");
+    }
+
+    #[test]
+    fn the_encoder_writes_one_h264_mp4() {
+        let arguments = encoder_arguments(Path::new("frames"), 60, Path::new("out/video"));
+        let text = arguments
+            .iter()
+            .map(|argument| argument.to_string_lossy())
+            .collect::<Vec<_>>();
+        let position = |flag: &str| {
+            text.iter()
+                .position(|argument| argument == flag)
+                .unwrap_or_else(|| panic!("{flag} is missing from {text:?}"))
+        };
+        assert_eq!(text[position("-framerate") + 1], "60");
+        assert_eq!(
+            Path::new(&*text[position("-i") + 1]),
+            Path::new("frames").join(frame_file(0).replace("0000", "%04d"))
+        );
+        assert_eq!(text[position("-c:v") + 1], "libx264");
+        assert_eq!(text[position("-pix_fmt") + 1], "yuv420p");
+        assert_eq!(text[position("-movflags") + 1], "+faststart");
+        // The output is the last argument and the only video file.
+        assert_eq!(
+            Path::new(&*text[text.len() - 1]),
+            Path::new("out/video.mp4")
+        );
+        let outputs = text
+            .iter()
+            .filter(|argument| {
+                [".mp4", ".webm", ".mkv", ".mov"]
+                    .iter()
+                    .any(|extension| argument.ends_with(extension))
+            })
+            .count();
+        assert_eq!(outputs, 1, "{text:?}");
     }
 }

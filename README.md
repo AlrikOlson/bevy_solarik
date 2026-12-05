@@ -207,7 +207,7 @@ If a prop is missing from a reflection, pass its mesh to `prepare_raytracing_mes
 
 [Recreate the guide screenshots with the bundled capture example](docs/readme-captures.md#recreate-the-guide-screenshots).
 
-[Watch four showcase videos and record them again](docs/showcase.md): a marble bust under candles, sunlight focused through glass, a chess focus pull and a spotlight in smoke.
+[Watch twelve showcase videos and record them again](docs/showcase.md). Eight use CC0 benchmark scenes: two cars, a spaceship, a house, a bedroom, a bathroom, a desk lamp and a glass of water. The guide shows the first frame of each next to the scene's Tungsten image. Four use glTF models: a marble bust under candles, sunlight focused through glass, a chess focus pull and a spotlight in smoke.
 
 ## Bistro in Solarik
 

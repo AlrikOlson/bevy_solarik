@@ -202,7 +202,7 @@ To profile Cycles on the same moving actor, run the geometry export and backgrou
 
 ## Subsurface studio and videos
 
-The `studio` scene moves a key light behind a bust, opens its jaw and edits the wax colour and marble scattering distance while it runs. `studio-opaque` is the same scene with ordinary opaque materials, for cost comparisons. `--video` encodes the first replay trajectory as `SCENE-MODE.mp4` (H.264) and `SCENE-MODE.webm` (VP9) at 60 frames per second. It needs `ffmpeg` and writes no window.
+The `studio` scene moves a key light behind a bust, opens its jaw and edits the wax colour and marble scattering distance while it runs. `studio-opaque` is the same scene with ordinary opaque materials, for cost comparisons. `--video` encodes the first replay trajectory as `SCENE-MODE.mp4` (H.264) at 60 frames per second. It needs `ffmpeg` and writes no window.
 
 ```sh
 cargo run --locked --release -p solarik-reference -- --scene studio --replay --video \

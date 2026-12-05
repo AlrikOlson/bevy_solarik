@@ -10,6 +10,7 @@ Development uses Bevy 0.20.0. Applications need the [root dependency patches and
 - Deep mirror reflections keep their direction when rough diffuse lighting moves into the world cache. A sharp chain can follow up to 24 opaque hits. [Facing mirrors](docs/glossy-cache.md).
 - Smooth dielectrics and partial metals retain their diffuse colour alongside the sharp highlight. Rough surfaces retain diffuse energy at grazing angles. Bright paths now use the probability that actually kept them alive. [Mixed materials](docs/mixed-scattering.md) · [Path survival](docs/pathtracer-convergence.md#path-survival-under-a-unit-sky).
 - Thin glass panes show tinted transmission, cast coloured shadows and reflect the room. Camera-visible panes are composited after opaque rendering. [Glass material and limits](docs/glass.md).
+- A realtime camera with `SolarikLightingRate::EveryPixel` traces lighting rays for every pixel. The default shares them in cells up to 4 × 4 pixels, which show as blocks 4 pixels wide on chrome and car paint at 1920 × 1080. [Cell widths, images and frame times](docs/showcase.md#lighting-rays-per-pixel).
 - Backlit, double-sided leaf cards scatter light through the sheet. Realtime cameras, bounded reflections, the cache and secondary indirect samples handle their respective parts of that path. [Foliage setup](docs/foliage.md).
 
 **1. Before the reflection sampler.** At the centre of the dressing-room mirror, small bulbs drop between the fixed pixel centres.
@@ -30,6 +31,8 @@ Development uses Bevy 0.20.0. Applications need the [root dependency patches and
 
 - A realtime camera now lights the part of the render target selected by its Bevy viewport. Moving the drafting-desk camera away from the target origin keeps the lamp and paper visible. [Drafting-desk regression](tools/reference-capture/src/viewport_tests.rs).
 
+- Eight CC0 benchmark scenes are recorded as 10 s MP4 videos at 1920 × 1080 with the tone curve of the scenes' Tungsten images. The guide shows the first frame of each video next to the scene's Tungsten image, states the mean brightness of the frame as a share of the image's, and lists the video's visible defects. [Showcase videos](docs/showcase.md#benchmark-scenes).
+- The showcase recorder and the replay capture write each video as one MP4 (H.264) file. They no longer write a WebM file, and the guide links MP4 files.
 - The bundled headless tool saves the displayed camera image, the unclamped reference film, realtime HDR and per-seed timings. [Run the desk or calibration panel](docs/reference-capture.md).
 - A reference camera retains its own scene-linear film. Viewport placement and exposure changes preserve the appropriate history. [Camera regression](docs/pathtracer-convergence.md#camera-history-and-exposure).
 - Visible meshes that are waiting for a material stay in Bevy’s retry queue. In the Bistro, the Vespa body and potted shrubs now survive loading. [Renderer fork](docs/renderer-fork.md).

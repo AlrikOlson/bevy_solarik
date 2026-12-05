@@ -66,6 +66,8 @@ When a scene has one to three point, spot or directional lights and no emissive 
 
 For larger light sets and emissive meshes, realtime shading reuses light samples across pixels and frames. The proposal table weighs sources by estimated power. Emissive mesh area follows the instance transform. Point and spot lights use Bevy’s intensity conversion, range and cone falloff. [Light sampling measurements](light-sampling.md).
 
+By default a realtime camera with a perspective projection shares lighting rays in square cells 1 to 4 pixels wide: in each frame one pixel of a cell traces lighting rays and the other pixels of the cell copy the lighting of the nearest traced pixel. A cell is 4 pixels wide at 1920 × 1080 with a vertical field of view of up to 49.3°. `SolarikLightingRate::EveryPixel` on the camera traces lighting rays for every pixel. [Cell widths, images and frame times](showcase.md#lighting-rays-per-pixel).
+
 The first realtime indirect bounce mixes a sky direction with a cosine-weighted surface direction. Sampling a direction below the surface counts as a zero. The world cache and specular paths read the sky after a miss. [Sky sampling measurements](sky-sampling.md).
 
 The reference and glossy paths compare surface and emitter probabilities in solid angle. For an emitter at distance `d`, the conversion is `p_solid = p_area × d² / |cos(emitter)|`. In the unit-square test the measured irradiance factor was 0.55412862 against the analytic 0.55412644. [Light sampling derivation](https://www.pbr-book.org/3ed-2018/Light_Transport_I_Surface_Reflection/Sampling_Light_Sources).

@@ -1,7 +1,7 @@
 //! Build the described scene in a Bevy world and pose it at a time in seconds.
 use super::{
     Result,
-    description::{Description, LightKind, MaterialSpec, Placement, Shape, Sky},
+    description::{Description, LightKind, LightingRate, MaterialSpec, Placement, Shape, Sky},
 };
 use bevy::{
     asset::{LoadState, RecursiveDependencyLoadState, RenderAssetUsages},
@@ -22,13 +22,14 @@ use bevy::{
 use bevy_solarik::{
     material::{MaterialModel, MaterialRegistration},
     optics::CinematicLens,
-    realtime::SolarikLighting,
+    realtime::{SolarikLighting, SolarikLightingRate},
     scene::{
         RaytraceDescendants, RaytracingImportError, RaytracingMesh3d, SolarikSkyLight,
         prepare_raytracing_mesh,
     },
     subsurface::SubsurfaceScattering,
 };
+use solarik_reference::scene::{SceneObject, benchmark};
 use std::{
     collections::BTreeMap,
     time::{Duration, Instant},
@@ -119,6 +120,54 @@ fn load_instances(app: &mut App, description: &Description) -> Result<Vec<Entity
         return Err(format!("{part} is not ray traced: {cause}").into());
     }
     Ok(roots)
+}
+
+/// Spawn the shapes and the environment of the benchmark scene `id`. Prints
+/// the importer's notes, the scene's own camera and the scene's bounds, which
+/// a description's camera path is written against. Returns the near plane
+/// distance of the scene's own camera.
+fn load_benchmark(world: &mut World, id: &str) -> Result<f32> {
+    let index = benchmark::index(id)
+        .ok_or_else(|| format!("benchmark scene {id} is not in the manifest"))?;
+    for note in benchmark::setup(world, index)? {
+        eprintln!("Importer note: {note}");
+    }
+    let view = benchmark::view(&benchmark::read(index)?);
+    eprintln!(
+        "The scene's own camera: eye {:?}, direction {:?}, vertical field of view {:.2} degrees, near plane {}",
+        view.transform.translation.to_array(),
+        view.transform.forward().to_array(),
+        view.fov_degrees,
+        view.near
+    );
+    let handles: Vec<Handle<Mesh>> = world
+        .query_filtered::<&Mesh3d, With<SceneObject>>()
+        .iter(world)
+        .map(|mesh| mesh.0.clone())
+        .collect();
+    let meshes = world.resource::<Assets<Mesh>>();
+    let bounds = handles
+        .iter()
+        .filter_map(|handle| {
+            meshes
+                .get(handle)?
+                .attribute(Mesh::ATTRIBUTE_POSITION)?
+                .as_float3()
+        })
+        .flatten()
+        .map(|position| Vec3::from(*position))
+        .fold(None, |bounds: Option<(Vec3, Vec3)>, point| {
+            let (low, high) = bounds.unwrap_or((point, point));
+            Some((low.min(point), high.max(point)))
+        });
+    if let Some((low, high)) = bounds {
+        eprintln!(
+            "The scene's bounds: {:?} to {:?}",
+            low.to_array(),
+            high.to_array()
+        );
+    }
+    Ok(view.near)
 }
 
 /// Apply the description's values to a standard material.
@@ -443,14 +492,21 @@ impl Stage {
     pub fn build(app: &mut App, description: &Description, target: Handle<Image>) -> Result<Self> {
         let instances = load_instances(app, description)?;
         let world = app.world_mut();
+        let near = match &description.benchmark {
+            Some(scene) => load_benchmark(world, &scene.id)?,
+            None => 0.01,
+        };
         let mut registrations = Vec::new();
         apply_materials(world, description, &mut registrations)?;
         let props = spawn_props(world, description, &instances, &mut registrations)?;
         let lights = spawn_lights(world, description);
-        let sky = description
-            .sky
-            .as_ref()
-            .map(|sky| (sky_cubemap(world, sky), sky.intensity));
+        let sky = match &description.sky {
+            Some(sky) => Some((sky_cubemap(world, sky), sky.intensity)),
+            // A benchmark scene with an environment map has inserted its sky.
+            None => world
+                .get_resource::<SolarikSkyLight>()
+                .and_then(|sky| Some((sky.image.clone()?, sky.intensity))),
+        };
         let fog = description.fog.as_ref().map(|fog| {
             let texture = world.resource_mut::<Assets<Image>>().add(smoke_texture(64));
             world
@@ -479,14 +535,18 @@ impl Stage {
             Msaa::Off,
             Projection::Perspective(PerspectiveProjection {
                 fov: camera_spec.fov_deg.to_radians(),
-                near: 0.01,
+                near,
                 ..default()
             }),
             Exposure {
                 ev100: camera_spec.exposure_ev100,
             },
-            Tonemapping::AgX,
-            DebandDither::Enabled,
+            match camera_spec.tone_curve.recorder_curve() {
+                None => (Tonemapping::AgX, DebandDither::Enabled),
+                // The target receives scene-linear values; the recorder
+                // applies the curve and dithers when it writes a frame.
+                Some(_) => (Tonemapping::None, DebandDither::Disabled),
+            },
             ShadowLodOrigin,
             SolarikLighting::default(),
             bevy::anti_alias::taa::TemporalAntiAliasing::default(),
@@ -501,6 +561,10 @@ impl Stage {
                 ..default()
             });
         }
+        camera.insert(match camera_spec.lighting_rate {
+            LightingRate::Automatic => SolarikLightingRate::Automatic,
+            LightingRate::EveryPixel => SolarikLightingRate::EveryPixel,
+        });
         if let Some(lens) = &camera_spec.lens {
             camera.insert(
                 CinematicLens {

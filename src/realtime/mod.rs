@@ -2,7 +2,7 @@ mod camera_visibility;
 mod caustics;
 mod denoise;
 mod optical_reconstruction;
-pub use denoise::SolarikDenoising;
+pub use denoise::{SolarikDenoising, SolarikLightingRate};
 mod alternating_history;
 mod direct_light;
 mod extract;
@@ -144,6 +144,9 @@ impl Plugin for SolarikLightingPlugin {
         app.init_resource::<crate::SolarikDeviceStatus>();
         app.add_plugins(bevy_render::extract_component::ExtractComponentPlugin::<
             SolarikDenoising,
+        >::default());
+        app.add_plugins(bevy_render::extract_component::ExtractComponentPlugin::<
+            SolarikLightingRate,
         >::default());
         OpaqueChoiceAtInstall::remember(app);
     }

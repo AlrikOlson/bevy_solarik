@@ -1,0 +1,113 @@
+{
+  "title": "Victorian Style House: sunlight and sky light on a detailed exterior",
+  "features": [
+    "Sky light from a photographed environment map on 272 shapes",
+    "Shadows of railings, eaves and window frames from a sun whose azimuth turns 70 degrees in 10 seconds; its illuminance rises from 0 to 1.5 lux in the first 1.5 seconds",
+    "Reflections of the sky in the window glass"
+  ],
+  "seconds": 10,
+  "still_seconds": 8.0,
+  "benchmark": {
+    "id": "house"
+  },
+  "lights": [
+    {
+      "kind": {
+        "sun": {
+          "elevation_azimuth_deg": [
+            {
+              "t": 0,
+              "v": [
+                30,
+                -110
+              ]
+            },
+            {
+              "t": 10,
+              "v": [
+                42,
+                -40
+              ]
+            }
+          ],
+          "angular_size": 0.012
+        }
+      },
+      "color": [
+        1.0,
+        0.94,
+        0.86
+      ],
+      "intensity": [
+        {
+          "t": 0,
+          "v": [
+            0.0
+          ]
+        },
+        {
+          "t": 1.5,
+          "v": [
+            1.5
+          ]
+        },
+        {
+          "t": 10,
+          "v": [
+            1.5
+          ]
+        }
+      ]
+    }
+  ],
+  "camera": {
+    "eye": [
+      {
+        "t": 0,
+        "v": [
+          -37.466,
+          -0.614,
+          32.122
+        ]
+      },
+      {
+        "t": 5,
+        "v": [
+          -25.6106,
+          0.2,
+          36.4318
+        ]
+      },
+      {
+        "t": 10,
+        "v": [
+          -12.1405,
+          0.8,
+          38.3315
+        ]
+      }
+    ],
+    "target": [
+      {
+        "t": 0,
+        "v": [
+          -3.5,
+          7.133,
+          -5.073
+        ]
+      },
+      {
+        "t": 10,
+        "v": [
+          -4.5,
+          6.0,
+          -5.0
+        ]
+      }
+    ],
+    "fov_deg": 20.114,
+    "exposure_ev100": -0.263,
+    "tone_curve": "gamma",
+    "lighting_rate": "every_pixel"
+  }
+}

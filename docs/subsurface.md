@@ -77,7 +77,7 @@ cargo run --release --locked -p solarik-reference -- --scene studio --replay --v
   --mode realtime --size 1920x1080 --seeds 17,811 --out target/studio
 ```
 
-`target/studio/studio-realtime.mp4` (H.264) and `studio-realtime.webm` (VP9) hold the first trajectory. `motion-realtime.json` holds the timing and memory of each frame. `--scene studio-opaque` renders the same scene with ordinary opaque materials of the same colours.
+`target/studio/studio-realtime.mp4` (H.264) holds the first trajectory. `motion-realtime.json` holds the timing and memory of each frame. `--scene studio-opaque` renders the same scene with ordinary opaque materials of the same colours.
 
 ## Accuracy against Blender Cycles
 

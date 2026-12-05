@@ -1,6 +1,7 @@
 //! Record a showcase video from a JSON scene description: load openly licensed
-//! glTF assets, light and animate them with Solarik's realtime renderer
-//! offscreen, and write an MP4, a WebM, a still frame and a caption file.
+//! glTF assets or one complete benchmark scene, light and animate them with
+//! Solarik's realtime renderer offscreen, and write an MP4, a still frame and
+//! a caption file.
 //!
 //! ```sh
 //! cargo run --release --locked -p solarik-reference --features showcase --example showcase -- \
@@ -10,6 +11,7 @@
 //! `tools/reference-capture/showcase/record.py` downloads the assets and runs this command.
 mod description;
 mod stage;
+mod tone;
 
 use bevy::{
     camera::CameraMainTextureUsages,
@@ -31,11 +33,12 @@ use bevy_solarik::{
     realtime::{SolarikLightingPlugin, graphics_debug::completed_frames},
     scene::{RaytracingMesh3d, RaytracingSceneBindings, RaytracingScenePlugin},
 };
-use description::Description;
+use description::{Description, ToneCurve};
 use serde_json::json;
 use solarik_reference::media::{encode_video, frame_file, read_rows, write_rgba_png};
 use stage::Stage;
 use std::{
+    borrow::Cow,
     error::Error,
     fmt::Write as _,
     fs,
@@ -111,19 +114,48 @@ fn vtt_time(seconds: f32) -> String {
     )
 }
 
+/// The video target's texture format and its bytes per pixel. An AgX frame
+/// arrives as display values. A frame with a curve that the recorder applies
+/// arrives as scene-linear half floats, and [`display_pixels`] applies the
+/// curve.
+fn target_format(curve: ToneCurve) -> (TextureFormat, u32) {
+    match curve.recorder_curve() {
+        None => (TextureFormat::Rgba8UnormSrgb, 4),
+        Some(_) => (TextureFormat::Rgba16Float, 8),
+    }
+}
+
+/// 8-bit RGBA display values of the rows read from the video target.
+fn display_pixels(curve: ToneCurve, rows: &[u8], width: u32) -> Cow<'_, [u8]> {
+    match curve.recorder_curve() {
+        None => Cow::Borrowed(rows),
+        Some(curve) => Cow::Owned(tone::rgba8(curve, rows, width)),
+    }
+}
+
 /// A WebVTT caption shown for the whole video.
 fn caption(description: &Description, adapter: &str, size: UVec2, p50: f64, p99: f64) -> String {
     let mut text = String::from("WEBVTT\n\n");
     let _ = writeln!(text, "00:00:00.000 --> {}", vtt_time(description.seconds));
     let _ = writeln!(text, "{}", description.title);
     let _ = writeln!(text, "Shows: {}", description.features.join("; "));
-    for asset in &description.assets {
+    for credit in description.credits() {
         let _ = writeln!(
             text,
             "Asset: {} by {}, {} ({})",
-            asset.name, asset.author, asset.licence, asset.source
+            credit.name, credit.author, credit.licence, credit.source
         );
     }
+    let _ = writeln!(
+        text,
+        "Lighting rays: {}",
+        description.camera.lighting_rate.statement()
+    );
+    let _ = writeln!(
+        text,
+        "Tone curve: {}",
+        description.camera.tone_curve.statement()
+    );
     let _ = writeln!(
         text,
         "Frame time at {} × {} on {adapter}: median {p50:.2} ms, 99th percentile {p99:.2} ms",
@@ -177,7 +209,9 @@ fn main() -> Result<()> {
     app.finish();
     app.cleanup();
 
-    let mut image = Image::new_target_texture(size.x, size.y, TextureFormat::Rgba8UnormSrgb, None);
+    let curve = description.camera.tone_curve;
+    let (format, pixel_size) = target_format(curve);
+    let mut image = Image::new_target_texture(size.x, size.y, format, None);
     image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
     let target = app.world_mut().resource_mut::<Assets<Image>>().add(image);
     let stage = Stage::build(&mut app, &description, target.clone())?;
@@ -239,9 +273,9 @@ fn main() -> Result<()> {
             .resource::<RenderAssets<GpuImage>>()
             .get(&target)
             .ok_or("the video target is not on the GPU")?;
-        let pixels = read_rows(&device, &queue, &gpu_image.texture, 4)?;
+        let rows = read_rows(&device, &queue, &gpu_image.texture, pixel_size)?;
         let path = options.output.join(format!("{stem}-at-{at:.2}s.png"));
-        write_rgba_png(&path, size.x, size.y, &pixels)?;
+        write_rgba_png(&path, size.x, size.y, &display_pixels(curve, &rows, size.x))?;
         println!("{}", path.display());
         return Ok(());
     }
@@ -259,9 +293,10 @@ fn main() -> Result<()> {
             std::thread::spawn(move || -> std::result::Result<(), String> {
                 loop {
                     let job = receive.lock().map_err(|e| e.to_string())?.recv();
-                    let Ok((path, pixels)) = job else {
+                    let Ok((path, rows)) = job else {
                         return Ok(());
                     };
+                    let pixels = display_pixels(curve, &rows, size.x);
                     write_rgba_png(&path, size.x, size.y, &pixels).map_err(|e| e.to_string())?;
                 }
             })
@@ -284,16 +319,16 @@ fn main() -> Result<()> {
             .resource::<RenderAssets<GpuImage>>()
             .get(&target)
             .ok_or("the video target is not on the GPU")?;
-        let pixels = read_rows(&device, &queue, &gpu_image.texture, 4)?;
+        let rows = read_rows(&device, &queue, &gpu_image.texture, pixel_size)?;
         if frame == still_frame {
             write_rgba_png(
                 &options.output.join(format!("{stem}-still.png")),
                 size.x,
                 size.y,
-                &pixels,
+                &display_pixels(curve, &rows, size.x),
             )?;
         }
-        send.send((frame_dir.join(frame_file(frame)), pixels))?;
+        send.send((frame_dir.join(frame_file(frame)), rows))?;
         if frame % 60 == 0 {
             eprintln!(
                 "Frame {frame}/{frames}: {:.2} ms, {:.0} s elapsed",
@@ -318,18 +353,19 @@ fn main() -> Result<()> {
         video.with_extension("vtt"),
         caption(&description, &adapter, size, p50, p99),
     )?;
-    let assets = description
-        .assets
-        .iter()
-        .map(|a| {
-            let files = a
-                .files
-                .iter()
-                .map(|f| json!({"url": f.url, "sha256": f.sha256}))
-                .collect::<Vec<_>>();
-            json!({"name": a.name, "author": a.author, "licence": a.licence, "source": a.source, "files": files})
-        })
-        .collect::<Vec<_>>();
+    let scene = description.benchmark.as_ref().map(|scene| {
+        let credit = &description.credits()[0];
+        json!({"benchmark": scene.id, "name": credit.name, "author": credit.author, "licence": credit.licence, "source": credit.source})
+    });
+    let assets = description.assets.iter().map(|a| {
+        let files = a
+            .files
+            .iter()
+            .map(|f| json!({"url": f.url, "sha256": f.sha256}))
+            .collect::<Vec<_>>();
+        json!({"name": a.name, "author": a.author, "licence": a.licence, "source": a.source, "files": files})
+    });
+    let assets = scene.into_iter().chain(assets).collect::<Vec<_>>();
     fs::write(
         video.with_extension("json"),
         serde_json::to_string_pretty(&json!({
@@ -340,6 +376,8 @@ fn main() -> Result<()> {
             "size": [size.x, size.y],
             "fps": description.fps,
             "frames": frames,
+            "lighting_rays": description.camera.lighting_rate.statement(),
+            "tone_curve": description.camera.tone_curve.statement(),
             "frame_ms_p50": p50,
             "frame_ms_p99": p99,
             "frame_ms": frame_ms,
@@ -387,6 +425,57 @@ mod tests {
     fn caption_times_use_webvtt_format() {
         assert_eq!(vtt_time(8.0), "00:00:08.000");
         assert_eq!(vtt_time(75.25), "00:01:15.250");
+    }
+
+    /// The caption of a small benchmark description whose camera has the
+    /// extra JSON `fields`.
+    fn caption_with_camera(fields: &str) -> String {
+        let scene = format!(
+            r#"{{
+                "title": "Test", "features": ["reflections"], "seconds": 2, "still_seconds": 1,
+                "benchmark": {{"id": "car2"}},
+                "camera": {{
+                    "eye": [0, 1, 2], "target": [0, 0.5, 0], "fov_deg": 30, "exposure_ev100": 0{fields}
+                }}
+            }}"#
+        );
+        let description = Description::parse(&scene).expect("valid description");
+        caption(&description, "GPU", UVec2::new(1920, 1080), 1.0, 2.0)
+    }
+
+    #[test]
+    fn the_caption_states_how_many_pixels_trace_lighting_rays() {
+        let text = caption_with_camera("");
+        assert!(
+            text.contains("Lighting rays: pixels share them in cells 1 to 4 pixels wide"),
+            "{text}"
+        );
+        let text = caption_with_camera(r#", "lighting_rate": "every_pixel""#);
+        assert!(
+            text.contains("Lighting rays: every pixel traces its own"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_caption_states_the_tone_curve() {
+        for (fields, statement) in [
+            ("", "AgX"),
+            (
+                r#", "tone_curve": "filmic""#,
+                "filmic (Hejl and Burgess-Dawson), the tone map that Tungsten names filmic",
+            ),
+            (
+                r#", "tone_curve": "gamma""#,
+                "gamma 2.2 with values above 1 clipped, the tone map that Tungsten names gamma",
+            ),
+        ] {
+            let text = caption_with_camera(fields);
+            assert!(
+                text.contains(&format!("Tone curve: {statement}\n")),
+                "{text}"
+            );
+        }
     }
 
     #[test]

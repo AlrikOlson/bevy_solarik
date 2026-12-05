@@ -180,7 +180,7 @@ pub(crate) struct ReplayRequest<'a> {
     pub seeds: &'a [u32],
     pub budget: SamplingBudget,
     pub reference_spp: std::num::NonZeroU32,
-    /// Also encode the first trajectory as MP4 and WebM.
+    /// Also encode the first trajectory as MP4.
     pub video: bool,
     /// Also save every frame of the first trajectory as linear EXR.
     pub frames: bool,

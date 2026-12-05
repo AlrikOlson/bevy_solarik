@@ -1,0 +1,129 @@
+{
+  "title": "Pontiac GTO 67: metal paint, chrome and glass under a moving sun",
+  "features": [
+    "Reflections of an environment map and of the ground on metal paint and chrome",
+    "A sun whose azimuth turns 85 degrees in 10 seconds; its illuminance rises from 0 to 5 lux in the first 1.5 seconds, and each pixel traces one shadow ray to it",
+    "Refraction through window glass into the car interior"
+  ],
+  "seconds": 10,
+  "still_seconds": 4.0,
+  "benchmark": {
+    "id": "car2"
+  },
+  "lights": [
+    {
+      "kind": {
+        "sun": {
+          "elevation_azimuth_deg": [
+            {
+              "t": 0,
+              "v": [
+                36,
+                -120
+              ]
+            },
+            {
+              "t": 10,
+              "v": [
+                32,
+                -35
+              ]
+            }
+          ],
+          "angular_size": 0.012
+        }
+      },
+      "color": [
+        1.0,
+        0.94,
+        0.86
+      ],
+      "intensity": [
+        {
+          "t": 0,
+          "v": [
+            0.0
+          ]
+        },
+        {
+          "t": 1.5,
+          "v": [
+            5.0
+          ]
+        },
+        {
+          "t": 10,
+          "v": [
+            5.0
+          ]
+        }
+      ]
+    }
+  ],
+  "camera": {
+    "eye": [
+      {
+        "t": 0,
+        "v": [
+          -8.837,
+          5.838,
+          14.621
+        ]
+      },
+      {
+        "t": 3.5,
+        "v": [
+          -15.0101,
+          6.5,
+          7.981
+        ]
+      },
+      {
+        "t": 7,
+        "v": [
+          -16.4372,
+          6.1,
+          -1.4381
+        ]
+      },
+      {
+        "t": 10,
+        "v": [
+          -12.2873,
+          5.5,
+          -8.6036
+        ]
+      }
+    ],
+    "target": [
+      {
+        "t": 0,
+        "v": [
+          -1.886,
+          1.741,
+          2.236
+        ]
+      },
+      {
+        "t": 3.5,
+        "v": [
+          0.0,
+          0.9,
+          0.0
+        ]
+      },
+      {
+        "t": 10,
+        "v": [
+          0.0,
+          0.9,
+          0.0
+        ]
+      }
+    ],
+    "fov_deg": 20.114,
+    "exposure_ev100": -0.848,
+    "tone_curve": "filmic",
+    "lighting_rate": "every_pixel"
+  }
+}

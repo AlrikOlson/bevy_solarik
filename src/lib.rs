@@ -61,7 +61,9 @@ pub mod prelude {
         SolarikAvailability, SolarikCameraFrame, SolarikCameraStatus, SolarikCameraTarget,
         SolarikDeviceStatus, SolarikPlugins, SolarikSamplingSeed, SolarikViewState,
     };
-    pub use crate::realtime::{SolarikDenoising, SolarikLighting, SolarikReflectionAntialiasing};
+    pub use crate::realtime::{
+        SolarikDenoising, SolarikLighting, SolarikLightingRate, SolarikReflectionAntialiasing,
+    };
     pub use crate::scene::{
         RaytraceDescendants, RaytracingAssembly3d, RaytracingAssemblyPart, RaytracingImportError,
         RaytracingMesh3d, SolarikAlphaTesting, SolarikRaySettings, SolarikSkyLight,

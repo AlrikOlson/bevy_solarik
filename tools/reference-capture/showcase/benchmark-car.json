@@ -1,0 +1,129 @@
+{
+  "title": "Old vintage car: metal paint, chrome and whitewall tyres under a moving sun",
+  "features": [
+    "Reflections of an environment map on metal paint and chrome",
+    "A sun whose azimuth turns 70 degrees in 10 seconds; its illuminance rises from 0 to 5 lux in the first 1.5 seconds, and each pixel traces one shadow ray to it",
+    "Refraction through window glass into the car interior"
+  ],
+  "seconds": 10,
+  "still_seconds": 6.0,
+  "benchmark": {
+    "id": "car"
+  },
+  "lights": [
+    {
+      "kind": {
+        "sun": {
+          "elevation_azimuth_deg": [
+            {
+              "t": 0,
+              "v": [
+                38,
+                -170
+              ]
+            },
+            {
+              "t": 10,
+              "v": [
+                32,
+                -100
+              ]
+            }
+          ],
+          "angular_size": 0.012
+        }
+      },
+      "color": [
+        1.0,
+        0.94,
+        0.86
+      ],
+      "intensity": [
+        {
+          "t": 0,
+          "v": [
+            0.0
+          ]
+        },
+        {
+          "t": 1.5,
+          "v": [
+            5.0
+          ]
+        },
+        {
+          "t": 10,
+          "v": [
+            5.0
+          ]
+        }
+      ]
+    }
+  ],
+  "camera": {
+    "eye": [
+      {
+        "t": 0,
+        "v": [
+          1.269,
+          5.083,
+          8.197
+        ]
+      },
+      {
+        "t": 3.5,
+        "v": [
+          -2.5425,
+          6.1,
+          4.8601
+        ]
+      },
+      {
+        "t": 7,
+        "v": [
+          -4.0743,
+          7.1,
+          -1.0459
+        ]
+      },
+      {
+        "t": 10,
+        "v": [
+          -1.9498,
+          7.3,
+          -6.8829
+        ]
+      }
+    ],
+    "target": [
+      {
+        "t": 0,
+        "v": [
+          6.864,
+          1.557,
+          -0.22
+        ]
+      },
+      {
+        "t": 3.5,
+        "v": [
+          7.88,
+          1.9,
+          0.0
+        ]
+      },
+      {
+        "t": 10,
+        "v": [
+          7.88,
+          1.9,
+          0.0
+        ]
+      }
+    ],
+    "fov_deg": 35.983,
+    "exposure_ev100": -0.263,
+    "tone_curve": "filmic",
+    "lighting_rate": "every_pixel"
+  }
+}

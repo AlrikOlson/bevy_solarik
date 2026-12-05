@@ -1,7 +1,9 @@
-//! The JSON scene description of one showcase video: openly licensed glTF assets,
-//! material changes by glTF material name, simple props, lights, fog and a camera,
-//! each with keyframed motion.
+//! The JSON scene description of one showcase video: openly licensed glTF assets
+//! or one complete benchmark scene, material changes by glTF material name,
+//! simple props, lights, fog and a camera, each with keyframed motion.
+use super::tone;
 use serde::Deserialize;
+use solarik_reference::scene::benchmark;
 use std::collections::BTreeMap;
 
 /// One showcase video.
@@ -22,6 +24,11 @@ pub struct Description {
     pub warmup_frames: u32,
     /// Time in seconds of the still image used in the guide.
     pub still_seconds: f32,
+    /// A complete scene of the benchmark set: its shapes, materials, emitting
+    /// surfaces and environment map.
+    #[serde(default)]
+    pub benchmark: Option<Benchmark>,
+    #[serde(default)]
     pub assets: Vec<Asset>,
     #[serde(default)]
     pub instances: Vec<Instance>,
@@ -30,6 +37,9 @@ pub struct Description {
     pub materials: BTreeMap<String, MaterialSpec>,
     #[serde(default)]
     pub props: Vec<Prop>,
+    /// Lights added to the scene. A benchmark scene also brings its own
+    /// emitting surfaces and environment map.
+    #[serde(default)]
     pub lights: Vec<Light>,
     pub camera: Camera,
     #[serde(default)]
@@ -43,6 +53,26 @@ fn default_fps() -> u32 {
 }
 fn default_warmup() -> u32 {
     90
+}
+
+/// A scene of `tools/reference-capture/benchmark/scenes.json`, unpacked by
+/// `tools/reference-capture/benchmark/fetch.py`. Positions in the description
+/// are in the scene's own units.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Benchmark {
+    /// The scene's id in the manifest, for example `car2`.
+    pub id: String,
+}
+
+/// The name, author and licence of one loaded asset or scene.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Credit {
+    pub name: String,
+    pub author: String,
+    pub licence: String,
+    /// Web page or download address.
+    pub source: String,
 }
 
 /// A downloadable asset with its licence.
@@ -220,6 +250,75 @@ pub struct Camera {
     pub exposure_ev100: f32,
     #[serde(default)]
     pub lens: Option<Lens>,
+    #[serde(default)]
+    pub lighting_rate: LightingRate,
+    #[serde(default)]
+    pub tone_curve: ToneCurve,
+}
+
+/// The curve that maps scene radiance, multiplied by the exposure, to the
+/// display values of the video.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToneCurve {
+    /// Bevy's AgX display transform.
+    #[default]
+    Agx,
+    /// The tone map that Tungsten names `filmic`. A benchmark scene whose
+    /// Tungsten scene file names it has, with this curve and an exposure of
+    /// 1, the brightness and contrast of the scene's published image wherever
+    /// the two renderers agree.
+    Filmic,
+    /// The tone map that Tungsten names `gamma`, for the benchmark scenes
+    /// whose Tungsten scene file names it.
+    Gamma,
+}
+
+impl ToneCurve {
+    /// The words that state this curve after "Tone curve:" in a caption.
+    pub fn statement(self) -> &'static str {
+        match self {
+            Self::Agx => "AgX",
+            Self::Filmic => {
+                "filmic (Hejl and Burgess-Dawson), the tone map that Tungsten names filmic"
+            }
+            Self::Gamma => {
+                "gamma 2.2 with values above 1 clipped, the tone map that Tungsten names gamma"
+            }
+        }
+    }
+
+    /// The curve that the recorder applies to scene-linear frames when it
+    /// writes them, or `None` for AgX, which Bevy applies on the GPU.
+    pub fn recorder_curve(self) -> Option<tone::Curve> {
+        match self {
+            Self::Agx => None,
+            Self::Filmic => Some(tone::filmic),
+            Self::Gamma => Some(tone::gamma),
+        }
+    }
+}
+
+/// How many pixels share one set of lighting rays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LightingRate {
+    /// The renderer's default: cells 1 to 4 pixels wide, by the angle that
+    /// one pixel covers.
+    #[default]
+    Automatic,
+    /// Every pixel traces its own lighting rays.
+    EveryPixel,
+}
+
+impl LightingRate {
+    /// The words that state this rate after "Lighting rays:" in a caption.
+    pub fn statement(self) -> &'static str {
+        match self {
+            Self::Automatic => "pixels share them in cells 1 to 4 pixels wide",
+            Self::EveryPixel => "every pixel traces its own",
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -273,11 +372,12 @@ pub struct Fog {
     pub second_order: bool,
 }
 
-/// A value keyframed in seconds. Between keys the value follows a cubic
-/// Hermite curve whose tangents come from the neighbouring keys
-/// (Catmull–Rom), with zero tangent at the first and last key, so motion
-/// starts and ends at rest. Before the first key and after the last the value
-/// holds.
+/// A value keyframed in seconds. Between keys each component follows a cubic
+/// Hermite curve that stays between the two key values (monotone cubic
+/// interpolation, Fritsch and Butland 1984): a light keyed 0, 0, 100, 100
+/// lumens never goes below 0 or above 100. The tangent is zero at the first
+/// and last key, so motion starts and ends at rest. Before the first key and
+/// after the last the value holds.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(from = "TrackInput<N>")]
 pub struct Track<const N: usize> {
@@ -369,8 +469,20 @@ impl<const N: usize> Track<N> {
                 return [0.0; N];
             }
             let (ta, a) = keys[k - 1];
+            let (tk, p) = keys[k];
             let (tb, b) = keys[k + 1];
-            std::array::from_fn(|c| (b[c] - a[c]) / (tb - ta))
+            let (before, after) = (tk - ta, tb - tk);
+            std::array::from_fn(|c| {
+                let (slope_in, slope_out) = ((p[c] - a[c]) / before, (b[c] - p[c]) / after);
+                if slope_in * slope_out <= 0.0 {
+                    // A turning point or a held value: the component is at rest here.
+                    return 0.0;
+                }
+                // The weighted harmonic mean of the two slopes keeps the curve
+                // between neighbouring key values.
+                let (weight_in, weight_out) = (2.0 * after + before, after + 2.0 * before);
+                (weight_in + weight_out) / (weight_in / slope_in + weight_out / slope_out)
+            })
         };
         let (m0, m1) = (tangent(i), tangent(i + 1));
         let s = (t - t0) / span;
@@ -379,7 +491,11 @@ impl<const N: usize> Track<N> {
         let h10 = s3 - 2.0 * s2 + s;
         let h01 = -2.0 * s3 + 3.0 * s2;
         let h11 = s3 - s2;
-        std::array::from_fn(|c| h00 * p0[c] + h10 * span * m0[c] + h01 * p1[c] + h11 * span * m1[c])
+        std::array::from_fn(|c| {
+            let value = h00 * p0[c] + h10 * span * m0[c] + h01 * p1[c] + h11 * span * m1[c];
+            // The curve lies between the two keys; the clamp removes rounding error only.
+            value.clamp(p0[c].min(p1[c]), p0[c].max(p1[c]))
+        })
     }
 }
 
@@ -395,12 +511,45 @@ impl Description {
         (self.seconds * self.fps as f32).round() as u32
     }
 
+    /// The benchmark scene, then every asset, in description order.
+    #[must_use]
+    pub fn credits(&self) -> Vec<Credit> {
+        let scene = self
+            .benchmark
+            .as_ref()
+            .and_then(|scene| benchmark::index(&scene.id))
+            .map(|index| {
+                let entry = &benchmark::MANIFEST.scenes[index];
+                Credit {
+                    name: entry.title.clone(),
+                    author: entry.author.clone(),
+                    licence: entry.licence.clone(),
+                    source: entry.url.clone(),
+                }
+            });
+        let assets = self.assets.iter().map(|asset| Credit {
+            name: asset.name.clone(),
+            author: asset.author.clone(),
+            licence: asset.licence.clone(),
+            source: asset.source.clone(),
+        });
+        scene.into_iter().chain(assets).collect()
+    }
+
     fn validate(&self) -> Result<(), String> {
         if !(self.seconds > 0.0 && self.seconds <= 60.0) || !(1..=240).contains(&self.fps) {
             return Err("seconds must be in 0..=60 and fps in 1..=240".into());
         }
         if !(0.0..=self.seconds).contains(&self.still_seconds) {
             return Err("still_seconds must lie inside the video".into());
+        }
+        if let Some(scene) = &self.benchmark
+            && benchmark::index(&scene.id).is_none()
+        {
+            return Err(format!(
+                "benchmark scene {} is not in the manifest",
+                scene.id
+            ));
         }
         for instance in &self.instances {
             if !self.assets.iter().any(|a| a.id == instance.asset) {
@@ -496,13 +645,30 @@ mod tests {
     }
 
     #[test]
+    fn a_track_stays_between_its_neighbouring_keys() {
+        // A lamp held at 0 lumens, raised to 100 lumens and held there.
+        let lamp = track(&[(0.0, 0.0), (4.0, 0.0), (6.0, 100.0), (10.0, 100.0)]);
+        let mut previous = 0.0;
+        for step in 0..=1000 {
+            let t = step as f32 / 100.0;
+            let value = lamp.sample(t)[0];
+            assert!((0.0..=100.0).contains(&value), "{value} lumens at {t} s");
+            assert!(value >= previous, "the value falls at {t} s");
+            previous = value;
+        }
+        assert_eq!(lamp.sample(3.0)[0], 0.0, "held before the ramp");
+        assert_eq!(lamp.sample(8.0)[0], 100.0, "held after the ramp");
+    }
+
+    #[test]
     fn motion_starts_and_ends_at_rest_and_is_continuous() {
         let path = track(&[(0.0, 0.0), (1.0, 1.0), (2.0, 4.0)]);
         let slope = |t: f32| (path.sample(t + 1e-3)[0] - path.sample(t - 1e-3)[0]) / 2e-3;
         assert!(slope(1e-3).abs() < 0.02, "rest at the first key");
         assert!(slope(2.0 - 1e-3).abs() < 0.02, "rest at the last key");
-        // At an interior key the tangent is (4 - 0) / (2 - 0) on both sides.
-        assert!((slope(1.0) - 2.0).abs() < 0.01);
+        // At an interior key the tangent is the harmonic mean of the slopes 1
+        // and 3 on its two sides: 2 / (1 / 1 + 1 / 3) = 1.5.
+        assert!((slope(1.0) - 1.5).abs() < 0.01);
         let mut previous = path.sample(0.0)[0];
         for step in 1..=200 {
             let value = path.sample(step as f32 / 100.0)[0];
@@ -549,6 +715,72 @@ mod tests {
                 .as_ref()
                 .map(|s| s.anisotropy),
             Some(0.0)
+        );
+    }
+
+    const BENCHMARK: &str = r#"{
+        "title": "Test", "features": ["reflections"], "seconds": 2, "still_seconds": 1,
+        "benchmark": {"id": "car2"},
+        "camera": {"eye": [0, 1, 2], "target": [0, 0.5, 0], "fov_deg": 30, "exposure_ev100": 0}
+    }"#;
+
+    #[test]
+    fn a_description_can_name_a_benchmark_scene_without_assets_or_lights() {
+        let d = Description::parse(BENCHMARK).expect("valid description");
+        assert_eq!(d.benchmark.as_ref().map(|b| b.id.as_str()), Some("car2"));
+        assert!(d.assets.is_empty() && d.lights.is_empty());
+        assert_eq!(
+            d.credits(),
+            [Credit {
+                name: "Pontiac GTO 67".into(),
+                author: "thecali".into(),
+                licence: "CC0-1.0".into(),
+                source: "https://benedikt-bitterli.me/resources/mitsuba/car2.zip".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn an_unknown_benchmark_scene_is_rejected() {
+        let unknown = BENCHMARK.replace("car2", "car3");
+        assert!(Description::parse(&unknown).unwrap_err().contains("car3"));
+    }
+
+    #[test]
+    fn a_camera_selects_its_tone_curve() {
+        let default = Description::parse(BENCHMARK).expect("valid description");
+        assert_eq!(default.camera.tone_curve, ToneCurve::Agx);
+        let filmic = BENCHMARK.replace(r#""fov_deg""#, r#""tone_curve": "filmic", "fov_deg""#);
+        let filmic = Description::parse(&filmic).expect("valid description");
+        assert_eq!(filmic.camera.tone_curve, ToneCurve::Filmic);
+        let gamma = BENCHMARK.replace(r#""fov_deg""#, r#""tone_curve": "gamma", "fov_deg""#);
+        let gamma = Description::parse(&gamma).expect("valid description");
+        assert_eq!(gamma.camera.tone_curve, ToneCurve::Gamma);
+        let unknown = BENCHMARK.replace(r#""fov_deg""#, r#""tone_curve": "aces", "fov_deg""#);
+        assert!(Description::parse(&unknown).unwrap_err().contains("aces"));
+    }
+
+    #[test]
+    fn the_recorder_applies_every_tone_curve_except_agx() {
+        // Bevy applies AgX on the GPU. The recorder applies the other curves
+        // to scene-linear frames.
+        assert!(ToneCurve::Agx.recorder_curve().is_none());
+        let filmic = ToneCurve::Filmic
+            .recorder_curve()
+            .expect("a recorder curve");
+        assert!((filmic(0.18) - 0.508).abs() < 0.001);
+        let gamma = ToneCurve::Gamma.recorder_curve().expect("a recorder curve");
+        assert!((gamma(0.18) - 0.459).abs() < 0.001);
+    }
+
+    #[test]
+    fn credits_list_every_asset() {
+        let d = Description::parse(MINIMAL).expect("valid description");
+        let credits = d.credits();
+        assert_eq!(credits.len(), 1);
+        assert_eq!(
+            (credits[0].name.as_str(), credits[0].licence.as_str()),
+            ("Bust", "CC0-1.0")
         );
     }
 

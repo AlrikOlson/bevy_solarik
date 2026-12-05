@@ -1,0 +1,139 @@
+{
+  "title": "4060.b Spaceship: polished metal and a glass canopy under ceiling panels and a moving light",
+  "features": [
+    "Reflections on polished and brushed metal from two emitting ceiling panels",
+    "Refraction through the glass canopy into the cockpit",
+    "A sphere light behind the ship that rises from 0 to 400 lumens in the first 1.5 seconds and moves 6 scene units in 10 seconds; the shadow of the ship on the floor moves with it"
+  ],
+  "seconds": 10,
+  "still_seconds": 5.0,
+  "benchmark": {
+    "id": "spaceship"
+  },
+  "lights": [
+    {
+      "kind": {
+        "point": {
+          "position": [
+            {
+              "t": 0,
+              "v": [
+                -3.0,
+                2.6,
+                -2.0
+              ]
+            },
+            {
+              "t": 10,
+              "v": [
+                3.0,
+                2.6,
+                -1.2
+              ]
+            }
+          ],
+          "radius_m": 0.08
+        }
+      },
+      "color": [
+        1.0,
+        0.86,
+        0.7
+      ],
+      "intensity": [
+        {
+          "t": 0,
+          "v": [
+            0.0
+          ]
+        },
+        {
+          "t": 1.5,
+          "v": [
+            400.0
+          ]
+        },
+        {
+          "t": 10,
+          "v": [
+            400.0
+          ]
+        }
+      ]
+    }
+  ],
+  "camera": {
+    "eye": [
+      {
+        "t": 0,
+        "v": [
+          -0.52,
+          0.817,
+          3.824
+        ]
+      },
+      {
+        "t": 3,
+        "v": [
+          0.0,
+          1.3,
+          3.8
+        ]
+      },
+      {
+        "t": 5.5,
+        "v": [
+          1.075,
+          2.4,
+          3.7489
+        ]
+      },
+      {
+        "t": 8,
+        "v": [
+          2.7496,
+          2.6,
+          2.4758
+        ]
+      },
+      {
+        "t": 10,
+        "v": [
+          3.2841,
+          2.5,
+          0.88
+        ]
+      }
+    ],
+    "target": [
+      {
+        "t": 0,
+        "v": [
+          -0.067,
+          0.645,
+          0.529
+        ]
+      },
+      {
+        "t": 3,
+        "v": [
+          0.0,
+          0.7,
+          0.0
+        ]
+      },
+      {
+        "t": 10,
+        "v": [
+          0.0,
+          0.7,
+          0.0
+        ]
+      }
+    ],
+    "fov_deg": 35.983,
+    "exposure_ev100": -0.263,
+    "tone_curve": "filmic",
+    "lighting_rate": "every_pixel"
+  }
+}

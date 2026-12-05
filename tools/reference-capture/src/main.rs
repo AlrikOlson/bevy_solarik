@@ -25,7 +25,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const USAGE: &str = concat!(
     "solarik-reference --out DIRECTORY [--scene calibration|desk|arcade|vanity|kitchen|kitchen-panes|kitchen-counter|actor|actor-baked|mirrors|subsurface|studio|studio-opaque|sun-fence|all] ",
     "[--mode reference|realtime|both|geometry] [--coverage fixed|grid|taa|spatial] [--size WIDTHxHEIGHT] [--samples N | --gpu-ms N | --frame-ms N] ",
-    "[--seeds 17,811,...] [--replay] [--video] [--frames] [--motion-reference-spp N] [--denoising raw|spatiotemporal]\n--video also encodes the first replay trajectory as MP4 and WebM (needs ffmpeg).\n--frames also saves every frame of the first replay trajectory as linear EXR.\nDefaults: calibration and desk, both renderers, 256x160, ",
+    "[--seeds 17,811,...] [--replay] [--video] [--frames] [--motion-reference-spp N] [--denoising raw|spatiotemporal]\n--video also encodes the first replay trajectory as MP4 (needs ffmpeg).\n--frames also saves every frame of the first replay trajectory as linear EXR.\nDefaults: calibration and desk, both renderers, 256x160, ",
     "16 samples, two seeds (17,811). Output must be a new directory."
 );
 
