@@ -1,0 +1,213 @@
+{
+  "scenes": [
+    {
+      "id": "glass-of-water",
+      "title": "Glass of Water",
+      "author": "aXel",
+      "licence": "CC0-1.0",
+      "source": "https://benedikt-bitterli.me/resources/",
+      "url": "https://benedikt-bitterli.me/resources/mitsuba/glass-of-water.zip",
+      "sha256": "0b27c1d45e570da9cd24196106d7ec8af6388bb8f092979bda7e789e0194cc88",
+      "scene": "glass-of-water/scene_v3.xml",
+      "reference": "glass-of-water/TungstenRender.exr"
+    },
+    {
+      "id": "water-caustic",
+      "title": "Water Caustic",
+      "author": "Benedikt Bitterli",
+      "licence": "CC0-1.0",
+      "source": "https://benedikt-bitterli.me/resources/",
+      "url": "https://benedikt-bitterli.me/resources/mitsuba/water-caustic.zip",
+      "sha256": "054d899c6da58532ba0e1055ed185fa4415519d4a34f79cd5dc94a20b4daa8ba",
+      "scene": "water-caustic/scene_v0.6.xml",
+      "reference": "water-caustic/TungstenRender.exr"
+    },
+    {
+      "id": "volumetric-caustic",
+      "title": "Volumetric Caustic",
+      "author": "Benedikt Bitterli",
+      "licence": "CC0-1.0",
+      "source": "https://benedikt-bitterli.me/resources/",
+      "url": "https://benedikt-bitterli.me/resources/mitsuba/volumetric-caustic.zip",
+      "sha256": "f79327fbf6904bb36b438bd2675acf44abcaced42e51b633c40af9f9ef6901eb",
+      "scene": "volumetric-caustic/scene_v3.xml",
+      "reference": "volumetric-caustic/TungstenRender.exr"
+    },
+    {
+      "id": "cornell-box",
+      "title": "Cornell Box",
+      "author": "Benedikt Bitterli",
+      "licence": "CC0-1.0",
+      "source": "https://benedikt-bitterli.me/resources/",
+      "url": "https://benedikt-bitterli.me/resources/mitsuba/cornell-box.zip",
+      "sha256": "d57ffb9d176d34cc45d3d570b51e75be1dc6a4edc78879ba6fe40e2ce093e645",
+      "scene": "cornell-box/scene_v3.xml",
+      "reference": "cornell-box/TungstenRender.exr"
+    },
+    {
+      "id": "veach-mis",
+      "title": "Veach, MIS",
+      "author": "Benedikt Bitterli",
+      "licence": "CC0-1.0",
+      "source": "https://benedikt-bitterli.me/resources/",
+      "url": "https://benedikt-bitterli.me/resources/mitsuba/veach-mis.zip",
+      "sha256": "b90851ba861c802ace8a61cde43116576edc754a12b1ddd7308b68d65371770c",
+      "scene": "veach-mis/scene_v3.xml",
+      "reference": "veach-mis/TungstenRender.exr"
+    },
+    {
+      "id": "veach-bidir",
+      "title": "Veach, Bidir Room",
+      "author": "Benedikt Bitterli",
+      "licence": "CC0-1.0",
+      "source": "https://benedikt-bitterli.me/resources/",
+      "url": "https://benedikt-bitterli.me/resources/mitsuba/veach-bidir.zip",
+      "sha256": "22c93fdf6fa94b95a13e670f168d77dd7e91c02b9dbb55564692244b45dc313d",
+      "scene": "veach-bidir/scene_v3.xml",
+      "reference": "veach-bidir/TungstenRender.exr"
+    },
+    {
+      "id": "veach-ajar",
+      "title": "Veach, Ajar",
+      "author": "Benedikt Bitterli",
+      "licence": "CC0-1.0",
+      "source": "https://benedikt-bitterli.me/resources/",
+      "url": "https://benedikt-bitterli.me/resources/mitsuba/veach-ajar.zip",
+      "sha256": "70f1cf84b1c4cbeead3c26d3bc6cab60519febf1b2076bc635af1eed3cdd3da2",
+      "scene": "veach-ajar/scene_v3.xml",
+      "reference": "veach-ajar/TungstenRender.exr"
+    },
+    {
+      "id": "material-testball",
+      "title": "Material Test Ball",
+      "author": "Benedikt Bitterli",
+      "licence": "CC0-1.0",
+      "source": "https://benedikt-bitterli.me/resources/",
+      "url": "https://benedikt-bitterli.me/resources/mitsuba/material-testball.zip",
+      "sha256": "ec46ee6199aa779f8998f8716677003b7e325004b1361d7096660531d9d4445b",
+      "scene": "material-testball/scene_v0.6.xml",
+      "reference": "material-testball/TungstenRender.exr"
+    },
+    {
+      "id": "teapot",
+      "title": "Utah Teapot",
+      "author": "Benedikt Bitterli",
+      "licence": "CC0-1.0",
+      "source": "https://benedikt-bitterli.me/resources/",
+      "url": "https://benedikt-bitterli.me/resources/mitsuba/teapot.zip",
+      "sha256": "bf8a6121fac8ae118fe567aa6bac29ed46b874ca4bb8f05903b35fc8f392f9e8",
+      "scene": "teapot/scene_v3.xml",
+      "reference": "teapot/TungstenRender.exr"
+    },
+    {
+      "id": "teapot-full",
+      "title": "Utah Teapot (full)",
+      "author": "Benedikt Bitterli",
+      "licence": "CC0-1.0",
+      "source": "https://benedikt-bitterli.me/resources/",
+      "url": "https://benedikt-bitterli.me/resources/mitsuba/teapot-full.zip",
+      "sha256": "8c7540e5421ed81270b8ca083ecef030936f589a2208cafd970756c04ca74c1f",
+      "scene": "teapot-full/scene_v3.xml",
+      "reference": "teapot-full/TungstenRender.exr"
+    },
+    {
+      "id": "bathroom",
+      "title": "Contemporary Bathroom",
+      "author": "Mareck",
+      "licence": "CC0-1.0",
+      "source": "https://benedikt-bitterli.me/resources/",
+      "url": "https://benedikt-bitterli.me/resources/mitsuba/bathroom.zip",
+      "sha256": "59cf1c96e916d6873c0a421cd54b2be55b4da68f5f25720525f75d9afdbea562",
+      "scene": "bathroom/scene_v3.xml",
+      "reference": "bathroom/TungstenRender.exr"
+    },
+    {
+      "id": "bedroom",
+      "title": "Bedroom",
+      "author": "SlykDrako",
+      "licence": "CC0-1.0",
+      "source": "https://benedikt-bitterli.me/resources/",
+      "url": "https://benedikt-bitterli.me/resources/mitsuba/bedroom.zip",
+      "sha256": "4822faa52b80ec3bc2b08f5bb7714565614444709f46d7630c203a9f16faad3f",
+      "scene": "bedroom/scene_v3.xml",
+      "reference": "bedroom/TungstenRender.exr"
+    },
+    {
+      "id": "lamp",
+      "title": "Little Lamp",
+      "author": "UP3D",
+      "licence": "CC0-1.0",
+      "source": "https://benedikt-bitterli.me/resources/",
+      "url": "https://benedikt-bitterli.me/resources/mitsuba/lamp.zip",
+      "sha256": "614cbb8b4fb12592e575a13bfd343265b7065f393e9b9efd7d9baa990687cfcf",
+      "scene": "lamp/scene_v3.xml",
+      "reference": "lamp/TungstenRender.exr"
+    },
+    {
+      "id": "car",
+      "title": "Old vintage car",
+      "author": "piopis",
+      "licence": "CC0-1.0",
+      "source": "https://benedikt-bitterli.me/resources/",
+      "url": "https://benedikt-bitterli.me/resources/mitsuba/car.zip",
+      "sha256": "b3e216865d63d80fc54ef8af5a9e994a8e65cc338f89978e915e640d50536460",
+      "scene": "car/scene_v3.xml",
+      "reference": "car/TungstenRender.exr"
+    },
+    {
+      "id": "car2",
+      "title": "Pontiac GTO 67",
+      "author": "thecali",
+      "licence": "CC0-1.0",
+      "source": "https://benedikt-bitterli.me/resources/",
+      "url": "https://benedikt-bitterli.me/resources/mitsuba/car2.zip",
+      "sha256": "473ea0ff46a7ba29c6c0f00c4f06ef3e96bfaac9ebdc6d9f2a06758f7780f15a",
+      "scene": "car2/scene_v3.xml",
+      "reference": "car2/TungstenRender.exr"
+    },
+    {
+      "id": "house",
+      "title": "Victorian Style House",
+      "author": "MrChimp2313",
+      "licence": "CC0-1.0",
+      "source": "https://benedikt-bitterli.me/resources/",
+      "url": "https://benedikt-bitterli.me/resources/mitsuba/house.zip",
+      "sha256": "c9bf94cf089a5ceaa01f39467ce1b202403666bda5d451a364bcfc0de45235f2",
+      "scene": "house/scene_v3.xml",
+      "reference": "house/TungstenRender.exr"
+    },
+    {
+      "id": "spaceship",
+      "title": "4060.b Spaceship",
+      "author": "thecali",
+      "licence": "CC0-1.0",
+      "source": "https://benedikt-bitterli.me/resources/",
+      "url": "https://benedikt-bitterli.me/resources/mitsuba/spaceship.zip",
+      "sha256": "0b52ed82bfdb392965e33a869790f94c8709b5db86993ce91ba6bf1cd85994b0",
+      "scene": "spaceship/scene_v3.xml",
+      "reference": "spaceship/TungstenRender.exr"
+    },
+    {
+      "id": "hair-curl",
+      "title": "Hair Curls",
+      "author": "Benedikt Bitterli",
+      "licence": "CC0-1.0",
+      "source": "https://benedikt-bitterli.me/resources/",
+      "url": "https://benedikt-bitterli.me/resources/mitsuba/hair-curl.zip",
+      "sha256": "b06d88705efe6c7301bf939a86e26c694574ffab4b7cb64556d861b96d1ec50d",
+      "scene": "hair-curl/scene_v0.6.xml",
+      "reference": "hair-curl/TungstenRender.exr"
+    },
+    {
+      "id": "furball",
+      "title": "Fur Ball",
+      "author": "Benedikt Bitterli",
+      "licence": "CC0-1.0",
+      "source": "https://benedikt-bitterli.me/resources/",
+      "url": "https://benedikt-bitterli.me/resources/mitsuba/furball.zip",
+      "sha256": "7a13bd928682cda307cf2ceed59e9d4f60da027c625c7229d54b3c43380206dd",
+      "scene": "furball/scene_v0.6.xml",
+      "reference": "furball/TungstenRender.exr"
+    }
+  ]
+}

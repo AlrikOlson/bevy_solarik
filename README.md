@@ -203,6 +203,7 @@ If a prop is missing from a reflection, pass its mesh to `prepare_raytracing_mes
 | A night sky needs stars, rings or a faint glow | [Sky images](docs/photometric-sky.md) · [Stellar disks](docs/stellar-disks.md) · [Rings](docs/rings.md) · [Thin volumes](docs/thin-volumes.md) |
 | A camera turns toward a bright window | [Exposure and optical scatter](docs/camera-optics.md) |
 | You need the actual light level at a pixel | [Scene-linear capture](docs/reference-capture.md) · [Lantern measurements](docs/aperture-lights.md) |
+| You need to compare Solarik with another renderer on standard scenes | [CC0 benchmark scenes](docs/benchmark-scenes.md) |
 
 [Recreate the guide screenshots with the bundled capture example](docs/readme-captures.md#recreate-the-guide-screenshots).
 

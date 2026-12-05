@@ -197,7 +197,7 @@ fn game_cameras_own_their_viewport_pixels() -> Result<()> {
         run.display.clone(),
         811,
         Coverage::Fixed,
-    );
+    )?;
     let (_, look, _) = Subject::Desk.camera();
     *world.get_mut::<Transform>(b).unwrap() =
         Transform::from_xyz(-1.65, 1.51, 2.91).looking_at(look, Vec3::Y);
@@ -350,7 +350,7 @@ fn reconstructed_glass_uses_local_cells_at_an_odd_viewport_offset() -> Result<()
         run.display.clone(),
         811,
         Coverage::Fixed,
-    );
+    )?;
     let cameras = [run.camera, second];
     for camera in cameras {
         let mut projection = world.get_mut::<Projection>(camera).unwrap();

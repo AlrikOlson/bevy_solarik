@@ -1,5 +1,6 @@
 pub mod actor;
 pub mod arcade;
+pub mod benchmark;
 pub mod caustic_bench;
 pub mod kitchen;
 pub mod mirrors;
@@ -15,9 +16,12 @@ use bevy::{
     light::SunDisk,
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
+    render::render_resource::{
+        Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
+    },
 };
 use bevy_solarik::scene::RaytracingMesh3d;
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 
 pub const PANEL: Vec2 = Vec2::new(1.7, 1.1);
 pub const RADIANCE: [f32; 3] = [8.0, 2.0, 0.5];
@@ -46,12 +50,25 @@ pub enum Subject {
     CausticBench(usize),
     /// One case of `shadow_edge::CASES`, by index.
     ShadowEdge(usize),
+    /// One scene of `benchmark/scenes.json`, by index.
+    Benchmark(usize),
+    /// Two double-sided squares; the camera sees the front face of the left
+    /// one and the back face of the right one.
+    TwoSided,
+}
+
+/// A camera pose with its vertical field of view and near plane.
+pub struct View {
+    pub transform: Transform,
+    pub fov_degrees: f32,
+    pub near: f32,
 }
 
 impl Subject {
     pub fn name(self) -> &'static str {
         match self {
             Self::Calibration => "calibration",
+            Self::TwoSided => "two-sided",
             Self::Arcade => "arcade",
             Self::Desk => "desk",
             Self::Vanity => "vanity",
@@ -67,7 +84,35 @@ impl Subject {
             Self::SunFence => "sun-fence",
             Self::CausticBench(case) => &caustic_bench::SPEC.cases[case].name,
             Self::ShadowEdge(case) => shadow_edge::CASES[case].name,
+            Self::Benchmark(index) => &benchmark::MANIFEST.scenes[index].id,
         }
+    }
+
+    /// The camera pose. A benchmark scene keeps its own camera matrix and
+    /// near plane; other subjects look at their target with +y up.
+    pub fn view(self) -> Result<View> {
+        if let Self::Benchmark(index) = self {
+            let view = benchmark::view(&benchmark::read(index)?);
+            return Ok(View {
+                transform: view.transform,
+                fov_degrees: view.fov_degrees,
+                near: view.near,
+            });
+        }
+        let (eye, target, fov_degrees) = self.camera();
+        let near = if matches!(
+            self,
+            Self::Kitchen | Self::KitchenPanes | Self::KitchenCounter
+        ) {
+            0.001
+        } else {
+            PerspectiveProjection::default().near
+        };
+        Ok(View {
+            transform: Transform::from_translation(eye).looking_at(target, Vec3::Y),
+            fov_degrees,
+            near,
+        })
     }
 
     pub fn camera(self) -> (Vec3, Vec3, f32) {
@@ -82,13 +127,63 @@ impl Subject {
             Self::SunFence => sun_fence::camera(),
             Self::CausticBench(_) => caustic_bench::SPEC.camera(),
             Self::ShadowEdge(case) => shadow_edge::camera(case),
-            Self::Calibration => (Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO, 45.0),
+            Self::Calibration | Self::TwoSided => (Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO, 45.0),
             Self::Actor | Self::ActorBaked => actor::camera(),
             Self::Kitchen | Self::KitchenPanes | Self::KitchenCounter => kitchen::camera(0.0),
             Self::Desk => (Vec3::new(1.85, 1.55, 3.25), Vec3::new(0.0, 0.74, 0.0), 35.0),
             Self::Vanity => (Vec3::new(0.32, 1.27, 2.40), Vec3::new(0.0, 1.02, 0.0), 48.0),
+            // The scene file holds the camera; an unreadable file is reported by `view`.
+            Self::Benchmark(index) => benchmark::read(index)
+                .map(|scene| {
+                    let view = benchmark::view(&scene);
+                    let eye = view.transform.translation;
+                    (eye, eye + *view.transform.forward(), view.fov_degrees)
+                })
+                .unwrap_or((Vec3::Z, Vec3::ZERO, 45.0)),
         }
     }
+}
+
+/// A cubemap of `size` x `size` texels per face holding `radiance(direction)`,
+/// in the face order and orientation of a cube texture view.
+pub fn cubemap(size: u32, radiance: impl Fn(Vec3) -> Vec3) -> Image {
+    let mut bytes = Vec::with_capacity((size * size * 6 * 8) as usize);
+    for face in 0..6 {
+        for y in 0..size {
+            for x in 0..size {
+                let u = (2.0 * x as f32 + 1.0) / size as f32 - 1.0;
+                let v = (2.0 * y as f32 + 1.0) / size as f32 - 1.0;
+                let direction = match face {
+                    0 => Vec3::new(1.0, -v, -u),
+                    1 => Vec3::new(-1.0, -v, u),
+                    2 => Vec3::new(u, 1.0, v),
+                    3 => Vec3::new(u, -1.0, -v),
+                    4 => Vec3::new(u, -v, 1.0),
+                    _ => Vec3::new(-u, -v, -1.0),
+                }
+                .normalize();
+                for value in radiance(direction).extend(1.0).to_array() {
+                    bytes.extend_from_slice(&half::f16::from_f32(value).to_le_bytes());
+                }
+            }
+        }
+    }
+    let mut cube = Image::new(
+        Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 6,
+        },
+        TextureDimension::D2,
+        bytes,
+        TextureFormat::Rgba16Float,
+        RenderAssetUsages::default(),
+    );
+    cube.texture_view_descriptor = Some(TextureViewDescriptor {
+        dimension: Some(TextureViewDimension::Cube),
+        ..default()
+    });
+    cube
 }
 
 /// Entities are released together when the same renderer advances to the next subject.
@@ -166,6 +261,7 @@ pub fn setup(world: &mut World, subject: Subject) -> Result<usize> {
             place(world, &mesh, &glow, Transform::IDENTITY);
         }
         Subject::Desk => desk(world)?,
+        Subject::TwoSided => two_sided(world)?,
         Subject::Arcade => arcade::setup(world)?,
         Subject::Actor | Subject::ActorBaked => {
             actor::setup(world, (subject == Subject::ActorBaked).then_some(120))?
@@ -178,6 +274,10 @@ pub fn setup(world: &mut World, subject: Subject) -> Result<usize> {
         Subject::CausticBench(case) => caustic_bench::setup(world, case)?,
         Subject::ShadowEdge(case) => shadow_edge::setup(world, case)?,
         Subject::Vanity => vanity::setup(world)?,
+        Subject::Benchmark(index) => {
+            let notes = benchmark::setup(world, index)?;
+            world.insert_resource(benchmark::Notes(notes));
+        }
         Subject::Kitchen | Subject::KitchenPanes | Subject::KitchenCounter => {
             kitchen::setup(world, subject)?;
             if subject == Subject::KitchenPanes {
@@ -195,6 +295,51 @@ pub fn setup(world: &mut World, subject: Subject) -> Result<usize> {
         )>()
         .iter(world)
         .count())
+}
+
+/// Centre of the `TwoSided` square whose front face the camera sees; the
+/// other square is mirrored across x = 0.
+pub const TWO_SIDED_CENTRE: Vec3 = Vec3::new(-0.6, 0.0, 0.0);
+
+/// Two 1 m white diffuse double-sided squares at x = -0.6 m and x = 0.6 m.
+/// The right square is turned 180 degrees about y, so its geometric normal
+/// points away from the camera. A 1 m square emitter 2 m above and 1.5 m in
+/// front of them, facing the origin, lights both from the camera's side.
+fn two_sided(world: &mut World) -> Result<()> {
+    let mesh = ray_mesh(world, Mesh::from(Rectangle::new(1.0, 1.0)))?;
+    let white = world
+        .resource_mut::<Assets<StandardMaterial>>()
+        .add(StandardMaterial {
+            base_color: Color::linear_rgb(0.8, 0.8, 0.8),
+            perceptual_roughness: 1.0,
+            reflectance: 0.0,
+            double_sided: true,
+            cull_mode: None,
+            ..default()
+        });
+    place(
+        world,
+        &mesh,
+        &white,
+        Transform::from_translation(TWO_SIDED_CENTRE),
+    );
+    place(
+        world,
+        &mesh,
+        &white,
+        Transform::from_translation(-TWO_SIDED_CENTRE).with_rotation(Quat::from_rotation_y(PI)),
+    );
+    let light = emissive(world, [20.0, 20.0, 20.0]);
+    let position = Vec3::new(0.0, 2.0, 1.5);
+    // `looking_at` turns local -z toward its target, so the emitting +z face
+    // points at the origin.
+    place(
+        world,
+        &mesh,
+        &light,
+        Transform::from_translation(position).looking_at(2.0 * position, Vec3::Y),
+    );
+    Ok(())
 }
 
 /// A surface of revolution with a rolled edge and a visible, hollow interior.

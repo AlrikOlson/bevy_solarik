@@ -11,7 +11,7 @@ playback = ["bevy/bevy_winit", "bevy/multi_threaded", "bevy/x11", "bevy/tonemapp
 showcase = ["bevy/bevy_gltf", "bevy/bevy_post_process", "bevy/jpeg", "bevy/png", "bevy/reflect_auto_register", "bevy/tonemapping_luts"]
 
 [dependencies]
-bevy = { version = "=0.20.0", default-features = false, features = ["std", "async_executor", "bevy_asset", "bevy_animation", "bevy_curve", "morph_animation", "bevy_window", "bevy_pbr", "bevy_anti_alias", "bevy_render", "bevy_core_pipeline", "bevy_mikktspace", "bevy_log"] }
+bevy = { version = "=0.20.0", default-features = false, features = ["std", "async_executor", "bevy_asset", "bevy_animation", "bevy_curve", "morph_animation", "bevy_window", "bevy_pbr", "bevy_anti_alias", "bevy_render", "bevy_core_pipeline", "bevy_mikktspace", "bevy_log", "png", "jpeg"] }
 bevy_solarik = { path = "../..", features = ["graphics_debug"] }
 futures-lite = "2"
 wgpu = { version = "=30.0.1", default-features = false, features = ["std", "vulkan", "wgsl"] }
@@ -21,6 +21,7 @@ half = "2"
 exr = { version = "1.74", default-features = false }
 png = "0.18"
 tempfile = "3"
+roxmltree = "0.21.2"
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 objc2-metal = { version = "0.3.2", default-features = false, features = ["MTLDevice"] }

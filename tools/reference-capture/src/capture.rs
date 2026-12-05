@@ -55,14 +55,23 @@ impl Mode {
 mod caustics_tests;
 
 #[cfg(test)]
+#[path = "benchmark_tests.rs"]
+mod benchmark_tests;
+#[cfg(test)]
 #[path = "caustic_bench_tests.rs"]
 mod caustic_bench_tests;
+#[cfg(test)]
+#[path = "kitchen_sun.rs"]
+mod kitchen_sun;
 #[cfg(test)]
 #[path = "shader_compile_tests.rs"]
 mod shader_compile_tests;
 #[cfg(test)]
 #[path = "shadow_edge_tests.rs"]
 mod shadow_edge_tests;
+#[cfg(test)]
+#[path = "two_sided_tests.rs"]
+mod two_sided_tests;
 
 #[cfg(test)]
 #[path = "denoising_tests.rs"]
@@ -157,7 +166,8 @@ fn second_camera(renderer: &mut Renderer, first: &CameraRun, size: UVec2, seed: 
         display.clone(),
         seed,
         Coverage::Fixed,
-    );
+    )
+    .expect("the first camera already read this subject's view");
     world.entity_mut(camera).insert(renderer.denoising);
     world.entity_mut(camera).get_mut::<Camera>().unwrap().order = if seed == 17 { 1 } else { -1 };
     CameraRun {
@@ -207,8 +217,8 @@ fn spawn_camera(
     target: Handle<Image>,
     warm_seed: u32,
     coverage: Coverage,
-) -> Entity {
-    let (eye, target_point, fov) = subject.camera();
+) -> Result<Entity> {
+    let view = subject.view()?;
     let mut entity = world.spawn((
         Camera3d::default(),
         Camera {
@@ -216,17 +226,10 @@ fn spawn_camera(
             ..default()
         },
         RenderTarget::Image(target.into()),
-        Transform::from_translation(eye).looking_at(target_point, Vec3::Y),
+        view.transform,
         Projection::Perspective(PerspectiveProjection {
-            near: if matches!(
-                subject,
-                Subject::Kitchen | Subject::KitchenPanes | Subject::KitchenCounter
-            ) {
-                0.001
-            } else {
-                PerspectiveProjection::default().near
-            },
-            fov: fov.to_radians(),
+            near: view.near,
+            fov: view.fov_degrees.to_radians(),
             ..default()
         }),
         Msaa::Off,
@@ -243,7 +246,7 @@ fn spawn_camera(
         entity.insert(SolarikLighting::default());
         coverage.install(&mut entity);
     }
-    entity.id()
+    Ok(entity.id())
 }
 
 impl Renderer {
@@ -437,7 +440,7 @@ impl Renderer {
             Image::new_target_texture(size.x, size.y, TextureFormat::Rgba8UnormSrgb, None);
         target.texture_descriptor.usage |= TextureUsages::COPY_SRC;
         let target = world.resource_mut::<Assets<Image>>().add(target);
-        let camera = spawn_camera(world, subject, mode, target.clone(), warm_seed, coverage);
+        let camera = spawn_camera(world, subject, mode, target.clone(), warm_seed, coverage)?;
         if mode == Mode::Realtime {
             world.entity_mut(camera).insert(self.denoising);
         }

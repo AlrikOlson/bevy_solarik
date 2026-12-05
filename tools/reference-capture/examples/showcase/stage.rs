@@ -14,9 +14,7 @@ use bevy::{
     post_process::dof::DepthOfField,
     prelude::*,
     render::{
-        render_resource::{
-            Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
-        },
+        render_resource::{Extent3d, TextureDimension, TextureFormat},
         view::Tonemapping,
     },
     world_serialization::WorldInstanceReady,
@@ -415,48 +413,13 @@ pub fn smoke_texture(side: u32) -> Image {
 }
 
 fn sky_cubemap(world: &mut World, sky: &Sky) -> Handle<Image> {
-    let size = 256;
     let mix3 = |a: [f32; 3], b: [f32; 3], t: f32| Vec3::from(a).lerp(Vec3::from(b), t);
-    let mut bytes = Vec::new();
-    for face in 0..6 {
-        for y in 0..size {
-            for x in 0..size {
-                let u = (2.0 * x as f32 + 1.0) / size as f32 - 1.0;
-                let v = (2.0 * y as f32 + 1.0) / size as f32 - 1.0;
-                let direction = match face {
-                    0 => Vec3::new(1.0, -v, -u),
-                    1 => Vec3::new(-1.0, -v, u),
-                    2 => Vec3::new(u, 1.0, v),
-                    3 => Vec3::new(u, -1.0, -v),
-                    4 => Vec3::new(u, -v, 1.0),
-                    _ => Vec3::new(-u, -v, -1.0),
-                }
-                .normalize();
-                let rgb = if direction.y >= 0.0 {
-                    mix3(sky.horizon, sky.zenith, direction.y.sqrt())
-                } else {
-                    mix3(sky.horizon, sky.ground, (-direction.y * 4.0).min(1.0))
-                };
-                for value in rgb.extend(1.0).to_array() {
-                    bytes.extend_from_slice(&half::f16::from_f32(value).to_le_bytes());
-                }
-            }
+    let cube = solarik_reference::scene::cubemap(256, |direction| {
+        if direction.y >= 0.0 {
+            mix3(sky.horizon, sky.zenith, direction.y.sqrt())
+        } else {
+            mix3(sky.horizon, sky.ground, (-direction.y * 4.0).min(1.0))
         }
-    }
-    let mut cube = Image::new(
-        Extent3d {
-            width: size,
-            height: size,
-            depth_or_array_layers: 6,
-        },
-        TextureDimension::D2,
-        bytes,
-        TextureFormat::Rgba16Float,
-        RenderAssetUsages::default(),
-    );
-    cube.texture_view_descriptor = Some(TextureViewDescriptor {
-        dimension: Some(TextureViewDimension::Cube),
-        ..default()
     });
     let image = world.resource_mut::<Assets<Image>>().add(cube);
     world.insert_resource(SolarikSkyLight {

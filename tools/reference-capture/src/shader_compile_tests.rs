@@ -1,3 +1,6 @@
+use super::kitchen_sun::{
+    SIZE, light_with_sun_only, luminance, mean, reference_image, region_mean,
+};
 use super::*;
 use bevy::{
     asset::RenderAssetUsages,
@@ -5,7 +8,6 @@ use bevy::{
 };
 use std::ops::Range;
 
-const SIZE: UVec2 = UVec2::new(384, 216);
 /// Frames whose per-pixel median forms one measurement. In the kitchen, about
 /// one realtime frame in five has a single pixel inside the water glass that is
 /// 100 to 1,000 times brighter than the mean; one such pixel raises the mean of
@@ -20,21 +22,9 @@ const COUNTER_COLUMNS: Range<usize> = 0..140;
 /// differs from its mean at 16,384 samples by 0.2%.
 const REFERENCE_SAMPLES: u32 = 1024;
 
-fn luminance(pixel: &[f32; 4]) -> f64 {
-    f64::from(0.2126 * pixel[0] + 0.7152 * pixel[1] + 0.0722 * pixel[2])
-}
-
-fn mean(values: &[f64]) -> f64 {
-    values.iter().sum::<f64>() / values.len() as f64
-}
-
 /// Mean luminance of the counter region of a luminance image.
 fn counter_mean(image: &[f64]) -> f64 {
-    let width = SIZE.x as usize;
-    let counter: Vec<f64> = COUNTER_ROWS
-        .flat_map(|row| COUNTER_COLUMNS.map(move |column| image[row * width + column]))
-        .collect();
-    mean(&counter)
+    region_mean(image, COUNTER_ROWS, COUNTER_COLUMNS)
 }
 
 /// Per-pixel median Rec. 709 luminance of the linear camera image over
@@ -61,28 +51,9 @@ fn median_luminance(game: &mut Renderer, run: &CameraRun) -> Result<Vec<f64>> {
         .collect())
 }
 
-/// Lights the kitchen with its sun only.
-fn light_with_sun_only(world: &mut World) -> Result<()> {
-    scene::kitchen::add_sun(world)?;
-    for (_, material) in world.resource_mut::<Assets<StandardMaterial>>().iter_mut() {
-        material.emissive = LinearRgba::BLACK;
-    }
-    Ok(())
-}
-
 /// Mean luminance of the counter region in the reference path tracer.
 fn reference_counter_luminance() -> Result<f64> {
-    let mut game = Renderer::new(&[Mode::Reference])?;
-    let run = game.start(Subject::Kitchen, Mode::Reference, SIZE, 17, Coverage::Fixed)?;
-    light_with_sun_only(game.app.world_mut())?;
-    while game.sample_count(&run).unwrap_or(0) < REFERENCE_SAMPLES {
-        game.frame()?;
-    }
-    let count = game.sample_count(&run).ok_or("missing reference film")?;
-    let image = game.linear_frame(&run, count)?;
-    Ok(counter_mean(
-        &image.iter().map(luminance).collect::<Vec<_>>(),
-    ))
+    Ok(counter_mean(&reference_image(REFERENCE_SAMPLES)?.0))
 }
 
 /// The kitchen has solid glass and water and untextured materials. With its
