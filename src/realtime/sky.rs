@@ -190,6 +190,34 @@ impl SkyDistribution {
 pub(super) struct ViewSkyHistory(core::sync::atomic::AtomicU8);
 
 impl ViewSkyHistory {
+    fn checkpoint(&self) -> u8 {
+        self.0.load(core::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(super) fn copy_last_revision(
+        &self,
+        source: &Buffer,
+        new_cache: &Buffer,
+        encoder: &mut wgpu::CommandEncoder,
+    ) {
+        let slot = self.checkpoint();
+        if slot != 0 {
+            let offset = super::world_cache::SKY_REVISIONS_OFFSET;
+            // The new view's first observe writes slot zero. Compare both words on the GPU.
+            encoder.copy_buffer_to_buffer(
+                source,
+                offset + 4 * u64::from(slot - 1),
+                new_cache,
+                offset + 4,
+                4,
+            );
+        }
+    }
+
+    pub(super) fn matches_source_presence(&self, sky: &SkyDistribution) -> bool {
+        (self.checkpoint() != 0) == sky.source.is_some()
+    }
+
     pub(super) fn observe(
         &self,
         sky: &SkyDistribution,

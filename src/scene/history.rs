@@ -17,6 +17,11 @@ impl ViewHistory {
         self.scene_generation.load(Ordering::Relaxed) != 0
     }
 
+    pub(crate) fn completed_generation(&self) -> Option<u64> {
+        let generation = self.scene_generation.load(Ordering::Relaxed);
+        (generation != 0 && !self.pending_full_reset.load(Ordering::Relaxed)).then_some(generation)
+    }
+
     pub(crate) fn invalidate(&self) {
         self.pending_full_reset.store(true, Ordering::Relaxed);
     }

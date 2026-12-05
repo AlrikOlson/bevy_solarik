@@ -382,6 +382,13 @@ fn two_cameras_observe_live_environment_edits() -> Result<()> {
             }
             74 | 171 => {
                 write_gpu(&renderer, &sky, direct)?;
+                if frame == 171 {
+                    // A new camera must reject a neighbor's old irradiance even when
+                    // the in-place cubemap write preserves the texture and scene handles.
+                    let old = second.take().expect("the second camera is active");
+                    assert!(renderer.app.world_mut().despawn(old.camera));
+                    second = Some(second_camera(&mut renderer, &first, size, seed));
+                }
                 active_faces = direct;
                 "queue write"
             }

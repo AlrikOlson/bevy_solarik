@@ -34,7 +34,10 @@ fn every_lighting_entry_point_fits_its_view_layout() {
         ("resolve_dlss_rr_textures", INDIRECT_BINDINGS),
     ];
     for &(stage, slots) in stages {
-        for extended in [false, true] {
+        for (extended, borrowed) in [(false, false), (true, false), (true, true)] {
+            if borrowed && stage != "restir_gi" {
+                continue;
+            }
             if stage == "resolve_dlss_rr_textures" && !extended {
                 continue;
             }
@@ -89,6 +92,9 @@ fn every_lighting_entry_point_fits_its_view_layout() {
             }
             if stage == "restir_gi" {
                 defs.push("WORLD_CACHE_FIRST_BOUNCE_LIGHT_LEAK_PREVENTION".into());
+                if borrowed {
+                    defs.push("CAMERA_CACHE_SOURCE".into());
+                }
             }
             let (module, info) = graph.validate(&format!("bevy_solarik::realtime::{stage}"), &defs);
             for (idx, ep) in module.entry_points.iter().enumerate() {
@@ -131,7 +137,15 @@ fn every_lighting_entry_point_fits_its_view_layout() {
                             ep.name,
                             binding.binding
                         );
-                        if binding.binding == 14 {
+                        let source_cache =
+                            borrowed && ep.name == "initial_and_temporal" && binding.binding == 5;
+                        if source_cache {
+                            assert!(
+                                !uses[handle].contains(wgpu::naga::valid::GlobalUse::WRITE),
+                                "new camera writes the source view's cache"
+                            );
+                        }
+                        if binding.binding == 14 || source_cache {
                             let wgpu::naga::TypeInner::Struct { span, ref members } =
                                 module.types[global.ty].inner
                             else {

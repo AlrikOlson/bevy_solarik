@@ -304,9 +304,12 @@ fn probe() {
     world_cache_records[atomicLoad(&world_cache_life[front_key]) >> 8u].radiance = vec4(0.0);
     let populated_black = query_world_cache_with_support(p, n, p, 1.0, 1u, &rng);
     output[3] = vec4(query_world_cache(p, -n, p, 1.0, 1u, &rng) + cold_front + cold_back, populated_black.w);
-    let new_point = vec3f(9.0, 13.0, 17.0);
-    let pressure = query_world_cache_with_support(new_point, n, new_point, 1.0, 7u, &rng);
-    let repeated = query_world_cache_with_support(new_point, n, new_point, 1.0, 7u, &rng);
+    // Twice the position and twice the grid width give the same integer voxel.
+    // The different physical cell must miss even when the whole pool is occupied.
+    let new_point = 2.0 * p;
+    let distant_eye = new_point + vec3f(WORLD_CACHE_POSITION_LOD_SCALE, 0.0, 0.0);
+    let pressure = query_world_cache_with_support(new_point, n, distant_eye, 1.0, 7u, &rng);
+    let repeated = query_world_cache_with_support(new_point, n, distant_eye, 1.0, 7u, &rng);
     output[4] = vec4f(pressure.w, repeated.w, f32(atomicLoad(&world_cache_occupied)), f32(atomicLoad(&world_cache_pending_records)));
 }
 "#;
@@ -316,6 +319,7 @@ fn probe() {
         "query_two_sided_world_cache",
         "query_world_cache",
         "query_world_cache_with_support",
+        "query_private_cell",
         "get_cell_size",
         "quantize_position",
         "quantize_normal",

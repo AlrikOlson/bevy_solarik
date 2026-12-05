@@ -6,7 +6,14 @@ import bevy_solarik::realtime::realtime_bindings::world_cache_b;
 import bevy_solarik::realtime::realtime_bindings::world_cache_active_cells_count;
 import bevy_solarik::realtime::realtime_bindings::WorldCacheGeometryData;
 
+@if(CAMERA_CACHE_SOURCE) import bevy_solarik::realtime::realtime_bindings::{WorldCacheStorage, sky_changed};
+
 enable wgpu_ray_query;
+
+// On the first diffuse pass this slot holds a completed view's world cache.
+// The regular temporal pass uses the same slot for its private screen history.
+@if(CAMERA_CACHE_SOURCE)
+@group(1) @binding(5) var<storage, read_write> camera_cache_source: WorldCacheStorage;
 
 
 
@@ -91,10 +98,41 @@ fn query_world_cache_with_support(world_position_in: vec3<f32>, world_normal: ve
 }
 
     let world_position_quantized = bitcast<vec3<u32>>(quantize_position(world_position, cell_size));
-    let world_normal_quantized = bitcast<vec3<u32>>(quantize_normal(world_normal));
-    var key = compute_key(world_position_quantized, world_normal_quantized);
+    // Quantized coordinates at two cell widths can name physically disjoint surfaces.
+    // The integral normal bins have zero low mantissa bits. Pack the grid exponent
+    // there so the oriented hemisphere and physical width both survive hashing.
+    let level = (bitcast<u32>(cell_size) - bitcast<u32>(WORLD_CACHE_POSITION_BASE_CELL_SIZE)) >> 23u;
+    let world_normal_quantized = bitcast<vec3<u32>>(quantize_normal(world_normal)) | vec3u(0u, 0u, level);
+    let first_key = compute_key(world_position_quantized, world_normal_quantized);
     let checksum = compute_checksum(world_position_quantized, world_normal_quantized);
 
+    let local = query_private_cell(first_key, checksum, world_position_in, world_position, world_normal, cell_lifetime);
+@if(CAMERA_CACHE_SOURCE) {
+    if local.w < 0.0 && !sky_changed() {
+        var source_key = first_key;
+        for (var i = 0u; i < WORLD_CACHE_MAX_SEARCH_STEPS; i++) {
+            if atomicLoad(&camera_cache_source.checksums[source_key]) == checksum {
+                let state = atomicLoad(&camera_cache_source.life[source_key]);
+                if state != 0u && state != CACHE_RECORD_PENDING {
+                    let record = state >> 8u;
+                    let geometry = camera_cache_source.records[record].geometry;
+                    if geometry.last_traced_frame != 0u {
+                        return vec4f(camera_cache_source.records[record].radiance.rgb,
+                            geometry.support_radius + distance(world_position_in, geometry.world_position));
+                    }
+                }
+            }
+            source_key = wrap_key(source_key + 1u);
+        }
+    }
+}
+    return local;
+}
+
+@if(!WORLD_CACHE_NON_ATOMIC_LIFE_BUFFER)
+fn query_private_cell(first_key: u32, checksum: u32, world_position_in: vec3f, world_position: vec3f,
+    world_normal: vec3f, cell_lifetime: u32) -> vec4f {
+    var key = first_key;
     for (var i = 0u; i < WORLD_CACHE_MAX_SEARCH_STEPS; i++) {
         var existing = atomicLoad(&world_cache.checksums[key]);
         if existing == WORLD_CACHE_EMPTY_CELL {

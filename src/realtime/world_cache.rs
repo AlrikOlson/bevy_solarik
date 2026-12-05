@@ -1,11 +1,15 @@
 //! Stable world-space hash addresses share a per-camera pool of lighting records.
 //! Queries claim records and decay recycles them in a separate dispatch. Completed
 //! GPU counters drive growth without a CPU wait on the frame that reveals geometry.
+use super::{SolarikLighting, prepare::SolarikLightingResources, sky::SkyDistribution};
 use alloc::sync::Arc;
+use bevy_ecs::{entity::Entity, system::Query};
+use bevy_render::view::ExtractedView;
 use bevy_render::{
     render_resource::{Buffer, BufferDescriptor, BufferUsages},
     renderer::RenderDevice,
 };
+use bevy_transform::components::GlobalTransform;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 pub const WORLD_CACHE_SIZE: u64 = 1 << 20;
@@ -46,6 +50,49 @@ pub(super) fn initialization_encoder<'a>(
             label: Some("solarik_camera_history_initialization"),
         })
     })
+}
+
+pub(super) type SourceViews<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static ExtractedView,
+        &'static SolarikLightingResources,
+        &'static SolarikLighting,
+    ),
+>;
+
+// A short baseline and overlapping directions make useful diffuse hits likely.
+// Exact scene, sky, world-cell size and hemisphere checks govern reuse itself.
+fn overlap_distance(a: &GlobalTransform, b: &GlobalTransform) -> Option<f32> {
+    let distance = a.translation().distance_squared(b.translation());
+    (distance <= 1.0 && a.forward().dot(*b.forward()) >= core::f32::consts::FRAC_1_SQRT_2)
+        .then_some(distance)
+}
+
+pub(super) fn source_for_view<'a>(
+    cameras: &'a SourceViews,
+    entity: Entity,
+    view: &ExtractedView,
+    generation: u64,
+    sky: &SkyDistribution,
+) -> Option<&'a SolarikLightingResources> {
+    cameras
+        .iter()
+        .filter_map(|(id, other, resources, light)| {
+            if id == entity
+                || light.reset
+                || resources.history.completed_generation() != Some(generation)
+                || !resources.sky_history.matches_source_presence(sky)
+            {
+                return None;
+            }
+            let distance = overlap_distance(&view.world_from_view, &other.world_from_view)?;
+            Some((distance, id, resources))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+        .map(|(_, _, view)| view)
 }
 
 #[derive(Default)]
@@ -150,6 +197,21 @@ impl ViewWorldCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_nearby_cameras_with_overlapping_directions_offer_light() {
+        use bevy_math::{Quat, Vec3};
+        use bevy_transform::components::Transform;
+        let eye = GlobalTransform::IDENTITY;
+        let neighbor = GlobalTransform::from_translation(Vec3::X * 0.25);
+        let other_room = GlobalTransform::from_translation(Vec3::X * 16.0);
+        let facing_away = GlobalTransform::from(Transform::from_rotation(Quat::from_rotation_y(
+            core::f32::consts::PI,
+        )));
+        assert_eq!(overlap_distance(&eye, &neighbor), Some(0.0625));
+        assert_eq!(overlap_distance(&eye, &other_room), None);
+        assert_eq!(overlap_distance(&eye, &facing_away), None);
+    }
 
     #[test]
     fn sparse_camera_keeps_full_hash_coverage_within_twelve_mib() {

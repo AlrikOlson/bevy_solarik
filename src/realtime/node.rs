@@ -19,7 +19,7 @@ use bevy_platform::collections::{HashMap, HashSet};
 use bevy_render::{
     diagnostic::RecordDiagnostics as _,
     render_resource::{
-        BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
+        BindGroupEntries, BindGroupEntry, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
         CachedComputePipelineId, ComputePassDescriptor, ComputePipelineDescriptor, LoadOp,
         PipelineCache, RenderPassDescriptor, ShaderStages, StorageTextureAccess, TextureFormat,
         TextureSampleType,
@@ -80,6 +80,7 @@ pub struct SolarikLightingPipelines {
     di_initial_and_temporal_pipeline: super::view_pipelines::ScenePipelines,
     di_spatial_and_shade_pipeline: super::view_pipelines::ScenePipelines,
     gi_initial_and_temporal_pipeline: super::view_pipelines::ScenePipelines,
+    gi_camera_entry_pipeline: super::view_pipelines::ScenePipelines,
     gi_spatial_and_shade_pipeline: super::view_pipelines::ScenePipelines,
     denoising: super::denoise::Pipelines,
     optics: super::optical_reconstruction::Pipelines,
@@ -293,8 +294,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     mut reports: Query<&mut crate::camera_status::ExtractedCameraStatus>,
     pipeline_cache: Res<PipelineCache>,
     scene_bindings: Res<RaytracingSceneBindings>,
-    view_uniforms: Res<ViewUniforms>,
-    previous_view_uniforms: Res<PreviousViewUniforms>,
+    (view_uniforms, previous_view_uniforms): (Res<ViewUniforms>, Res<PreviousViewUniforms>),
     frame_count: Res<FrameCount>,
     render_device: Res<RenderDevice>,
     #[cfg(feature = "graphics_debug")] query_capture: Option<
@@ -306,6 +306,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     )>,
     sky: Res<super::sky::SkyDistribution>,
     mut denoise_histories: Query<&mut super::denoise::History>,
+    cameras: super::world_cache::SourceViews,
     spatial_reflections: Query<
         (),
         (
@@ -734,7 +735,38 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         });
     }
 
+    // Queue the cold variant with the ordinary view, so opening another camera never
+    // waits for it. Its unused temporal-input slot can hold immutable world lighting.
+    let entry_pipeline = (!PRIMARY).then(|| {
+        pipelines
+            .gi_camera_entry_pipeline
+            .select(scene_bindings.shader_variant())
+            .id(&pipeline_cache)
+    });
+    let first_draw = !s.history.has_rendered();
+    let light_source = if first_draw
+        && let Some(pipeline) =
+            entry_pipeline.and_then(|id| pipeline_cache.get_compute_pipeline(id))
+    {
+        super::world_cache::source_for_view(
+            &cameras,
+            entity,
+            extracted_view,
+            scene_bindings.history_generation,
+            &sky,
+        )
+        .map(|source| (source, pipeline))
+    } else {
+        None
+    };
     if !PRIMARY {
+        if let Some((source, _)) = light_source {
+            source.sky_history.copy_last_revision(
+                &source.world_cache.buffer,
+                &s.world_cache.buffer,
+                command_encoder,
+            );
+        }
         s.sky_history
             .observe(&sky, &s.world_cache.buffer, command_encoder);
     }
@@ -895,7 +927,6 @@ pub fn solarik_lighting<const PRIMARY: bool>(
             .has_one_pending_event(scene_bindings.history_generation);
     // A newly created view has no cells to decay, select, or trace.
     // Its visible queries still run below and populate next frame's cache.
-    let first_draw = !s.history.has_rendered();
     if !first_draw {
         trace_stage!(CACHE);
         let d = diagnostics.time_span(&mut pass, "solarik_lighting/world_cache");
@@ -1118,9 +1149,23 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     let d = diagnostics.time_span(&mut pass, "solarik_lighting/diffuse_indirect_lighting");
 
     let indirect_group = group(&pipelines.indirect_layout);
+    let entry_group = light_source.map(|(source, _)| {
+        let input = BindGroupEntry {
+            binding: 5,
+            resource: source.world_cache.buffer.as_entire_binding(),
+        };
+        pass_group(
+            &render_device,
+            &pipeline_cache,
+            &pipelines.indirect_layout,
+            entries
+                .iter()
+                .map(|entry| if entry.binding == 5 { &input } else { entry }),
+        )
+    });
     pass.set_bind_group(
         1,
-        &indirect_group,
+        entry_group.as_ref().unwrap_or(&indirect_group),
         &[
             view_uniform_offset.offset,
             previous_view_uniform_offset.offset,
@@ -1128,7 +1173,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     );
     dispatch_shading(
         &mut pass,
-        gi_initial_and_temporal_pipeline,
+        light_source.map_or(gi_initial_and_temporal_pipeline, |(_, pipeline)| pipeline),
         [
             frame_index,
             reset_flags | shading_flags,
@@ -1137,6 +1182,16 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         ],
     );
 
+    if entry_group.is_some() {
+        pass.set_bind_group(
+            1,
+            &indirect_group,
+            &[
+                view_uniform_offset.offset,
+                previous_view_uniform_offset.offset,
+            ],
+        );
+    }
     dispatch_shading(
         &mut pass,
         gi_spatial_and_shade_pipeline,
@@ -1535,6 +1590,28 @@ pub fn init_solari_lighting_pipelines(
         &asset_server,
         &scene_bindings.bind_group_layout,
     ));
+    let diffuse_initial = |entry| {
+        let mut defs = vec![
+            "WORLD_CACHE_FIRST_BOUNCE_LIGHT_LEAK_PREVENTION".into(),
+            "VIEW_LIGHT_PROPOSALS".into(),
+            "FOLIAGE_TRANSMISSION".into(),
+        ];
+        if entry {
+            defs.push("CAMERA_CACHE_SOURCE".into());
+        }
+        super::view_pipelines::ScenePipelines::new(deferred_pipeline(
+            &indirect_layout,
+            if entry {
+                "solarik_camera_entry_diffuse"
+            } else {
+                "solarik_lighting_gi_initial_and_temporal_pipeline"
+            },
+            "initial_and_temporal",
+            load_embedded_asset!(asset_server.as_ref(), "restir_gi.wesl"),
+            None,
+            defs,
+        ))
+    };
     commands.insert_resource(SolarikLightingPipelines {
         proposal_layout: proposal_layout.clone(),
         direct_layout: direct_layout.clone(),
@@ -1722,20 +1799,8 @@ pub fn init_solari_lighting_pipelines(
                 vec![],
             ),
         ),
-        gi_initial_and_temporal_pipeline: super::view_pipelines::ScenePipelines::new(
-            deferred_pipeline(
-                &indirect_layout,
-                "solarik_lighting_gi_initial_and_temporal_pipeline",
-                "initial_and_temporal",
-                load_embedded_asset!(asset_server.as_ref(), "restir_gi.wesl"),
-                None,
-                vec![
-                    "WORLD_CACHE_FIRST_BOUNCE_LIGHT_LEAK_PREVENTION".into(),
-                    "VIEW_LIGHT_PROPOSALS".into(),
-                    "FOLIAGE_TRANSMISSION".into(),
-                ],
-            ),
-        ),
+        gi_initial_and_temporal_pipeline: diffuse_initial(false),
+        gi_camera_entry_pipeline: diffuse_initial(true),
         gi_spatial_and_shade_pipeline: super::view_pipelines::ScenePipelines::new(
             deferred_pipeline(
                 &indirect_layout,

@@ -139,6 +139,14 @@ Direct and indirect lighting can now use the same intermediate buffer because th
 
 In 16 paired 1080p replays on M5 Max Metal, peak allocation went from **900.75 to 868.62 MiB**. The median two-camera frame went from 13.27 to 13.15 ms. Median cold opening went from 19.46 to 19.87 ms and reopening went from 19.35 to 19.24 ms. All 32 admissions exceeded 16.67 ms in each build. Set `SOLARIK_MATERIAL_CACHE_GALLERY=polished` to exercise a sudden change to full native shading. [Two-camera replay](../tools/reference-capture/src/material_approach_tests.rs).
 
+### Lighting on the first image
+
+A newly opened camera can use diffuse light that a nearby active camera has already measured. Both cameras must see the same published scene. The renderer checks the GPU sky revision and looks up the world-space cell at the same physical size and surface orientation. The arriving camera traces its own visible surfaces, reads the current materials and starts its own lighting history. This happens automatically for cameras within one metre whose viewing directions differ by at most 45 degrees. [World-space lookup](../src/realtime/world_cache_query.wesl) · [Camera selection](../src/realtime/world_cache.rs).
+
+In the 289-object gallery, the first 1080p image's scene-linear RGB error against Blender Cycles at 512 samples fell from **40.22% to 30.40%** in one draw order and **39.97% to 29.40%** in the other. The new images averaged 6.6–6.9% darker than Cycles. Opening during a paint edit yielded 38.23–38.94% error. Re-uploading identical sky pixels preserves accumulated lighting, and a visible sky change takes effect on that frame. [Gallery replay](../tools/reference-capture/src/material_approach_tests.rs) · [Live sky replay](../tools/reference-capture/src/sky_edit_tests.rs).
+
+In 16 matched 1080p M5 Max replays, the median saving within each pair was 0.68 ms on opening and 0.82 ms on reopening. Every reopening was faster. All 32 admissions still exceeded 16.67 ms. The median time from startup to the first ready camera rose from 649 to 693 ms. [Completed-frame benchmark](../tools/reference-capture/src/material_approach_tests.rs).
+
 ## Follow a shader edit
 
 **1. Find the source of the error.** In this desk scene we switched the camera to progressive rendering and edited its shader. The desk was still visible. The camera reported `PipelineFailed` with the name `pathtracer_pipeline` and a compiler message pointing at the unfinished expression in `pathtracer.wesl`.

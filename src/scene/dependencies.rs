@@ -12,12 +12,18 @@ use bevy_pbr::StandardMaterial;
 use bevy_platform::collections::{HashMap, HashSet};
 use bevy_render::{
     render_asset::RenderAssets,
-    render_resource::{SamplerId, TextureId},
+    render_resource::{SamplerId, TextureId, TextureViewId},
     texture::GpuImage,
 };
 use core::hash::{Hash, Hasher};
 
 type ImageState = Option<(TextureId, SamplerId, u64)>;
+
+#[derive(PartialEq)]
+struct EnvironmentImages {
+    sky: Option<(TextureViewId, SamplerId)>,
+    weather: ImageState,
+}
 #[derive(PartialEq)]
 struct MaterialState {
     hash: u64,
@@ -48,7 +54,7 @@ struct MeshState {
 pub(super) struct Dependencies {
     meshes: HashMap<AssetId<Mesh>, MeshState>,
     materials: HashMap<AssetId<StandardMaterial>, MaterialState>,
-    global_images: Vec<ImageState>,
+    global_images: Option<EnvironmentImages>,
 }
 #[derive(Default)]
 pub(super) struct Changes {
@@ -170,7 +176,7 @@ impl Dependencies {
         materials: &StandardMaterialAssets,
         images: &RenderAssets<GpuImage>,
         extensions: Extensions<'_>,
-        global_images: [Option<AssetId<Image>>; 2],
+        [sky, weather]: [Option<AssetId<Image>>; 2],
     ) -> Changes {
         let mut mesh_ids: HashSet<AssetId<Mesh>> = HashSet::default();
         let mut material_ids: HashSet<AssetId<StandardMaterial>> = HashSet::default();
@@ -182,12 +188,19 @@ impl Dependencies {
             only_color_images: true,
             ..Default::default()
         };
-        let globals = global_images
-            .into_iter()
-            .map(|id| image_state(images, id))
-            .collect::<Vec<_>>();
-        changes.global = !self.global_images.is_empty() && globals != self.global_images;
-        self.global_images = globals;
+        let globals = EnvironmentImages {
+            // The sky pass compares the resident texels, including in-place queue writes.
+            // Its upload counter can advance even when all sampled pixels are identical.
+            sky: sky
+                .and_then(|id| images.get(id))
+                .map(|image| (image.texture_view.id(), image.sampler.id())),
+            weather: image_state(images, weather),
+        };
+        changes.global = self
+            .global_images
+            .as_ref()
+            .is_some_and(|old| old != &globals);
+        self.global_images = Some(globals);
         let mut next_meshes = HashMap::default();
         for id in mesh_ids {
             let state = MeshState {

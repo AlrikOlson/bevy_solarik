@@ -88,11 +88,16 @@ fn initial_and_temporal(@builtin(global_invocation_id) dispatch: vec3<u32>) {
     }
 
     let initial_reservoir = generate_initial_reservoir(surface.world_position, surface.world_normal, &rng);
+@if(CAMERA_CACHE_SOURCE) {
+    gi_reservoirs_b[pixel_index] = pack_reservoir(initial_reservoir);
+}
+@if(!CAMERA_CACHE_SOURCE) {
     let temporal = load_temporal_reservoir(global_id.xy, depth, surface.world_position, surface.world_normal);
     let merge_result = merge_reservoirs(initial_reservoir, surface.world_position, surface.world_normal, surface.material.base_color / PI,
         temporal.reservoir, temporal.world_position, temporal.world_normal, temporal.diffuse_brdf, &rng);
 
     gi_reservoirs_b[pixel_index] = pack_reservoir(merge_result.merged_reservoir);
+}
 }
 
 @compute @workgroup_size(8, 8, 1)
