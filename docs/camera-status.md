@@ -113,6 +113,14 @@ SOLARIK_MATERIAL_WIDTH=1920 SOLARIK_MATERIAL_SEED=811 \
   measure_material_approach -- --ignored --test-threads=1
 ```
 
+### Closing and reopening a camera during play
+
+Set `SOLARIK_MATERIAL_CAMERA_CYCLE=1` in the replay above to open an independently moving second camera, remove it on frame 162 and open a fresh one on frame 178. Set `SOLARIK_MATERIAL_SECOND_FRAME=100` to open it before the repaint, or `121` to open it on the edit. Each camera keeps its last completed lighting and surface history. Cameras with matching render sizes share the temporary textures used to calculate their next images. [Camera replay](../tools/reference-capture/src/material_approach_tests.rs) · [Lighting history](../src/realtime/denoise.rs).
+
+Across 16 matched pairs on Apple M5 Max Metal, opening the second native 1080p camera took **23.46 ms** at the median, down from **32.48 ms**. It opened faster in every pair. Reopening took **22.52 ms**, down from **28.74 ms**. Peak device allocation fell from **1,208.03 to 1,105.67 MiB**. All 32 opening and reopening frames in the revised renderer exceeded the 16.67 ms budget.
+
+The ordinary two-camera frame took 14.49 ms at the median, compared with 14.47 ms before. Across 1,848 dual-camera frames, misses fell from 393 to 378. The timing varied by scenario. In runs where the camera opened before the edit, 324 of 1,008 dual-camera frames missed the deadline, up from 273. In runs where both events coincided, misses fell from 120 to 54 of 840 frames. All runs used two image targets and waited for GPU completion. [Offscreen harness](../tools/reference-capture/src/material_approach_tests.rs).
+
 ## Follow a shader edit
 
 **1. Find the source of the error.** In this desk scene we switched the camera to progressive rendering and edited its shader. The desk was still visible. The camera reported `PipelineFailed` with the name `pathtracer_pipeline` and a compiler message pointing at the unfinished expression in `pathtracer.wesl`.

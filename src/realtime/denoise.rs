@@ -1,11 +1,13 @@
-//! Scene-linear lighting reconstruction. Each retained camera owns its two histories.
+//! Scene-linear lighting reconstruction. Each camera retains its last completed signal and guides.
 use super::{SolarikLighting, view_pipelines::DeferredPipeline};
+use alloc::sync::{Arc, Weak};
 use bevy_asset::{AssetServer, load_embedded_asset};
 use bevy_camera::{MainPassResolutionOverride, NormalizedRenderTarget};
 use bevy_core_pipeline::prepass::PreviousViewData;
 use bevy_ecs::prelude::*;
 use bevy_image::ToExtents;
 use bevy_math::{Mat4, UVec2, UVec4};
+use bevy_platform::collections::HashMap;
 use bevy_reflect::Reflect;
 use bevy_render::{
     RenderApp,
@@ -22,7 +24,7 @@ use bevy_render::{
     renderer::RenderDevice,
     view::{ExtractedView, RetainedViewEntity, ViewUniform},
 };
-use core::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 /// Reconstruction of noisy scene-linear lighting before camera effects.
 /// Add to a realtime camera to select raw shading or native-resolution denoising.
@@ -64,12 +66,20 @@ struct CameraKey {
     seed: Option<u32>,
 }
 
-struct HistoryFrame {
-    signal: TextureView,
-    guides: TextureView,
+pub(super) struct HistoryFrame {
+    pub signal: TextureView,
+    pub guides: TextureView,
 }
 
-/// One view owns its native donor map, packed 8×8 work blocks and indirect dispatch arguments.
+/// These outputs are produced and consumed within one ordered lighting pass.
+#[derive(Default)]
+pub(super) struct FilterScratch {
+    pub optical: OnceLock<super::optical_reconstruction::Scratch>,
+    work: OnceLock<ShadingWork>,
+    next: OnceLock<Mutex<HistoryFrame>>,
+}
+
+/// Native donor map, packed 8×8 work blocks and indirect dispatch arguments.
 pub(super) struct ShadingWork {
     pub map: TextureView,
     pub blocks: TextureView,
@@ -78,52 +88,26 @@ pub(super) struct ShadingWork {
 
 #[derive(Component)]
 pub(super) struct History {
-    frames: [HistoryFrame; 2],
-    pub(super) optical: std::sync::OnceLock<super::optical_reconstruction::Scratch>,
-    sampling_work: std::sync::OnceLock<ShadingWork>,
+    pub previous: HistoryFrame,
+    pub scratch: Arc<FilterScratch>,
     size: UVec2,
     key: CameraKey,
-    pub enabled: bool,
-    // Zero is invalid. The low bit selects the last complete write.
-    last: AtomicU64,
+    pub last: Option<u32>,
 }
 
-impl History {
-    pub(super) fn mirror_frames(
-        &self,
-        frame: u32,
-    ) -> (&TextureView, &TextureView, &TextureView, bool) {
-        let last = self.last.load(Ordering::Relaxed);
-        let index = (last & 1) as usize;
-        (
-            &self.frames[index].guides,
-            &self.frames[index].signal,
-            &self.frames[1 - index].signal,
-            last != 0 && (last >> 1) as u32 == frame.wrapping_sub(1),
-        )
+impl FilterScratch {
+    pub fn next(&self, device: &RenderDevice, size: UVec2) -> &Mutex<HistoryFrame> {
+        self.next
+            .get_or_init(|| Mutex::new(HistoryFrame::new(device, size)))
     }
 
-    pub(super) fn next_guides(&self) -> &TextureView {
-        let last = self.last.load(Ordering::Relaxed);
-        &self.frames[1 - (last & 1) as usize].guides
-    }
-
-    #[cfg(feature = "graphics_debug")]
-    pub(super) fn guides(&self) -> Option<&TextureView> {
-        let last = self.last.load(Ordering::Relaxed);
-        (self.enabled && last != 0).then(|| &self.frames[(last & 1) as usize].guides)
-    }
-
-    pub(super) fn sampling_work(&self, device: &RenderDevice) -> &ShadingWork {
-        self.sampling_work.get_or_init(|| {
+    pub fn sampling_work(&self, device: &RenderDevice, size: UVec2) -> &ShadingWork {
+        self.work.get_or_init(|| {
             let map = device
                 .create_texture(&TextureDescriptor {
                     label: Some("solarik_opaque_shading_samples"),
-                    size: UVec2::new(
-                        self.size.x.next_multiple_of(16),
-                        self.size.y.next_multiple_of(16),
-                    )
-                    .to_extents(),
+                    size: UVec2::new(size.x.next_multiple_of(16), size.y.next_multiple_of(16))
+                        .to_extents(),
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: TextureDimension::D2,
@@ -132,7 +116,7 @@ impl History {
                     view_formats: &[],
                 })
                 .create_view(&Default::default());
-            let tiles = UVec2::new(self.size.x.div_ceil(16), self.size.y.div_ceil(16));
+            let tiles = UVec2::new(size.x.div_ceil(16), size.y.div_ceil(16));
             let blocks = device
                 .create_texture(&TextureDescriptor {
                     label: Some("solarik_shading_blocks"),
@@ -158,14 +142,10 @@ impl History {
             }
         })
     }
+}
 
-    #[cfg(feature = "graphics_debug")]
-    pub(super) fn signal(&self) -> Option<&TextureView> {
-        let last = self.last.load(Ordering::Relaxed);
-        (self.enabled && last != 0).then(|| &self.frames[(last & 1) as usize].signal)
-    }
-
-    fn new(device: &RenderDevice, size: UVec2, key: CameraKey) -> Self {
+impl HistoryFrame {
+    fn new(device: &RenderDevice, size: UVec2) -> Self {
         let texture = |label, format| {
             device
                 .create_texture(&TextureDescriptor {
@@ -187,19 +167,28 @@ impl History {
                 .create_view(&Default::default())
         };
         Self {
-            frames: core::array::from_fn(|_| HistoryFrame {
-                signal: texture("solarik_denoised_radiance", TextureFormat::Rgba16Float),
-                guides: texture(
-                    "solarik_denoising_surface_moments",
-                    TextureFormat::Rgba32Uint,
-                ),
-            }),
-            optical: Default::default(),
-            sampling_work: Default::default(),
+            signal: texture("solarik_denoised_radiance", TextureFormat::Rgba16Float),
+            guides: texture(
+                "solarik_denoising_surface_moments",
+                TextureFormat::Rgba32Uint,
+            ),
+        }
+    }
+}
+
+impl History {
+    fn new(
+        device: &RenderDevice,
+        size: UVec2,
+        key: CameraKey,
+        scratch: Arc<FilterScratch>,
+    ) -> Self {
+        Self {
+            previous: HistoryFrame::new(device, size),
+            scratch,
             size,
             key,
-            enabled: true,
-            last: AtomicU64::new(0),
+            last: None,
         }
     }
 }
@@ -222,8 +211,12 @@ pub(super) fn prepare(
         With<bevy_anti_alias::dlss::Dlss<bevy_anti_alias::dlss::DlssRayReconstructionFeature>>,
     >,
     device: Res<RenderDevice>,
+    mut scratch: Local<HashMap<UVec2, Weak<FilterScratch>>>,
     mut commands: Commands,
 ) {
+    if device.is_changed() {
+        scratch.clear();
+    }
     for (entity, camera, view, resolution, seed, mode, history) in &mut cameras {
         let Some(size) = resolution.map(|r| r.0).or(camera.physical_viewport_size) else {
             continue;
@@ -232,6 +225,12 @@ pub(super) fn prepare(
             && size.min_element() > 0;
         #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
         let enabled = enabled && !external.contains(entity);
+        if !enabled {
+            if history.is_some() {
+                commands.entity(entity).remove::<History>();
+            }
+            continue;
+        }
         let key = CameraKey {
             owner: view.retained_view_entity,
             target: camera.target.clone(),
@@ -240,31 +239,28 @@ pub(super) fn prepare(
             projection: view.clip_from_view,
             seed: seed.map(|s| s.offset()),
         };
-        if let Some(mut history) = history {
-            if device.is_changed() || history.size != size {
-                if enabled {
-                    commands
-                        .entity(entity)
-                        .insert(History::new(&device, size, key));
-                } else {
-                    commands.entity(entity).remove::<History>();
-                }
-                continue;
-            }
-            if history.key != key || history.enabled != enabled {
+        if let Some(mut history) = history
+            && !device.is_changed()
+            && history.size == size
+        {
+            if history.key != key {
                 history.key = key;
-                history.enabled = enabled;
-                if !enabled {
-                    history.optical.take();
-                    history.sampling_work.take();
-                }
-                history.last.store(0, Ordering::Relaxed);
+                history.last = None;
             }
-        } else if enabled {
-            commands
-                .entity(entity)
-                .insert(History::new(&device, size, key));
+            continue;
         }
+        let shared = scratch
+            .get(&size)
+            .and_then(Weak::upgrade)
+            .unwrap_or_else(|| {
+                scratch.retain(|_, storage| storage.strong_count() > 0);
+                let shared = Arc::new(FilterScratch::default());
+                scratch.insert(size, Arc::downgrade(&shared));
+                shared
+            });
+        commands
+            .entity(entity)
+            .insert(History::new(&device, size, key, shared));
     }
 }
 
@@ -328,13 +324,10 @@ impl Pipelines {
         device: &RenderDevice,
         cache: &PipelineCache,
         history: &History,
+        current: &HistoryFrame,
         inputs: Inputs<'_>,
     ) {
-        let last = history.last.load(Ordering::Relaxed);
-        let before = (last & 1) as usize;
-        let after = 1 - before;
-        let previous = &history.frames[before];
-        let current = &history.frames[after];
+        let previous = &history.previous;
         let bind = device.create_bind_group(
             "solarik_denoising",
             &cache.get_bind_group_layout(&self.layout),
@@ -354,7 +347,7 @@ impl Pipelines {
                 BindingResource::Buffer(inputs.sky_revisions),
             )),
         );
-        let consecutive = last != 0 && (last >> 1) as u32 == inputs.frame.wrapping_sub(1);
+        let consecutive = history.last == Some(inputs.frame.wrapping_sub(1));
         let history_valid = inputs.flags
             | u32::from(consecutive && !inputs.reset)
             | (u32::from(consecutive && inputs.mirror_motion) << 1);
@@ -364,11 +357,6 @@ impl Pipelines {
             pass.set_immediates(0, bytemuck::bytes_of(&history_valid));
             pass.dispatch_workgroups(history.size.x.div_ceil(8), history.size.y.div_ceil(8), 1);
         }
-        // Use a high validity bit so frame zero and either ping-pong index are representable.
-        history.last.store(
-            (1u64 << 63) | (u64::from(inputs.frame) << 1) | after as u64,
-            Ordering::Relaxed,
-        );
     }
 }
 

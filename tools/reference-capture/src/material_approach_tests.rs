@@ -535,7 +535,12 @@ fn measure_material_approach() -> Result<()> {
     let second_frame: usize = std::env::var("SOLARIK_MATERIAL_SECOND_FRAME")
         .unwrap_or_else(|_| "121".into())
         .parse()?;
-    assert!(second_frame < 242);
+    // Exercise the public camera lifecycle on two moving perspectives, including a fresh entity
+    // after a previous camera with the same extent has gone away.
+    let cycle = std::env::var_os("SOLARIK_MATERIAL_CAMERA_CYCLE").is_some();
+    const CLOSE_FRAME: usize = 162;
+    const REOPEN_FRAME: usize = 178;
+    assert!(second_frame < if cycle { CLOSE_FRAME } else { 242 });
     const BUDGET: usize = 65_536;
     game.app
         .world_mut()
@@ -572,7 +577,7 @@ fn measure_material_approach() -> Result<()> {
     let warmed_ms = startup.elapsed().as_secs_f64() * 1000.0;
     let library_source = patterned(64, false, false);
     let mut library = Vec::new();
-    let mut second = None;
+    let mut second: Option<CameraRun> = None;
     let mut stages = Vec::new();
     let mut pipeline_count = game
         .app
@@ -587,7 +592,12 @@ fn measure_material_approach() -> Result<()> {
     let mut previous_counts: Vec<u32> = Vec::new();
     for frame in 0..242 {
         let start = Instant::now();
-        if frame == second_frame {
+        if cycle && frame == CLOSE_FRAME {
+            let removed = second.take().expect("second camera was active");
+            assert!(game.app.world_mut().despawn(removed.camera));
+        }
+        let opening = frame == second_frame || (cycle && frame == REOPEN_FRAME);
+        if opening {
             let next = second_camera(&mut game, &first, size, seed);
             if let Some(clocks) = &clocks {
                 game.app
@@ -598,8 +608,16 @@ fn measure_material_approach() -> Result<()> {
             second = Some(next);
         }
         let world = game.app.world_mut();
-        for view in std::iter::once(&first).chain(second.iter()) {
-            world.entity_mut(view.camera).insert(approach(frame));
+        let primary_pose = approach(frame);
+        world.entity_mut(first.camera).insert(primary_pose);
+        if let Some(view) = &second {
+            let mut pose = primary_pose;
+            if cycle {
+                let phase = frame as f32 * 0.047;
+                pose.translation += Vec3::new(0.14 + 0.08 * phase.sin(), 0.025 * phase.cos(), 0.0);
+                pose.rotate_local_y(-0.035);
+            }
+            world.entity_mut(view.camera).insert(pose);
         }
         if matches!(frame, 24 | 121) {
             match edits.next().unwrap() {
@@ -706,6 +724,9 @@ fn measure_material_approach() -> Result<()> {
             completed.iter().all(|n| *n > 0),
             "unlit view at frame {frame}"
         );
+        if opening {
+            assert_eq!(completed, [completed[0], 1], "new view inherited history");
+        }
         previous_counts.clone_from(&completed);
         let mut view_stages_ms = Vec::new();
         if let Some(clocks) = &clocks {
@@ -772,6 +793,12 @@ fn measure_material_approach() -> Result<()> {
                     size,
                     &game.linear_frame(view, 0)?,
                 )?;
+                if cycle && opening && i == 1 {
+                    fs::write(
+                        out.join(format!("mask-{frame:03}-{i}.rgba")),
+                        game.actor_visibility_at(view, size)?,
+                    )?;
+                }
             }
             if image_frame == Some(frame) {
                 let view = game.render_entity(first.camera).unwrap();
@@ -806,6 +833,7 @@ fn measure_material_approach() -> Result<()> {
                 "managed": managed,
                 "resident_paint": resident_paint,
                 "second_frame": second_frame,
+                "camera_cycle": cycle.then_some([CLOSE_FRAME, REOPEN_FRAME]),
                 "size": size.to_array(),
                 "seed": seed,
                 "adapter": game.adapter,

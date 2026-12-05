@@ -27,6 +27,9 @@ fn attachment_pixel(local_pixel: vec2u) -> vec2u {
     return vec2u(view.main_pass_viewport.xy) + local_pixel;
 }
 
+// The update scheduler admits at most this many live cells per view and frame.
+const WORLD_CACHE_CELL_UPDATES_SOFT_CAP = 40000u;
+
 // These fixed arrays share one allocation and lifetime per view. Their
 // structure-of-arrays layout keeps each compute pass's accesses contiguous.
 struct WorldCacheStorage {
@@ -36,8 +39,9 @@ struct WorldCacheStorage {
     radiance: array<vec4f, constants::WORLD_CACHE_SIZE>,
     geometry_data: array<WorldCacheGeometryData, constants::WORLD_CACHE_SIZE>,
     luminance_deltas: array<f32, constants::WORLD_CACHE_SIZE>,
-    active_cells_new_radiance: array<vec4f, constants::WORLD_CACHE_SIZE>,
-    work_indices: array<u32, constants::WORLD_CACHE_SIZE>,
+    active_cells_new_radiance: array<vec4f, WORLD_CACHE_CELL_UPDATES_SOFT_CAP>,
+    // Compaction writes one prefix per eight hash slots. Selection reuses that storage.
+    work_indices: array<u32, max(constants::WORLD_CACHE_SIZE / 8u, WORLD_CACHE_CELL_UPDATES_SOFT_CAP)>,
     active_cell_indices: array<u32, constants::WORLD_CACHE_SIZE>,
     sky_revisions: vec2u,
 }

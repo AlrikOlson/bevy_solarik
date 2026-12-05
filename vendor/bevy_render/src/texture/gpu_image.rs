@@ -187,9 +187,13 @@ fn upload_data(image: &Image) -> Option<&[u8]> {
         .texture_descriptor
         .usage
         .contains(TextureUsages::RENDER_ATTACHMENT)
-        && bytes.iter().all(|&b| b == 0)
     {
-        return None;
+        // Render targets often arrive as a full framebuffer of CPU zeros. Fixed-size
+        // comparisons let the compiler check whole vectors in both upload-budget passes.
+        let (blocks, tail) = bytes.as_chunks::<128>();
+        if blocks.iter().all(|block| block == &[0; 128]) && tail.iter().all(|&byte| byte == 0) {
+            return None;
+        }
     }
     Some(bytes)
 }
@@ -336,5 +340,22 @@ impl GpuImage {
             .as_ref()
             .and_then(|view_desc| view_desc.format)
             .unwrap_or(self.texture_descriptor.format)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_painted_texel_is_uploaded_at_any_block_boundary() {
+        let mut image = Image::new_target_texture(65, 1, TextureFormat::Rgba8Unorm, None);
+        assert!(upload_data(&image).is_none());
+        for byte in [0, 127, 128, 255, 256, 259] {
+            image.data.as_mut().unwrap()[byte] = 1;
+            assert_eq!(upload_data(&image).unwrap()[byte], 1);
+            image.data.as_mut().unwrap()[byte] = 0;
+        }
+        image.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING;
+        assert_eq!(upload_data(&image).unwrap().len(), 260);
     }
 }

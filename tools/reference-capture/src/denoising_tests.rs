@@ -54,6 +54,9 @@ fn denoising_follows_the_camera_and_rejects_stale_radiance() -> Result<()> {
     renderer.frame()?;
     let (restored, first) = history(&renderer, run.camera)?;
     assert_eq!(first, 1.0, "new filtering starts with the current frame");
+    renderer.frame()?;
+    let (alternate, _) = history(&renderer, run.camera)?;
+    assert_ne!(restored, alternate);
     settle(&mut renderer)?;
     renderer
         .app
@@ -62,11 +65,16 @@ fn denoising_follows_the_camera_and_rejects_stale_radiance() -> Result<()> {
         .insert(SolarikSamplingSeed(811));
     renderer.frame()?;
     let (reseeded, count) = history(&renderer, run.camera)?;
-    assert_eq!(
-        restored, reseeded,
-        "the seed reuses the same history texture allocation"
-    );
     assert_eq!(count, 1.0);
+    renderer.frame()?;
+    let (following, _) = history(&renderer, run.camera)?;
+    assert_ne!(reseeded, following);
+    assert!(
+        [reseeded, following]
+            .iter()
+            .all(|view| [restored, alternate].contains(view)),
+        "both history allocations survive a seed change"
+    );
 
     settle(&mut renderer)?;
     // A scene lighting edit and a camera cut after a bright history.

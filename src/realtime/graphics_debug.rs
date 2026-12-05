@@ -35,7 +35,8 @@ pub fn denoised_signal(
     world: &World,
     view: bevy_ecs::entity::Entity,
 ) -> Option<&bevy_render::render_resource::TextureView> {
-    world.get::<super::denoise::History>(view)?.signal()
+    let history = world.get::<super::denoise::History>(view)?;
+    history.last.map(|_| &history.previous.signal)
 }
 
 /// Current camera guides. A mirror stores tagged virtual depth, path identity,
@@ -44,7 +45,8 @@ pub fn denoising_guides(
     world: &World,
     view: bevy_ecs::entity::Entity,
 ) -> Option<&bevy_render::render_resource::TextureView> {
-    world.get::<super::denoise::History>(view)?.guides()
+    let history = world.get::<super::denoise::History>(view)?;
+    history.last.map(|_| &history.previous.guides)
 }
 
 /// Resident scene sampling table and change counter. The counter is the second u32.

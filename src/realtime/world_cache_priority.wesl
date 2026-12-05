@@ -1,6 +1,6 @@
 import bevy_solarik::realtime::realtime_bindings::sky_changed;
 import bevy_solarik::realtime::realtime_bindings::world_cache;
-import bevy_solarik::realtime::world_cache_query::WORLD_CACHE_CELL_UPDATES_SOFT_CAP;
+import bevy_solarik::realtime::realtime_bindings::WORLD_CACHE_CELL_UPDATES_SOFT_CAP;
 import bevy_solarik::realtime::realtime_bindings::constants;
 import bevy_solarik::realtime::realtime_bindings::world_cache_b;
 import bevy_solarik::realtime::realtime_bindings::view;

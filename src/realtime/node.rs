@@ -240,8 +240,7 @@ pub fn prepare_primary_glass(
         let mode = ViewLightingMode::from_view(rr_textures);
         let view_pipelines = p.view_pipelines.for_view(mode);
         let variant = scene.shader_variant();
-        let filtering = matches!(mode, ViewLightingMode::Standard)
-            && histories.get(entity).is_ok_and(|h| h.enabled);
+        let filtering = matches!(mode, ViewLightingMode::Standard) && histories.contains(entity);
         let (owner, glass_ready) =
             if filtering && !scene.has_foliage && variant.geometry.full_coverage() {
                 let specular = view_pipelines.specular.select(variant).id(&cache);
@@ -305,7 +304,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         Has<crate::SolarikLightingStageTrace>,
     )>,
     sky: Res<super::sky::SkyDistribution>,
-    denoise_histories: Query<&super::denoise::History>,
+    mut denoise_histories: Query<&mut super::denoise::History>,
     spatial_reflections: Query<
         (),
         (
@@ -315,10 +314,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     >,
     mut ctx: RenderContext,
 ) {
-    let filtering_history = denoise_histories
-        .get(view.entity())
-        .ok()
-        .filter(|h| h.enabled);
+    let mut camera_history = denoise_histories.get_mut(view.entity()).ok();
     let mut report = reports.get_mut(view.entity()).ok();
     let reflection_samples = if spatial_reflections.contains(view.entity()) {
         4u32
@@ -404,7 +400,9 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     #[cfg(any(not(feature = "dlss"), feature = "force_disable_dlss"))]
     let _ = guide_pipeline_id;
 
-    let filtering = filtering_history.filter(|_| matches!(mode, ViewLightingMode::Standard));
+    let filtering = camera_history
+        .as_deref()
+        .filter(|_| matches!(mode, ViewLightingMode::Standard));
     let denoiser = if let Some(history) = filtering {
         let state = if PRIMARY {
             None
@@ -583,7 +581,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
                 pipeline_cache.get_compute_pipeline(pipelines.shading_copy.1.id(&pipeline_cache));
             Some((
                 [class?, dispatch?, copy?],
-                history.sampling_work(&render_device),
+                history.scratch.sampling_work(&render_device, s.view_size),
             ))
         })
     };
@@ -618,6 +616,15 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     let work_dispatch = sampling.map_or(&s.world_cache_active_cells_dispatch, |(_, work)| {
         &work.dispatch
     });
+    // A completed pass gives its old history to the next view. A skipped pass keeps
+    // the camera's last image. The spare never serves as another camera's history.
+    let scratch = filtering.filter(|_| !PRIMARY).map(|h| h.scratch.clone());
+    let mut next = scratch.as_ref().map(|shared| {
+        shared
+            .next(&render_device, s.view_size)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    });
     let entries = BindGroupEntries::with_indices((
         (0, view_target_attachment.view),
         (1, s.light_tile_samples.as_entire_binding()),
@@ -644,7 +651,9 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         (30, eye),
         (
             31,
-            mirror_pass.map_or(&pipelines.empty_visibility, |(h, _)| h.next_guides()),
+            mirror_pass
+                .and(next.as_deref())
+                .map_or(&pipelines.empty_visibility, |frame| &frame.guides),
         ),
         (36, work_blocks),
         (37, work_blocks),
@@ -811,7 +820,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
                 pipelines.optics.encode(
                     &mut pass,
                     stages,
-                    &history.optical,
+                    &history.scratch.optical,
                     &render_device,
                     &pipeline_cache,
                     s.view_size,
@@ -994,14 +1003,13 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         && scene_bindings.history_motion_only
         && s.history
             .has_one_pending_event(scene_bindings.history_generation);
-    if let Some((history, pipeline)) = mirror_pass {
-        let (previous_guides, previous_signal, current_signal, consecutive) =
-            history.mirror_frames(frame_count.0);
+    if let (Some((history, pipeline)), Some(current)) = (mirror_pass, next.as_deref()) {
+        let consecutive = history.last == Some(frame_count.0.wrapping_sub(1));
         let scratch = BindGroupEntries::with_indices((
-            (32, history.next_guides()),
-            (33, previous_guides),
-            (34, previous_signal),
-            (35, current_signal),
+            (32, &current.guides),
+            (33, &history.previous.guides),
+            (34, &history.previous.signal),
+            (35, &current.signal),
         ));
         let group = pass_group(
             &render_device,
@@ -1029,9 +1037,9 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         );
         pass.dispatch_workgroups(dx, dy, 1);
     }
-    if let (Some(([classify, finish_dispatch, _], _)), Some(history)) = (sampling, filtering) {
-        let current_signal = history.mirror_frames(frame_count.0).2;
-        let primitives = BindGroupEntries::with_indices(((34, current_signal),));
+    if let (Some(([classify, finish_dispatch, _], _)), Some(current)) = (sampling, next.as_deref())
+    {
+        let primitives = BindGroupEntries::with_indices(((34, &current.signal),));
         let group = pass_group(
             &render_device,
             &pipeline_cache,
@@ -1187,7 +1195,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         pass.dispatch_workgroups(dx, dy, 1);
     }
 
-    if let Some((history, selected)) = denoiser {
+    if let (Some((history, selected)), Some(current)) = (denoiser, next.as_deref()) {
         let span = diagnostics.time_span(&mut pass, "solarik_lighting/denoise");
         pipelines.denoising.encode(
             &mut pass,
@@ -1195,6 +1203,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
             &render_device,
             &pipeline_cache,
             history,
+            current,
             super::denoise::Inputs {
                 output: output_view,
                 gbuffer,
@@ -1227,6 +1236,10 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     }
 
     drop(pass);
+    if let (Some(history), Some(next)) = (camera_history.as_deref_mut(), next.as_deref_mut()) {
+        core::mem::swap(&mut history.previous, next);
+        history.last = Some(frame_count.0);
+    }
     #[cfg(feature = "graphics_debug")]
     s.reflection_samples
         .store(reflection_samples, core::sync::atomic::Ordering::Relaxed);
