@@ -53,6 +53,13 @@ def diffuse_or_metal(item):
     return mat
 
 
+def smooth(obj, normals):
+    # Shade with the exported vertex normals, as the renderer bends light with them.
+    for poly in obj.data.polygons:
+        poly.use_smooth = True
+    obj.data.normals_split_custom_set_from_vertices(normals)
+
+
 def glass(name, ior):
     mat, node = material(name, "ShaderNodeBsdfGlass")
     node.inputs["Roughness"].default_value = 0
@@ -100,18 +107,17 @@ def build(data, no_media=False):
                 for entry, rgba in zip(layer.data, item["colors"]):
                     entry.color = rgba
             if not water or item["name"] == "Copper spoon":
-                for poly in obj.data.polygons:
-                    poly.use_smooth = True
-                obj.data.normals_split_custom_set_from_vertices(normals)
+                smooth(obj, normals)
             continue
         volume(item, verts, faces, normals)
         dry, _ = glass(item["name"], item["ior"])
         if item["name"] == "Water":
             # The wet inside wall of the cup supplies the glass/water contact.
             surface = [f for f in faces if all(abs(verts[i].y - top) < 1e-6 for i in f)]
-            mesh_object("Water surface", verts, surface, dry)
+            smooth(mesh_object("Water surface", verts, surface, dry), normals)
             continue
         obj = mesh_object("Tumbler interfaces", verts, faces, dry)
+        smooth(obj, normals)
         wet, node = glass("Inside of tumbler", item["ior"] / water["ior"])
         obj.data.materials.append(wet)
         # This inner wall spans the waterline while the level rises. Position is

@@ -63,7 +63,8 @@ pub struct SolarikLightingPipelines {
     primary_layout: BindGroupLayoutDescriptor,
     visibility_layout: BindGroupLayoutDescriptor,
     visibility: DeferredPipeline,
-    caustic_receiver: (BindGroupLayoutDescriptor, DeferredPipeline),
+    /// The entries of [`super::caustics::RECEIVER_PASSES`], which share one layout.
+    caustic_receiver: (BindGroupLayoutDescriptor, [DeferredPipeline; 4]),
     /// `subsurface_light` (walk estimates) and `subsurface_resolve` (filter,
     /// history and output), which share one layout.
     subsurface: (BindGroupLayoutDescriptor, [DeferredPipeline; 2]),
@@ -71,6 +72,8 @@ pub struct SolarikLightingPipelines {
     shading_dispatch: DeferredPipeline,
     shading_copy: (BindGroupLayoutDescriptor, DeferredPipeline),
     empty_visibility: bevy_render::render_resource::TextureView,
+    /// Bound in place of a view's caustic pyramid when the scene has no sun caustics.
+    empty_storage: bevy_render::render_resource::Buffer,
     mirrors: (
         BindGroupLayoutDescriptor,
         super::view_pipelines::ScenePipelines,
@@ -209,9 +212,10 @@ pub fn prepare_primary_glass(
         || scene.glass_entities.is_empty()
         || caustics.pending(&scene, &cache).is_some()
         || (scene.has_sun_caustics
-            && cache
-                .get_compute_pipeline(p.caustic_receiver.1.id(&cache))
-                .is_none())
+            && p.caustic_receiver
+                .1
+                .iter()
+                .any(|pass| cache.get_compute_pipeline(pass.id(&cache)).is_none()))
         || (scene.has_subsurface
             && p.subsurface
                 .1
@@ -442,14 +446,19 @@ pub fn solarik_lighting<const PRIMARY: bool>(
             );
             return;
         }
-        let Some(resolve) = crate::camera_status::pipeline(
-            &pipeline_cache,
-            pipelines.caustic_receiver.1.id(&pipeline_cache),
-            report.as_deref_mut().and_then(|s| s.realtime_mut()),
-        ) else {
+        let mut state = report.as_deref_mut().and_then(|s| s.realtime_mut());
+        let [Some(clear), Some(splat), Some(collapse), Some(resolve)] =
+            pipelines.caustic_receiver.1.each_ref().map(|pass| {
+                crate::camera_status::pipeline(
+                    &pipeline_cache,
+                    pass.id(&pipeline_cache),
+                    state.as_deref_mut(),
+                )
+            })
+        else {
             return;
         };
-        Some(resolve)
+        Some([clear, splat, collapse, resolve])
     } else {
         None
     };
@@ -719,6 +728,20 @@ pub fn solarik_lighting<const PRIMARY: bool>(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     });
+    // Screen pyramid of focused sunlight: the caustic resolve of the base pass
+    // writes it, and the glass, foliage and optical passes of the view read it.
+    let caustic_pyramid = if scene_bindings.has_sun_caustics {
+        s.caustic_pyramid.get_or_init(|| {
+            render_device.create_buffer(&bevy_render::render_resource::BufferDescriptor {
+                label: Some("solarik_caustic_pyramid"),
+                size: super::caustics::pyramid_bytes(s.view_size),
+                usage: bevy_render::render_resource::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            })
+        })
+    } else {
+        &pipelines.empty_storage
+    };
     let entries = BindGroupEntries::with_indices((
         (0, view_target_attachment.view),
         (1, s.light_tile_samples.as_entire_binding()),
@@ -758,7 +781,17 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         (45, &s.light_change.confidence),
         (46, &s.light_change.confidence),
     ));
-    let group = |layout| pass_group(&render_device, &pipeline_cache, layout, &entries[..]);
+    // A bind group takes at most 32 indexed resources.
+    let pyramid_entry =
+        BindGroupEntries::with_indices(((47, caustic_pyramid.as_entire_binding()),));
+    let group = |layout| {
+        pass_group(
+            &render_device,
+            &pipeline_cache,
+            layout,
+            entries.iter().chain(pyramid_entry.iter()),
+        )
+    };
     let bind_group = group(if PRIMARY {
         &pipelines.primary_layout
     } else {
@@ -1547,17 +1580,34 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         }
     }
 
-    if let Some(resolve) = caustic_receiver {
+    if let Some([clear, splat, collapse, resolve]) = caustic_receiver {
+        use super::caustics::{PYRAMID_LEVELS, SPLAT_GROUPS, pyramid_level_size};
+        let size = solarik_lighting_resources.view_size;
         let receivers = group(&pipelines.caustic_receiver.0);
-        pass.set_pipeline(resolve);
         pass.set_bind_group(0, scene_bind_group, &[]);
         pass.set_bind_group(1, &receivers, &[view_uniform_offset.offset]);
-        pass.set_immediates(
-            0,
-            bytemuck::cast_slice(&[frame_index, shading_flags, render_frame, 0]),
-        );
-        let size = solarik_lighting_resources.view_size;
-        pass.dispatch_workgroups(size.x.div_ceil(14), size.y.div_ceil(14), 1);
+        let immediates = |level: u32| {
+            [
+                frame_index,
+                shading_flags,
+                render_frame,
+                (level as f32).to_bits(),
+            ]
+        };
+        // Immediates are checked against the layout of the bound pipeline.
+        pass.set_pipeline(clear);
+        pass.set_immediates(0, bytemuck::cast_slice(&immediates(0)));
+        pass.dispatch_workgroups(size.x.div_ceil(8), size.y.div_ceil(8), 1);
+        pass.set_pipeline(splat);
+        pass.dispatch_workgroups(SPLAT_GROUPS[0], SPLAT_GROUPS[1], 1);
+        pass.set_pipeline(collapse);
+        for level in (2..PYRAMID_LEVELS).rev() {
+            let fine = pyramid_level_size(size, level - 1);
+            pass.set_immediates(0, bytemuck::cast_slice(&immediates(level)));
+            pass.dispatch_workgroups(fine.x.div_ceil(8), fine.y.div_ceil(8), 1);
+        }
+        pass.set_pipeline(resolve);
+        pass.dispatch_workgroups(size.x.div_ceil(8), size.y.div_ceil(8), 1);
     }
     drop(pass);
     s.world_cache.sample(
@@ -1715,6 +1765,7 @@ pub fn init_solari_lighting_pipelines(
             46,
             texture_2d(TextureSampleType::Float { filterable: false }),
         ),
+        (47, storage_buffer_sized(false, None)),
     ));
     let receiver_layout = pass_layout(
         "solarik_caustic_receivers",
@@ -1886,14 +1937,19 @@ pub fn init_solari_lighting_pipelines(
         &device,
         &pipeline_cache,
         &emitter_layout,
-        super::view_pipelines::ScenePipelines::new(deferred_pipeline(
-            &emitter_layout,
-            "solarik_caustic_light_paths",
-            "emit_photons",
-            load_embedded_asset!(asset_server.as_ref(), "caustic_trace.wesl"),
-            None,
-            vec![],
-        )),
+        super::caustics::PASSES
+            .iter()
+            .map(|&(label, entry, _)| {
+                super::view_pipelines::ScenePipelines::new(deferred_pipeline(
+                    &emitter_layout,
+                    label,
+                    entry,
+                    load_embedded_asset!(asset_server.as_ref(), "caustic_trace.wesl"),
+                    None,
+                    vec![],
+                ))
+            })
+            .collect(),
     ));
     commands.insert_resource(super::sky::SkyDistribution::new(
         &device,
@@ -1970,6 +2026,12 @@ pub fn init_solari_lighting_pipelines(
             vec!["FULL_COVERAGE_TRIANGLES".into()],
         ),
         empty_visibility: super::camera_visibility::texture(&device, bevy_math::UVec2::ONE),
+        empty_storage: device.create_buffer(&bevy_render::render_resource::BufferDescriptor {
+            label: Some("solarik_empty_storage"),
+            size: 16,
+            usage: bevy_render::render_resource::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        }),
         mirrors: (
             mirror_layout.clone(),
             super::view_pipelines::ScenePipelines::new(deferred_pipeline(
@@ -2157,14 +2219,16 @@ pub fn init_solari_lighting_pipelines(
         ),
         caustic_receiver: (
             receiver_layout.clone(),
-            deferred_pipeline(
-                &receiver_layout,
-                "solarik_caustic_receivers",
-                "resolve_caustics",
-                load_embedded_asset!(asset_server.as_ref(), "caustic_resolve.wesl"),
-                None,
-                vec![],
-            ),
+            super::caustics::RECEIVER_PASSES.map(|(label, entry)| {
+                deferred_pipeline(
+                    &receiver_layout,
+                    label,
+                    entry,
+                    load_embedded_asset!(asset_server.as_ref(), "caustic_resolve.wesl"),
+                    None,
+                    vec![],
+                )
+            }),
         ),
         subsurface: (
             subsurface_layout.clone(),
@@ -2193,6 +2257,7 @@ pub fn init_solari_lighting_pipelines(
                 Some(scratch),
                 vec![
                     "FOCUSED_SURFACES".into(),
+                    "FOCUSED_SCREEN".into(),
                     "FOLIAGE_TRANSMISSION".into(),
                     "DEFER_OPTICAL_LIGHTING".into(),
                 ],
@@ -2206,7 +2271,11 @@ pub fn init_solari_lighting_pipelines(
                     "primary_foliage",
                     load_embedded_asset!(asset_server.as_ref(), "primary_foliage.wesl"),
                     None,
-                    vec!["FOCUSED_SURFACES".into(), "FOLIAGE_TRANSMISSION".into()],
+                    vec![
+                        "FOCUSED_SURFACES".into(),
+                        "FOCUSED_SCREEN".into(),
+                        "FOLIAGE_TRANSMISSION".into(),
+                    ],
                 ),
                 glass: super::view_pipelines::ScenePipelines::new(deferred_pipeline(
                     &primary_layout,
@@ -2214,7 +2283,11 @@ pub fn init_solari_lighting_pipelines(
                     "primary_glass",
                     load_embedded_asset!(asset_server.as_ref(), "primary_glass.wesl"),
                     None,
-                    vec!["FOCUSED_SURFACES".into(), "FOLIAGE_TRANSMISSION".into()],
+                    vec![
+                        "FOCUSED_SURFACES".into(),
+                        "FOCUSED_SCREEN".into(),
+                        "FOLIAGE_TRANSMISSION".into(),
+                    ],
                 )),
                 specular: super::view_pipelines::ScenePipelines::new(deferred_pipeline(
                     &specular_layout,
@@ -2241,6 +2314,7 @@ pub fn init_solari_lighting_pipelines(
                     Some(&bind_group_layout_resolve_dlss_rr_textures),
                     vec![
                         "FOCUSED_SURFACES".into(),
+                        "FOCUSED_SCREEN".into(),
                         "FOLIAGE_TRANSMISSION".into(),
                         "DLSS_RR_GUIDE_BUFFERS".into(),
                     ],
@@ -2253,6 +2327,7 @@ pub fn init_solari_lighting_pipelines(
                     Some(&bind_group_layout_resolve_dlss_rr_textures),
                     vec![
                         "FOCUSED_SURFACES".into(),
+                        "FOCUSED_SCREEN".into(),
                         "FOLIAGE_TRANSMISSION".into(),
                         "DLSS_RR_GUIDE_BUFFERS".into(),
                     ],

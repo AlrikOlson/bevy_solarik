@@ -2,7 +2,8 @@ import bevy_solarik::scene::dielectric::{AIR, DielectricInterface, dielectric_in
 import bevy_solarik::scene::scene_hit::SceneHit;
 import bevy_solarik::scene::raytracing_scene_bindings::{
     MATERIAL_FLAG_SOLID_DIELECTRIC, MATERIAL_FLAG_ALPHA_BLEND, MATERIAL_FLAG_DIFFUSE_BLEND, sky_light, tlas,
-    materials, material_ids, geometry_ids, transforms, triangle_face_normal, ray_normal_matrix, ray_max_distance
+    materials, material_ids, geometry_ids, transforms, triangle_face_normal, ray_normal_matrix, ray_max_distance,
+    triangle_vertex_words, vertex_buffers
 };
 
 enable wgpu_ray_query;
@@ -135,10 +136,46 @@ fn boundary_offset(position: vec3f, normal: vec3f, direction: vec3f) -> vec3f {
     return position + select(-normal, normal, dot(normal, direction) >= 0.0) * epsilon;
 }
 
+// `normal` bends and reflects light: the interpolated vertex normal, or the
+// face normal where the interpolated one would send a branch to the wrong side
+// of the face. `face` is the face normal on the incident side; offsets and
+// side tests use it.
 struct SolidBoundary {
     normal: vec3f,
+    face: vec3f,
     destination: vec4f,
     optics: DielectricInterface,
+}
+
+// The vertex normals interpolated at the hit, in world space, on the side of `face`.
+fn interpolated_normal(ray: SceneHit, face: vec3f) -> vec3f {
+    let g = geometry_ids[ray.triangle.slot];
+    let offsets = triangle_vertex_words(g, ray.triangle.primitive);
+    let words = &vertex_buffers[g.vertex_buffer_id].words;
+    // Each vertex stores its position and normal x in one word and normal y, z in the next.
+    let n0 = vec3f((*words)[offsets.x].w, (*words)[offsets.x + 1u].xy);
+    let n1 = vec3f((*words)[offsets.y].w, (*words)[offsets.y + 1u].xy);
+    let n2 = vec3f((*words)[offsets.z].w, (*words)[offsets.z + 1u].xy);
+    let b = ray.triangle.barycentrics;
+    let local = n0 * (1.0 - b.x - b.y) + n1 * b.x + n2 * b.y;
+    let transform = transforms[ray.triangle.slot];
+    let linear = mat3x3f(transform[0].xyz, transform[1].xyz, transform[2].xyz);
+    let world = ray_normal_matrix(linear) * local;
+    if !(dot(world, world) > 1e-12) { return face; }
+    let normal = normalize(world);
+    return select(-normal, normal, dot(normal, face) >= 0.0);
+}
+
+// Optics of a closed interface whose incident-side face normal is `face`.
+fn interface_boundary(ray: SceneHit, wi: vec3f, face: vec3f, medium: vec4f, destination: vec4f) -> SolidBoundary {
+    let interpolated = interpolated_normal(ray, face);
+    let optics = dielectric_interface(wi, interpolated, medium.w, destination.w);
+    let reflected = reflect(wi, interpolated);
+    let transmitted_back = optics.fresnel < 1.0 && dot(optics.transmitted, face) >= 0.0;
+    if dot(wi, interpolated) < 0.0 && dot(reflected, face) > 0.0 && !transmitted_back {
+        return SolidBoundary(interpolated, face, destination, optics);
+    }
+    return SolidBoundary(face, face, destination, dielectric_interface(wi, face, medium.w, destination.w));
 }
 fn far_side_body(slot: u32, position: vec3f, wi: vec3f, outward: vec3f) -> u32 {
     if dot(outward, wi) <= 0.0 { return slot; }
@@ -149,7 +186,7 @@ fn solid_boundary(ray: SceneHit, position: vec3f, wi: vec3f, medium: vec4f) -> S
     let outward = outward_normal(ray.triangle.slot, ray.triangle.primitive);
     let incident_normal = faceForward(outward, wi, outward);
     let destination = body_medium(far_side_body(ray.triangle.slot, position, wi, outward));
-    return SolidBoundary(incident_normal, destination, dielectric_interface(wi, incident_normal, medium.w, destination.w));
+    return interface_boundary(ray, wi, incident_normal, medium, destination);
 }
 
 struct SolidSample {
@@ -164,5 +201,5 @@ fn sample_solid(ray: SceneHit, position: vec3f, wi: vec3f, medium: vec4f, u: f32
     let reflected = u < boundary.optics.fresnel || boundary.optics.fresnel == 1.0;
     let outgoing = select(boundary.optics.transmitted, reflect(wi, boundary.normal), reflected);
     return SolidSample(outgoing, select(boundary.destination, medium, reflected),
-        select(boundary.optics.radiance_scale, 1.0, reflected), boundary_offset(position, boundary.normal, outgoing), !reflected);
+        select(boundary.optics.radiance_scale, 1.0, reflected), boundary_offset(position, boundary.face, outgoing), !reflected);
 }

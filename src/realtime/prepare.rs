@@ -85,6 +85,9 @@ pub struct SolarikLightingResources {
     /// Walk estimates and histories of the subsurface passes. Created the
     /// first time this view renders a scene with a subsurface material.
     pub(super) subsurface: std::sync::OnceLock<super::subsurface_history::SubsurfaceTargets>,
+    /// Screen pyramid of focused sunlight, see [`super::caustics::pyramid_bytes`].
+    /// Created the first time this view renders a scene with sun caustics.
+    pub(super) caustic_pyramid: std::sync::OnceLock<Buffer>,
     #[cfg(feature = "graphics_debug")]
     pub(super) optical_shading: super::camera_visibility::OpticalShading,
     pub gi_reservoirs_a: Buffer,
@@ -304,6 +307,7 @@ pub(super) fn prepare_solari_lighting_resources(
             previous_surface,
             light_change: super::light_change::ViewLightChange::new(&render_device, view_size),
             subsurface: Default::default(),
+            caustic_pyramid: Default::default(),
             #[cfg(feature = "graphics_debug")]
             optical_shading: Default::default(),
             gi_reservoirs_a,

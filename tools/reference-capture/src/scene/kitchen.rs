@@ -152,6 +152,8 @@ pub fn use_thin_panes(world: &mut World, thin: bool) {
 
 // A single vertex at each tip and a shared indexed ring at every other station
 // give both the cup and the spoon a closed, outward-wound triangle surface.
+// A station repeated with identical values is a sharp edge: the surfaces on
+// either side get separate vertices, so each keeps its own normal there.
 fn closed_rings(rings: &[(f32, f32, f32, f32)], sides: u32) -> Mesh {
     let mut positions = Vec::new();
     let mut uv = Vec::new();
@@ -169,7 +171,8 @@ fn closed_rings(rings: &[(f32, f32, f32, f32)], sides: u32) -> Mesh {
                 station as f32 / (rings.len() - 1) as f32,
             ]);
         }
-        if station > 0 {
+        let sharp_edge = station > 0 && rings[station - 1] == rings[station];
+        if station > 0 && !sharp_edge {
             for side in 0..sides {
                 let next = (side + 1) % sides;
                 let lo = previous + side % previous_count;
@@ -224,17 +227,23 @@ pub(super) fn setup(world: &mut World, subject: Subject) -> Result<()> {
     let glass = medium(world, 1.52, [0.76, 0.96, 0.90], 0.12);
     let water = medium(world, 1.333, [0.77, 0.93, 0.98], 0.18);
     let copper = material(world, [0.82, 0.38, 0.17], 0.22, 0.83);
+    // Repeated points are sharp edges: the base edge, both ends of the base
+    // bevel, the inside of the floor and both rims of the water. The lip stays
+    // rounded.
     let cup = ray_mesh(
         world,
         vessel(&[
             (0.0, 0.0),
             (0.040, 0.0),
+            (0.040, 0.0),
+            (0.0445, 0.0025),
             (0.0445, 0.0025),
             (0.0445, 0.129),
             (0.0438, 0.131),
             (0.0420, 0.1313),
             (INNER_RADIUS, 0.130),
             (INNER_RADIUS, WATERLINE),
+            (INNER_RADIUS, FLOOR),
             (INNER_RADIUS, FLOOR),
             (0.0, FLOOR),
         ]),
@@ -244,6 +253,8 @@ pub(super) fn setup(world: &mut World, subject: Subject) -> Result<()> {
         vessel(&[
             (0.0, FLOOR),
             (INNER_RADIUS, FLOOR),
+            (INNER_RADIUS, FLOOR),
+            (INNER_RADIUS, WATERLINE),
             (INNER_RADIUS, WATERLINE),
             (0.0, WATERLINE),
         ]),

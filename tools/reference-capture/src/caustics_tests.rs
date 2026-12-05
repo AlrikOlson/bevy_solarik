@@ -156,7 +156,7 @@ fn sunlight_follows_the_water_glass() -> Result<()> {
             let field = caustic_photons(game.app.sub_app(RenderApp).world())
                 .ok_or("missing caustic field")?;
             let bytes = game.buffer_bytes(field, 0, field.size())?;
-            let occupied = bytes[4..4 + 32768 * 4].iter().any(|&byte| byte != 0);
+            let occupied = bytes[4..4 + 65536 * 4].iter().any(|&byte| byte != 0);
             if empty || name == "blocked" {
                 assert!(!occupied, "{name} frame {frame} leaked stored light");
             } else {

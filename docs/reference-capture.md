@@ -97,7 +97,7 @@ For the opaque lighting control, use `--scene kitchen-counter` in a static Solar
 
 ### Focused sunlight
 
-The ignored game test adds the public sun and shutter to the kitchen and renders ten shots offscreen. It moves the glass, closes and opens the shutter, widens the sun disk and edits the counter and the two dielectrics. Each shot times eight frames and saves the light field, the exported triangles, the light and each camera frame. `SOLARIK_CAUSTIC_EMPTY_FIELD=1` renders the same frames with the focused light removed. The checker traces the exported meshes in Mitsuba with its own launch plane and Fresnel sampling. For every shot it compares power, patch centre and RMS width on the counter. `--verify` fails at 3% power per channel, 2 mm centre distance or 3 mm width difference, and requires the light stored in the first frame after each edit to match the eighth frame. For the white-counter shot it also compares the camera image, minus the empty-field image, against the reference at frames 1 and 8 and at the last frame that each series completed within `--frame-budget-ms`. That comparison fails at 5% mean luminance error.
+The ignored game test adds the public sun and shutter to the kitchen and renders ten shots offscreen. It moves the glass, closes and opens the shutter, widens the sun disk and edits the counter and the two dielectrics. Each shot times eight frames and saves the light field, the exported triangles, the light and each camera frame. `SOLARIK_CAUSTIC_EMPTY_FIELD=1` renders the same frames with the focused light removed. The checker traces the exported meshes in Mitsuba with its own launch plane and Fresnel sampling. Like the renderer, it bends light at the exported vertex normals, uses the face normal where an interpolated normal would send light to the wrong side of a face, and counts light that reached the counter after any contact with glass or water. For every shot it compares power, patch centre and RMS width on the counter. `--verify` fails at 3% power per channel, 2 mm centre distance or 3 mm width difference, and requires the light stored in the first frame after each edit to match the eighth frame. For the white-counter shot it also compares the camera image, minus the empty-field image, against the reference at frames 1 and 8 and at the last frame that each series completed within `--frame-budget-ms`. That comparison fails at 5% mean luminance error.
 
 ```sh
 SOLARIK_CAUSTIC_CAPTURE="$PWD/target/focused-sun/final" SOLARIK_CAUSTIC_WIDTH=1920 SOLARIK_CAUSTIC_ALL_FRAMES=1 \
@@ -116,6 +116,20 @@ done
 ```
 
 [Measured results and limits](glass.md#focus-sunlight-through-the-glass).
+
+### Caustic bench
+
+`validation/caustic_cases.json` describes five cases: a lens at its focal distance, the same lens with a second glass object outside the view, the lens 0.34 m from the table, a glass ball 0.15 m above the table, and a red glass ball 0.1 m above it. `validation/caustic_lens.py` traces 16,777,216 rays per case through the exact shapes and writes power, centre, half-power radius, chromaticity and a 1 mm ring profile to `validation/caustic_reference.json`. It also saves each case's table irradiance to `target/caustic-reference-<case>.npy`.
+
+The ignored bench test renders each case three times offscreen: the full scene, the scene with the stored light removed, and the table without the glass. The first minus the second, divided by the mean of the third over the table, is the light that reached the table through the glass, in units of the open table's irradiance. The test fails when power is outside 0.9 to 1.1 times the reference, when the half-power radius is outside 1/1.5 to 1.5 times the reference, when the chromaticity differs by more than 0.02 in u′v′, or, for the three cases whose patch has no dark centre (the lens 0.34 m from the table and both balls), when any pixel of the patch is below 25% of the reference at its distance from the centre. Pixels near the edge of the body's shadow are excluded from the last test, because the direct light there is a random estimate in each frame.
+
+```sh
+uv run --no-project --with numpy python tools/reference-capture/validation/caustic_lens.py
+SOLARIK_CAUSTIC_CAPTURE="$PWD/target/caustic-bench" \
+  cargo test --release -p solarik-reference --bins caustic_bench -- --ignored --nocapture
+```
+
+`SOLARIK_CAUSTIC_CASE=ball-raised` renders one case. With `SOLARIK_CAUSTIC_CAPTURE` set, the test writes OpenEXR files for each case: `<case>-full`, `<case>-direct` (the stored light removed) and `<case>-focused` (the quotient above), and `<case>-dark`, the pixels that the patch test checked.
 
 ### Original kitchen capture
 

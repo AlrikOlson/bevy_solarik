@@ -24,6 +24,7 @@ import bevy_solarik::scene::brdf::evaluate_and_sample_brdf;
 import bevy_solarik::scene::brdf::evaluate_brdf_pdf;
 import bevy_solarik::scene::sampling::analytic_light_radiance_with_sun;
 @if(FOCUSED_SURFACES && !OPAQUE_TRANSPORT) import bevy_solarik::realtime::caustics::{focused_sunlight, has_focused_sunlight};
+@if(FOCUSED_SURFACES && !OPAQUE_TRANSPORT && FOCUSED_SCREEN) import bevy_solarik::realtime::caustic_screen::screen_focused_sunlight;
 @if(FOCUSED_SURFACES && !OPAQUE_TRANSPORT) import bevy_solarik::scene::brdf::evaluate_specular_brdf;
 import bevy_solarik::scene::sampling::random_emissive_light_solid_angle_pdf;
 import bevy_solarik::scene::sampling::power_heuristic;
@@ -66,7 +67,24 @@ fn shade_surface_path(initial: ResolvedRayHitFull, initial_wo: vec3<f32>, rng: p
 fn shade_surface_scattering(initial: ResolvedRayHitFull, initial_wo: vec3<f32>, rng: ptr<function, u32>) -> vec3<f32> {
     if has_zero_scattering(initial.material) { return vec3f(0.0); }
     let medium = medium_at(initial.world_position + initial_wo * RAY_T_MIN);
-    return scatter_in_medium(initial, initial_wo, medium, false, rng);
+    return focused_receiver_light(initial, initial_wo) + scatter_in_medium(initial, initial_wo, medium, false, rng);
+}
+
+// Focused sunlight that `hit` sends toward `wo`. The light field stores it,
+// so it does not depend on the path's random numbers: a caller that shades
+// one surface point with several paths adds it once.
+fn focused_receiver_light(hit: ResolvedRayHitFull, wo: vec3f) -> vec3f {
+@if(FOCUSED_SURFACES && !OPAQUE_TRANSPORT) {
+    if has_focused_sunlight() && hit.material.metallic < 1.0 {
+@if(FOCUSED_SCREEN) {
+        return screen_focused_sunlight(hit.world_position, hit.world_normal, wo, hit.material);
+}
+@if(!FOCUSED_SCREEN) {
+        return focused_sunlight(hit.world_position, hit.world_normal, wo, hit.material);
+}
+    }
+}
+    return vec3f(0.0);
 }
 
 fn scatter_in_medium(initial: ResolvedRayHitFull, initial_wo: vec3f, incident_medium: vec4f, first_direct_sampled: bool, rng: ptr<function, u32>) -> vec3f {
@@ -80,10 +98,8 @@ fn scatter_in_medium(initial: ResolvedRayHitFull, initial_wo: vec3f, incident_me
     var throughput = vec3(1.0);
     var radiance = vec3(0.0);
 @if(FOCUSED_SURFACES && !OPAQUE_TRANSPORT) {
+    // The caller adds the focused sunlight at `initial`; see `focused_receiver_light`.
     let focused_receiver = has_focused_sunlight() && initial.material.metallic < 1.0;
-    if focused_receiver {
-        radiance += focused_sunlight(initial.world_position, initial.world_normal, initial_wo, initial.material);
-    }
 }
 @if(PRIMARY_CANOPY_DIRECT_ONLY) {
     // Incomplete lighting ablation, enabled only on the debug primary consumer.
@@ -143,8 +159,9 @@ fn scatter_in_medium(initial: ResolvedRayHitFull, initial_wo: vec3f, incident_me
         var connects_to_field = focused_receiver && bounce == 0u && !next.is_delta;
         var directional_specular = vec3f(1.0);
         if connects_to_field {
-            // The field owns diffuse sunlight after a solid transmission; the
-            // same backward sample still owns its glossy lobe and local emitters.
+            // The field owns diffuse sunlight after a solid reflection or
+            // transmission; the same backward sample still owns its glossy lobe
+            // and local emitters.
             let specular = evaluate_specular_brdf(wo, wi, hit.world_normal, hit.material);
             directional_specular = saturate(specular / max(next.throughput * next.solid_angle_pdf, vec3f(1e-12)));
         }
@@ -173,7 +190,7 @@ fn scatter_in_medium(initial: ResolvedRayHitFull, initial_wo: vec3f, incident_me
                 let position = origin + wi * ray.t;
                 let branch = sample_solid(ray, position, wi, medium, rand_f(rng));
 @if(FOCUSED_SURFACES) {
-                if connects_to_field && branch.transmitted { sun_weight = directional_specular; }
+                if connects_to_field { sun_weight = directional_specular; }
 }
                 throughput *= branch.weight;
                 medium = branch.medium;

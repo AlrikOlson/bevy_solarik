@@ -3,6 +3,9 @@
 Install mitsuba, numpy, and run with the directory emitted by sunlight_follows_the_water_glass.
 This oracle constructs one physical surface per interface from the exported triangle meshes.
 It uses a fixed launch plane, double-precision Fresnel transport and two independent seeds.
+Like the renderer, it bends light with the interpolated vertex normals of the glass and water,
+uses the face normal where the interpolated normal would send a branch to the wrong side of the
+face, and deposits light on the counter after any contact with glass or water.
 """
 
 import argparse
@@ -19,7 +22,7 @@ LUMA = np.array([0.2126, 0.7152, 0.0722])
 
 def geometry(pose, contact_gap):
     objects = {o["name"]: o for o in pose["objects"]}
-    vertices, faces, kinds = [], [], []
+    vertices, normals, faces, kinds = [], [], [], []
     media, extinction = [1.0], [np.zeros(3)]
     for name in ("Tumbler", "Water"):
         m = objects[name]
@@ -33,6 +36,9 @@ def geometry(pose, contact_gap):
         local = np.array(obj["positions"])
         matrix = np.array(obj["world_from_local"])
         verts = local @ matrix[:3, :3] + matrix[3, :3]
+        # Normals transform with the inverse transpose of the linear part.
+        norms = np.array(obj["normals"]) @ np.linalg.inv(matrix[:3, :3]).T
+        norms /= np.linalg.norm(norms, axis=1)[:, None]
         if name == "Stone counter":
             # Give the two coincident triangle sets an unambiguous limiting order.
             verts[:, 1] -= contact_gap
@@ -50,13 +56,15 @@ def geometry(pose, contact_gap):
             tris = tris[(np.abs(verts[:, 1] - top) < 1e-6)[tris].all(axis=1)]
             kind = np.full(len(tris), FREE_WATER)
         vertices.append(verts)
+        normals.append(norms)
         faces.append(tris + offset)
         kinds.append(kind)
         offset += len(verts)
     vertices, faces = np.vstack(vertices), np.vstack(faces)
-    mesh = mi.Mesh("posed kitchen", len(vertices), len(faces), has_vertex_normals=False)
+    mesh = mi.Mesh("posed kitchen", len(vertices), len(faces), has_vertex_normals=True)
     params = mi.traverse(mesh)
     params["vertex_positions"] = vertices.astype(np.float32).ravel()
+    params["vertex_normals"] = np.vstack(normals).astype(np.float32).ravel()
     params["faces"] = faces.astype(np.uint32).ravel()
     params.update()
     scene = mi.load_dict({"type": "scene", "geometry": mesh})
@@ -73,6 +81,17 @@ def geometry(pose, contact_gap):
 
 def dot(a, b):
     return np.einsum("...i,...i->...", a, b)
+
+
+def refract(direction, normal, eta):
+    """Transmitted directions, the squared sine of the transmitted angle and the Fresnel reflectance."""
+    ci = -dot(normal, direction)
+    st2 = eta**2 * np.maximum(0, 1 - ci**2)
+    ct = np.sqrt(np.maximum(0, 1 - st2))
+    rs = (eta * ci - ct) / np.maximum(eta * ci + ct, 1e-15)
+    rp = (ci - eta * ct) / np.maximum(ci + eta * ct, 1e-15)
+    transmitted = eta[:, None] * direction + (eta * ci - ct)[:, None] * normal
+    return transmitted, st2, np.where(st2 < 1, 0.5 * (rs**2 + rp**2), 1.0)
 
 
 def trace(pose, light, samples, seed, contact_gap):
@@ -107,7 +126,7 @@ def trace(pose, light, samples, seed, contact_gap):
         )
         origin = center + uv[:, :1] * axis + uv[:, 1:] * other - distance * direction
         medium = np.full(count, AIR)
-        crossed = np.zeros(count, dtype=bool)
+        touched = np.zeros(count, dtype=bool)
         power = (light["illuminance"] * area / samples * cosine)[:, None] * np.asarray(
             light.get("color_rgb", [1.0, 1.0, 1.0])
         )
@@ -118,20 +137,21 @@ def trace(pose, light, samples, seed, contact_gap):
             if not valid.any():
                 break
             p, n = np.asarray(hit.p).T[valid], np.asarray(hit.n).T[valid]
+            shading = np.asarray(hit.sh_frame.n).T[valid]
             tag = kinds[np.asarray(hit.prim_index)[valid]]
-            direction, medium, crossed = direction[valid], medium[valid], crossed[valid]
+            direction, medium, touched = direction[valid], medium[valid], touched[valid]
             power = power[valid] * np.exp(
                 -absorption[medium] * np.linalg.norm(p - origin[valid], axis=1)[:, None]
             )
-            landed = (tag == COUNTER) & crossed & (np.abs(p[:, 1] + contact_gap) < 2e-6)
+            landed = (tag == COUNTER) & touched & (np.abs(p[:, 1] + contact_gap) < 2e-6)
             if landed.any():
                 positions.append(p[landed])
                 powers.append(power[landed])
             keep = tag >= OUTER_GLASS
             if not keep.any():
                 break
-            p, n, tag, direction, medium, crossed, power = [
-                v[keep] for v in (p, n, tag, direction, medium, crossed, power)
+            p, n, shading, tag, direction, medium, power = [
+                v[keep] for v in (p, n, shading, tag, direction, medium, power)
             ]
             entering = dot(n, direction) < 0
             inside = np.where(tag == FREE_WATER, WATER, GLASS)
@@ -139,55 +159,69 @@ def trace(pose, light, samples, seed, contact_gap):
                 (tag == INNER_GLASS) & (p[:, 1] <= waterline + 1e-7), WATER, AIR
             )
             dest = np.where(entering, inside, outside)
-            n = np.where(entering[:, None], n, -n)
-            ci = -dot(n, direction)
+            # The face normal on the incident side, and the interpolated normal on its side.
+            face = np.where(entering[:, None], n, -n)
+            smooth = np.where((dot(shading, face) >= 0)[:, None], shading, -shading)
             eta = iors[medium] / iors[dest]
-            st2 = eta**2 * np.maximum(0, 1 - ci**2)
-            ct = np.sqrt(np.maximum(0, 1 - st2))
-            rs = (eta * ci - ct) / np.maximum(eta * ci + ct, 1e-15)
-            rp = (ci - eta * ct) / np.maximum(ci + eta * ct, 1e-15)
-            transmit = (st2 < 1) & (rng.random(len(p)) >= 0.5 * (rs**2 + rp**2))
-            transmitted_dir = eta[:, None] * direction + (eta * ci - ct)[:, None] * n
-            reflected_dir = direction + (2 * ci)[:, None] * n
-            direction = np.where(transmit[:, None], transmitted_dir, reflected_dir)
+            transmitted, st2, fresnel = refract(direction, smooth, eta)
+            reflected = direction - (2 * dot(smooth, direction))[:, None] * smooth
+            usable = (
+                (dot(direction, smooth) < 0)
+                & (dot(reflected, face) > 0)
+                & ~((st2 < 1) & (dot(transmitted, face) >= 0))
+            )
+            normal = np.where(usable[:, None], smooth, face)
+            transmitted, st2, fresnel = refract(direction, normal, eta)
+            transmit = (st2 < 1) & (rng.random(len(p)) >= fresnel)
+            reflected = direction - (2 * dot(normal, direction))[:, None] * normal
+            direction = np.where(transmit[:, None], transmitted, reflected)
             direction /= np.linalg.norm(direction, axis=1)[:, None]
             medium = np.where(transmit, dest, medium)
-            crossed |= transmit
-            origin = p + direction * 5e-7
+            touched = np.ones(len(p), dtype=bool)
+            # Offset along the face normal, to the side the new direction leaves on.
+            side = np.where((dot(direction, face) >= 0)[:, None], face, -face)
+            origin = p + side * 5e-7
     if not positions:
         return np.empty((0, 3)), np.empty((0, 3))
     return np.vstack(positions), np.vstack(powers)
 
 
+# Layout of the stored light written by caustic_trace.wesl: one header word, then a record
+# count and an end index for each of 65,536 hash buckets, padded to 16 bytes, then the
+# records sorted by bucket, 48 bytes each.
+BUCKETS = 65536
+HEAD_BYTES = (4 + 2 * BUCKETS * 4 + 15) // 16 * 16
+
+
 def game_packets(path):
+    """Records on the counter: footprint centres, powers and footprint variances along x and z."""
     data = path.read_bytes()
-    heads = np.frombuffer(data, "<u4", 32768, offset=4)
-    packet = np.frombuffer(data, "<u4", offset=16 + heads.nbytes).reshape(-1, 8)
-    links = heads[heads != 0]
-    live = []
-    while len(links):
-        live.extend(links - 1)
-        links = packet[links - 1, 3] & 0x00FFFFFF
-        links = links[links != 0]
-    assert len(set(live)) == len(live) <= len(packet)
-    a = packet[np.asarray(live, dtype=int)].view("<f4")
-    a = a[np.abs(a[:, 1]) < 1e-5]
-    return a[:, :3], a[:, 4:7]
+    count = int(np.frombuffer(data, "<u4", BUCKETS, offset=4).sum(dtype=np.uint64))
+    records = np.frombuffer(data, "<f4", count * 12, offset=HEAD_BYTES).reshape(count, 12)
+    records = records[np.abs(records[:, 1]) < 1e-5]
+    # Words 3 and 7 hold integers; only the float words are widened.
+    position, power, q = (records[:, k : k + 3].astype(np.float64) for k in (0, 4, 8))
+    # Inverse covariance (xx, xy, yy) in the tangent basis of the face normal. For an
+    # upward face the tangent axes are world x and -z.
+    determinant = q[:, 0] * q[:, 2] - q[:, 1] ** 2
+    variance = np.stack((q[:, 2], q[:, 0]), axis=1) / determinant[:, None]
+    return position, power, variance
 
 
-def metrics(positions, flux):
+def metrics(positions, flux, variance=None):
+    """Power, power-weighted centre and RMS width along x and z. `variance` adds the spread of
+    each record's footprint around its centre."""
     if not len(positions):
         return {"flux_rgb": [0, 0, 0], "packets": 0}
     weight = flux @ LUMA
     xy = positions[:, [0, 2]]
     center = np.average(xy, axis=0, weights=weight)
+    spread = (xy - center) ** 2 + (0 if variance is None else variance)
     return {
         "flux_rgb": flux.sum(axis=0, dtype=np.float64).tolist(),
         "packets": len(flux),
         "centroid_m": center.tolist(),
-        "rms_width_m": np.sqrt(
-            np.average((xy - center) ** 2, axis=0, weights=weight)
-        ).tolist(),
+        "rms_width_m": np.sqrt(np.average(spread, axis=0, weights=weight)).tolist(),
     }
 
 
@@ -369,15 +403,17 @@ def main():
         pose = json.loads((args.game / (shot + ".json")).read_text())
         light = json.loads((args.game / (shot + "-light.json")).read_text())
         a, b = trace(pose, light, args.samples, args.seed, args.contact_gap)
-        x, y = game_packets(args.game / (shot + ".photons"))
+        x, y, v = game_packets(args.game / (shot + ".photons"))
         cup = next(o for o in pose["objects"] if o["name"] == "Tumbler")
         center = np.array(cup["world_from_local"])[3, [0, 2]]
         values = {}
-        for label, pos, power in (("reference", a, b), ("game", x, y)):
+        for label, pos, power, var in (("reference", a, b, None), ("game", x, y, v)):
             outside = np.linalg.norm(pos[:, [0, 2]] - center, axis=1) > 0.045
             values[label] = {
-                "upper_counter": metrics(pos, power),
-                "outside_glass_base": metrics(pos[outside], power[outside]),
+                "upper_counter": metrics(pos, power, var),
+                "outside_glass_base": metrics(
+                    pos[outside], power[outside], None if var is None else var[outside]
+                ),
             }
         if shot == "diffuse" and args.empty is not None:
             values["camera"] = image_comparison(
@@ -393,8 +429,8 @@ def main():
                 args.frame_budget_ms,
             )
         if args.verify:
-            first_pos, first_flux = game_packets(args.game / (shot + "-first.photons"))
-            verify(shot, values, metrics(first_pos, first_flux))
+            first = game_packets(args.game / (shot + "-first.photons"))
+            verify(shot, values, metrics(*first))
         values.update(
             mitsuba=mi.__version__,
             seed=args.seed,

@@ -96,6 +96,7 @@ impl Plugin for SolarikLightingPlugin {
     fn build(&self, app: &mut App) {
         load_shader_library!(app, "camera_visibility.wesl");
         load_shader_library!(app, "caustics.wesl");
+        load_shader_library!(app, "caustic_screen.wesl");
         embedded_asset!(app, "caustic_trace.wesl");
         embedded_asset!(app, "caustic_resolve.wesl");
         embedded_asset!(app, "subsurface_light.wesl");

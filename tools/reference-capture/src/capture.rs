@@ -55,6 +55,9 @@ impl Mode {
 mod caustics_tests;
 
 #[cfg(test)]
+#[path = "caustic_bench_tests.rs"]
+mod caustic_bench_tests;
+#[cfg(test)]
 #[path = "shader_compile_tests.rs"]
 mod shader_compile_tests;
 

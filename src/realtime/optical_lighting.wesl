@@ -17,7 +17,8 @@ fn select_proposal_tile(group: vec2u) {
 
 // The light proposal owns direct scattering at the first hidden surface.
 // Resample unoccluded candidates before spending one shadow connection, then
-// continue ordinary transport with the matching BSDF-hit MIS density.
+// continue ordinary transport with the matching BSDF-hit MIS density. Callers
+// average several samples, so they add `focused_receiver_light` once.
 fn shade_optical_endpoint(hit: ResolvedRayHitFull, wo: vec3f, medium: vec4f, rng: ptr<function, u32>) -> vec3f {
     var direct = vec3f(0.0);
     if has_continuous_scattering(hit.material) {

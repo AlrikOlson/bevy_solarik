@@ -7,7 +7,7 @@ The linked files are 1280 × 720 WebM copies. Record a video again to get the 19
 | Video | Length | Median frame time | 99th percentile |
 | --- | --- | --- | --- |
 | [Marble bust](#marble-bust-and-candles) | 8 s | 11.36 ms | 19.77 ms |
-| [Sunlit glass](#sunlight-through-a-lens-wine-bottles-and-a-glass-ball) | 10 s | 43.13 ms | 51.62 ms |
+| [Sunlit glass](#sunlight-through-a-lens-wine-bottles-and-a-glass-ball) | 10 s | 43.99 ms | 50.66 ms |
 | [Chess focus pull](#chess-set-with-a-focus-pull) | 10 s | 22.21 ms | 23.90 ms |
 | [Smoke](#candles-and-a-moving-spotlight-in-smoke) | 10 s | 13.65 ms | 18.22 ms |
 
@@ -23,13 +23,13 @@ Models: [Marble Bust 01](https://polyhaven.com/a/marble_bust_01) by Rico Cillier
 
 ## Sunlight through a lens, wine bottles and a glass ball
 
-The sun is 32° above the horizon, behind the objects, so the shadows fall toward the camera. The distance from a magnifying glass to its light patch, measured along the sunlight, goes from 340 mm to 179 mm and back to 224 mm, and a glass ball moves 0.2 m across the table. Both focus sunlight onto the wood (caustics). Wine and glass absorb light by colour as it travels through them.
+The sun is 32° above the horizon, behind the objects, so the shadows fall toward the camera. The distance from a magnifying glass to its light patch, measured along the sunlight, goes from 340 mm to 179 mm and back to 224 mm, and a glass ball moves 0.2 m across the table. Both focus sunlight onto the wood (caustics). The faces of this lens model are half-ellipsoids, not parts of a sphere: the centre of the lens has a focal length of 429 mm and the steeper outer part focuses closer. The patch is therefore smallest at the start, 340 mm from the table. At 0, 2, 4 and 10 s the position and size of the patch match a trace of the two faces. Wine and glass absorb light by colour as it travels through them.
 
 ![Four wine bottles, a magnifying glass and a glass ball on a wooden table, with long shadows and patches of focused sunlight](images/showcase/sunlit-glass.jpg)
 
 [Watch the video (WebM, 0.9 MB)](videos/sunlit-glass-720p.webm)
 
-This video also shows three faults that are open in the plan. At its focal distance of 179 mm the lens should focus the sun into a spot 1.7 mm across, but it gives a glow several centimetres wide. The area inside the lens shadow is darker than the open table, so light is lost on the way through the lens. The bottle shadows are almost black, although the red and white wine pass part of the light. The frame time of 43 ms is 2.6 times the 16.7 ms that 60 frames per second allows.
+This video also shows faults that are open in the plan. The light that passes through the steep outer part of the lens shows as separate radial streaks in the lens shadow, where the trace of the lens faces spreads it evenly. The bottle shadows are almost black, although the red and white wine pass part of the light. The frame time of 44 ms is 2.6 times the 16.7 ms that 60 frames per second allows.
 
 Models: [Magnifying Glass 01](https://polyhaven.com/a/magnifying_glass_01) by Nazar Borodavka, [Wine Bottles 01](https://polyhaven.com/a/wine_bottles_01) by Rico Cilliers and Jurita Burger, and [Wooden Table 02](https://polyhaven.com/a/wooden_table_02) by Serhii Khromov, all CC0.
 

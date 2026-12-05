@@ -4,6 +4,7 @@ import bevy_solarik::scene::solid_boundary::medium_at;
 import bevy_solarik::realtime::gbuffer_utils::{pixel_angle, lighting_sample_count};
 import bevy_solarik::realtime::optical_denoise::{CameraTerminals, OpticalTerminal, OpticalReceiver, share_terminals, filtered_receiver, receiver_weight};
 import bevy_solarik::realtime::optical_lighting::{shade_optical_endpoint, shade_shared_endpoint, select_proposal_tile};
+import bevy_solarik::realtime::surface_path::focused_receiver_light;
 import bevy_solarik::realtime::primary_glass::{measure_camera_ray, publish_camera_pixel};
 import bevy_solarik::realtime::realtime_bindings::{view, view_output, attachment_pixel, constants};
 import bevy_solarik::scene::scene_hit::scene_triangle;
@@ -301,14 +302,15 @@ fn measure(local: vec2u, layer: u32, slot: u32, guide: OpticalReceiver, count: u
     let ray = scene_triangle(0.0, slot - 1u, triangle.x, bitcast<vec2f>(triangle.yz), footprint.w != 0u);
     let surface = resolve_ray_hit_filtered(ray, -guide.outgoing, bitcast<vec2f>(footprint.yz));
     var rng = triangle.w;
+    let focused = focused_receiver_light(surface, guide.outgoing);
     if count > 1u && stride() > 1u {
-        return shade_shared_endpoint(surface, guide.outgoing, medium, count, &rng);
+        return focused + shade_shared_endpoint(surface, guide.outgoing, medium, count, &rng);
     }
     var sum = vec3f(0.0);
     for (var i = 0u; i < count; i++) {
         sum += shade_optical_endpoint(surface, guide.outgoing, medium, &rng);
     }
-    return sum / f32(count);
+    return focused + sum / f32(count);
 }
 
 // The rotating anchor is chosen before any radiance is observed and remains

@@ -4,6 +4,8 @@ use bevy_ecs::world::World;
 use bevy_render::render_resource::Buffer;
 
 /// Reference ablation that empties the light-side estimate in an otherwise identical game frame.
+/// The field stays marked as present, so camera paths still leave sunlight that
+/// glass reflected or refracted to the field and the frame holds direct light only.
 #[derive(bevy_ecs::resource::Resource)]
 pub struct EmptyCausticField;
 

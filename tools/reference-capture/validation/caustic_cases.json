@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "description": "Sunlight focused by a glass lens or ball onto a white diffuse table. Read by the capture tool (scene/caustic_bench.rs) and by caustic_lens.py, which writes reference results to caustic_reference.json. Lengths are metres, angles degrees, colours linear Rec.709. The table top is the plane y = 0. Each body's centre lies 'distance_m' from the origin along the direction to the sun; a lens axis points at the sun. A companion body stands outside the camera view and the measured window; it changes no light in the window but enlarges the region that holds glass. Cases marked continuous must give every pixel of the patch, the rings whose reference luminance is at least 25% of the largest ring's, at least 25% of the reference luminance at its distance from the centroid.",
+  "dimensions": [512, 512],
+  "vertical_fov_degrees": 30.0,
+  "camera_distance_m": 0.45,
+  "camera_elevation_degrees": 30.0,
+  "sun": { "elevation_degrees": 80.0, "azimuth_degrees": 0.0, "angular_diameter_rad": 0.0093, "illuminance_lux": 10.0 },
+  "table": { "base_color": [0.8, 0.8, 0.8], "size_m": [3.0, 0.02, 3.0] },
+  "measure": { "bin_m": 0.0005, "half_window_m": 0.09 },
+  "bodies": {
+    "lens": { "shape": "lens", "aperture_radius_m": 0.065, "curvature_radius_m": 0.2, "edge_thickness_m": 0.002, "ior": 1.52 },
+    "ball": { "shape": "sphere", "radius_m": 0.025, "ior": 1.5 },
+    "red ball": { "shape": "sphere", "radius_m": 0.025, "ior": 1.5, "attenuation_color": [0.9, 0.35, 0.3], "attenuation_distance_m": 0.03 }
+  },
+  "cases": [
+    { "name": "lens-focus", "body": "lens", "distance_m": 0.2 },
+    { "name": "lens-crowded", "body": "lens", "distance_m": 0.2, "companion": { "body": "ball", "position_m": [0.6, 0.1, -0.6] } },
+    { "name": "lens-defocus", "body": "lens", "distance_m": 0.34, "continuous": true },
+    { "name": "ball-raised", "body": "ball", "distance_m": 0.15, "continuous": true },
+    { "name": "ball-red", "body": "red ball", "distance_m": 0.1, "continuous": true }
+  ]
+}

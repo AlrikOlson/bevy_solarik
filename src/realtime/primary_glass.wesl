@@ -35,6 +35,7 @@ import bevy_solarik::scene::raytracing_scene_bindings::ray_max_distance;
 import bevy_solarik::realtime::specular_gi::trace_glossy_path;
 import bevy_solarik::realtime::surface_path::shade_surface_path;
 import bevy_solarik::realtime::optical_lighting::{shade_optical_endpoint, select_proposal_tile};
+import bevy_solarik::realtime::surface_path::focused_receiver_light;
 import bevy_solarik::realtime::realtime_bindings::view_output;
 import bevy_solarik::realtime::realtime_bindings::depth_buffer;
 import bevy_solarik::realtime::realtime_bindings::view;
@@ -93,7 +94,7 @@ fn measure_scattering(terminal: OpticalTerminal, count: u32) -> vec3f {
     for (var i = 0u; i < count; i++) {
         sum += shade_optical_endpoint(terminal.surface, terminal.receiver.outgoing, terminal.medium, &rng);
     }
-    return sum / f32(count);
+    return focused_receiver_light(terminal.surface, terminal.receiver.outgoing) + sum / f32(count);
 }
 
 fn measure_camera_ray(pixel: vec2u, reconstruct: bool, endpoints: ptr<function, CameraTerminals>) -> vec4f {
@@ -347,7 +348,7 @@ fn follow_interfaces(pixel_id: vec2u, initial_origin: vec3f, initial_direction: 
                         return vec4f(radiance + transmission * emitted, has_glass);
                     }
                 }
-                let scattered = shade_optical_endpoint(hidden, -direction, medium, rng);
+                let scattered = focused_receiver_light(hidden, -direction) + shade_optical_endpoint(hidden, -direction, medium, rng);
                 return vec4f(radiance + transmission * (emitted + scattered), has_glass);
 }
             }
@@ -387,7 +388,7 @@ fn follow_interfaces(pixel_id: vec2u, initial_origin: vec3f, initial_direction: 
                 if mass > 0.0 {
                     (*reflection).mass += mass;
                     if rand_f(rng) * (*reflection).mass < mass {
-                        (*reflection).origin = boundary_offset(scatter_position, boundary.normal, reflected);
+                        (*reflection).origin = boundary_offset(scatter_position, boundary.face, reflected);
                         (*reflection).direction = reflected;
                         (*reflection).medium = medium;
                         (*reflection).weight = weight / mass;
@@ -417,7 +418,7 @@ fn follow_interfaces(pixel_id: vec2u, initial_origin: vec3f, initial_direction: 
                 transmission *= optics.radiance_scale;
                 medium = boundary.destination;
             }
-            origin = boundary_offset(scatter_position, boundary.normal, direction);
+            origin = boundary_offset(scatter_position, boundary.face, direction);
             minimum = 0.0;
             follows_raster = false;
             continue;

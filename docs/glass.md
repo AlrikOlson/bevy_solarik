@@ -38,11 +38,11 @@ The kitchen uses smooth glass and water. The camera reconstructs noisy lighting 
 
 ## Focus sunlight through the glass
 
-Add a `DirectionalLight` with a `SunDisk` to a scene that has a solid glass or water mesh. Each frame, Solarik traces 65,536 paths from the sun disk through the solid boundaries. It adds the power that each path carries to the first opaque, non-metallic surface it reaches after a refraction. This light does not depend on the camera. In the counter view below, the glass is outside the frame and the counter still receives the focused light.
+Add a `DirectionalLight` with a `SunDisk` to a scene that has a solid glass or water mesh. Each frame, Solarik sends a 256 × 256 grid of paths along the centre of the sun disk through the solid boundaries. A path stores its power on the first opaque, non-metallic surface that it reaches after glass or water has refracted or reflected it. This light does not depend on the camera.
 
-![The kitchen frame without and with focused sunlight, and the counter beside the glass compared with an independent mesh trace](images/guides/kitchen-caustics.png)
+![The kitchen frame without and with focused sunlight, the lit counter beside a Mitsuba trace, and a lens spot beside an independent light trace](images/guides/kitchen-caustics.png)
 
-The top row shows the 1080p kitchen frame. The left panel has the focused light disabled and the right panel has it enabled. The bottom row shows the counter next to the glass, with the glass outside the camera frame. Solarik is on the left. Mitsuba 3.9.1 traced 4,194,304 rays through the same exported triangles for the right panel.
+The top row shows the 1080p kitchen frame with the focused light removed and with it added. The middle row shows the white counter under the 0.18 rad sun disk through the fixed counter camera, in the 48 × 27 cells that the flux check compares: Solarik on the left and the mean of two Mitsuba seeds on the right. Solarik's dark band is wider than Mitsuba's; this is the wide-disk limit listed below. The bottom row shows the light on the table under a lens 0.2 m above it, with a glass ball outside the view, on a logarithmic scale: Solarik on the left and the bench's light trace on the right.
 
 ```rust
 use bevy::{light::SunDisk, prelude::*};
@@ -65,21 +65,49 @@ fn add_sun(mut commands: Commands) {
 
 The total power of the light does not change with the disk size. In the kitchen example, **B** moves an opaque shutter into the sunlight, **S** switches the disk between 0.025 and 0.18 radians and **C** switches to the fixed counter camera.
 
-| Measurement, seeds 17 and 811 | Largest difference from Mitsuba |
-| --- | ---: |
-| Power on the counter, per RGB channel, eight lit shots | 1.3% |
-| Centre of the patch | 0.86 mm |
-| RMS width of the patch along either counter axis | 1.8 mm |
-| Mean luminance of a white counter in the 1080p camera image | −1.3% |
-| Per-pixel luminance L1 of that image | 9.8% |
+### How the stored light becomes an image
 
-The game applies these edits in order and each edit stays in place for the later shots. The eight lit shots are: the first pose; the glass moved 1.8 cm along the counter with a 12.7% taller water column; the shutter closed and opened again; the 0.18 rad disk; a green counter; a white counter with roughness 1 and zero specular reflectance; glass and water with an IOR of 1 and no absorption; and a sun disk of zero width. With the shutter closed, this path adds zero light to every pixel. On an Apple M5 Max at 1080p the complete kitchen frame measured 12.18 ms median and 14.83 ms p99 with focused light and 9.11 ms median without it. The light field uses 2,228,240 bytes of GPU memory. Blender Cycles 5.3.0 Beta took 161 ms for one sample per pixel of the same 1080p frame on the same GPU. [Capture and comparison commands](reference-capture.md#focused-sunlight).
+- **Footprints.** Each stored record spreads its power over a Gaussian on the receiving surface. The axes and widths of the Gaussian come from the offsets to the records of the neighbouring launched paths that met the same surfaces. Where the glass converges the light the Gaussian is narrow, and where the light diverges it is wide. The sun disk widens it by the distance from the last glass surface times the angular radius of the disk.
+- **Reflection and refraction.** Where a surface reflects at least 2% of the launched power, the path splits into a reflected and a transmitted branch, each with its Fresnel share of the power. At other surfaces the path chooses one branch at random, with the Fresnel reflectance as the probability of reflection. Light bends at the interpolated vertex normals, as it does for camera rays.
+- **Merged records.** A block of up to 16 × 16 neighbouring paths that met the same surfaces becomes one record when the sun-disk blur already covers their spacing or when their light is dim. The merged record carries the sum of their power.
+- **Screen pyramid.** Each record adds its Gaussian to one level of a 12-level screen pyramid, where level m holds one value per 2<sup>m</sup> × 2<sup>m</sup> pixels. A record uses the level at which the standard deviation along the narrow axis of its projected Gaussian is 1 to 2 values, and widens the Gaussian by half a value. A round Gaussian then writes 35 to 120 values at any size; a long one moves to a coarser level if it would write more than 2,048. A pass then adds each level into the next finer one, from the coarsest level down to the pixels. Glass, foliage and reflection passes read the same pyramid at a pixel that shows the surface they shade. At other points they add the records that reach the point.
+
+### Caustic bench
+
+`validation/caustic_lens.py` traces 16,777,216 rays per case through the exact lens and sphere shapes in NumPy and writes the light on the table to `validation/caustic_reference.json`. The bench test renders each case and subtracts a render with the stored light removed. The sun is 80° above the table, with the real sun's 0.0093 rad disk. Half-power radius is the radius of the circle around the centre of the light that holds half its power.
+
+| Case | Power, Solarik / reference | Half-power radius, Solarik / reference |
+| --- | ---: | ---: |
+| Lens at its focal distance | +0.0% | 4.55 / 4.51 mm |
+| Same lens, second glass object outside the view | −0.0% | 4.51 / 4.51 mm |
+| Lens 0.34 m from the table | −0.0% | 40.49 / 40.49 mm |
+| Glass ball 0.15 m above the table | −2.0% | 51.21 / 51.57 mm |
+| Red glass ball 0.1 m above the table | −1.4% | 39.79 / 40.72 mm |
+
+The red ball's light has the chromaticity u′v′ (0.2861, 0.4952) against (0.2836, 0.4944) in the reference. With the method of the previous version, the second glass object widened the lens spot to 2.25 times the reference radius, and 51% of the raised ball's patch was dark.
+
+### Kitchen
+
+| Measurement against Mitsuba, seeds 17 and 811 | Largest difference |
+| --- | ---: |
+| Power on the counter, per RGB channel, eight lit shots | 2.3% |
+| Centre of the patch | 0.87 mm |
+| RMS width of the patch along either counter axis | 2.1 mm |
+| Mean luminance of a white counter in the 1080p camera image | −2.1% |
+| Per-pixel luminance L1 of that image | 21.4% |
+
+The game applies these edits in order and each edit stays in place for the later shots. The eight lit shots are: the first pose; the glass moved 1.8 cm along the counter with a 12.7% taller water column; the shutter closed and opened again; the 0.18 rad disk; a green counter; a white counter with roughness 1 and zero specular reflectance; glass and water with an IOR of 1 and no absorption; and a sun disk of zero width. With the shutter closed, this path adds zero light to every pixel. The two Mitsuba seeds differ from each other by 11.6% per-pixel L1, so about 8% of the 21.4% is noise in the reference.
+
+On an Apple M5 Max at 1080p the complete kitchen frame measured 16.8–17.6 ms median in the first pose and 10.0–11.1 ms in the counter views. The previous version measured 13.5 ms and 11.1–11.8 ms in the same shots. The stored light uses 23,330,832 bytes of GPU memory. Each view adds a screen pyramid of 33,178,824 bytes at 1920 × 1080. [Capture and comparison commands](reference-capture.md#focused-sunlight).
 
 ### Limits
 
 - Only directional lights send paths through the glass. Point and spot lights do not produce a focused patch.
 - The 65,536 paths start on a plane that covers the bounding box of all solid glass and water in the scene. Two glasses far apart share the same paths, so each receives fewer.
-- The reconstruction radius is 1/64 of the diagonal of that bounding box near the glass and up to three times larger farther away. A feature smaller than that radius is spread out.
+- Paths travel along the centre of the sun disk, and the disk only widens each Gaussian. For a disk much larger than the sun this misplaces light: with the kitchen's 0.18 rad disk the white-counter image differs from Mitsuba by 21.4% per-pixel L1.
+- Light bends at the interpolated vertex normals. A flat face that shares its edge vertices with a side wall gets tilted normals and bends light like a lens. Give each sharp edge separate vertices.
+- A path that has no neighbour on the same surfaces uses a Gaussian of twice the launch spacing. Far from the glass these records show as separate dots.
+- A point that no pixel of the camera image shows, such as the room reflected in the glass, adds the records that reach it. This costs about 2.2 ms in the first kitchen pose and 4.3 ms in the wide view.
 - A fully metallic surface does not receive this light, and a path ends there, so a mirror does not reflect the focused light onward. Light that passes only through thin panes is not focused.
 
 ## Put a tinted window in a scene

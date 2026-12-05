@@ -3,7 +3,7 @@ import bevy_solarik::scene::dielectric::{medium_key, dielectric_interface};
 import bevy_solarik::realtime::gbuffer_utils::reconstruct_world_position;
 import bevy_solarik::realtime::realtime_bindings::{view, attachment_pixel, depth_buffer, constants};
 import bevy_solarik::scene::raytracing_scene_bindings::{sky_light, RAY_T_MIN, MATERIAL_FLAG_SOLID_DIELECTRIC, ray_max_distance, trace_glass_ray, scene_hit_material};
-import bevy_solarik::scene::solid_boundary::{may_hit_primary_glass, scene_has_solid_media, medium_at, outward_normal, far_side_body, body_medium, OUTSIDE, SolidBoundary, solid_boundary};
+import bevy_solarik::scene::solid_boundary::{may_hit_primary_glass, scene_has_solid_media, medium_at, outward_normal, far_side_body, body_medium, OUTSIDE, SolidBoundary, solid_boundary, interface_boundary};
 import bevy_solarik::scene::scene_hit::{SceneHit, scene_triangle, scene_miss, scene_hit_is_triangle};
 
 struct CameraRay {
@@ -97,7 +97,7 @@ fn camera_boundary(pixel: vec2u, ray: SceneHit, point: vec3f, direction: vec3f, 
     var body = OUTSIDE;
     if code >= 2u { body = u32(sky_light.solid_bodies[code - 2u].lower.w); }
     let destination = body_medium(body);
-    return SolidBoundary(normal, destination, dielectric_interface(direction, normal, incident.w, destination.w));
+    return interface_boundary(ray, direction, normal, incident, destination);
 }
 
 // Full-coverage triangle scenes only. A closer opaque face can hide a dielectric
