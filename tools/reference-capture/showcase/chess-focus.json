@@ -1,0 +1,263 @@
+{
+  "title": "A chess set in low sunlight with a focus pull",
+  "features": [
+    "Depth of field from a physical aperture, with the focus moving from the nearest pieces to the far king",
+    "Sunlight refracted through the glass pawn tops (caustics)",
+    "Ray-traced sun shadows across the board and sky light"
+  ],
+  "seconds": 10,
+  "still_seconds": 1.5,
+  "assets": [
+    {
+      "id": "ABeautifulGame",
+      "name": "A Beautiful Game",
+      "author": "Moeen and Mujtaba Sayed, \u00a9 2020 Academy Software Foundation; glTF conversion by Ed Mackey",
+      "licence": "CC-BY-4.0",
+      "source": "https://github.com/KhronosGroup/glTF-Sample-Assets/tree/e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea/Models/ABeautifulGame",
+      "entry": "ABeautifulGame.glb",
+      "files": [
+        {
+          "path": "ABeautifulGame.glb",
+          "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea/Models/ABeautifulGame/glTF-Binary/ABeautifulGame.glb",
+          "sha256": "bd7133b4b322aae97c589b8839dae8155ad2546acb35ae32a127e722a959d007"
+        }
+      ]
+    },
+    {
+      "id": "wooden_table_02",
+      "name": "Wooden Table 02",
+      "author": "Serhii Khromov",
+      "licence": "CC0-1.0",
+      "source": "https://polyhaven.com/a/wooden_table_02",
+      "entry": "wooden_table_02.gltf",
+      "files": [
+        {
+          "path": "wooden_table_02.gltf",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/wooden_table_02/wooden_table_02_2k.gltf",
+          "sha256": "5c7551f78030d5c78a525ebd488e1c1db249a4f627591add1f741aa0c43742ac"
+        },
+        {
+          "path": "wooden_table_02.bin",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/wooden_table_02/wooden_table_02.bin",
+          "sha256": "52ed7cc67b3aa403375cf9bd18050e8cc21bcced6532a0183c1a733f0965df6d"
+        },
+        {
+          "path": "textures/wooden_table_02_nor_gl_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wooden_table_02/wooden_table_02_nor_gl_2k.jpg",
+          "sha256": "be892284bce8dca4e9a1135e59e801d0db446efdf4fb9ec8db2b63a4b64dbb91"
+        },
+        {
+          "path": "textures/wooden_table_02_diff_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wooden_table_02/wooden_table_02_diff_2k.jpg",
+          "sha256": "cb0a767c4671866a3ae6b85d0d163f814bf95398137e3c4a9d9af5b8e011f191"
+        },
+        {
+          "path": "textures/wooden_table_02_arm_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wooden_table_02/wooden_table_02_arm_2k.jpg",
+          "sha256": "39f046a0f452a92f9a0640a2c0436d26e93e77736670e05123a7744782fa68a6"
+        }
+      ]
+    }
+  ],
+  "instances": [
+    {
+      "asset": "wooden_table_02",
+      "placement": {
+        "position": [
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "asset": "ABeautifulGame",
+      "placement": {
+        "position": [
+          0,
+          0.799,
+          0
+        ]
+      }
+    }
+  ],
+  "materials": {
+    "Pawn_Top_White": {
+      "dielectric": {
+        "ior": 1.5,
+        "attenuation_color": [
+          1.0,
+          0.95,
+          0.78
+        ],
+        "attenuation_distance_m": 0.03
+      }
+    },
+    "Pawn_Top_Black": {
+      "dielectric": {
+        "ior": 1.5,
+        "attenuation_color": [
+          0.3,
+          0.55,
+          0.48
+        ],
+        "attenuation_distance_m": 0.012
+      }
+    }
+  },
+  "props": [
+    {
+      "name": "Floor",
+      "shape": {
+        "cuboid": {
+          "size": [
+            20,
+            0.02,
+            20
+          ]
+        }
+      },
+      "material": {
+        "base_color": [
+          0.11,
+          0.095,
+          0.08
+        ],
+        "roughness": 0.8
+      },
+      "placement": {
+        "position": [
+          0,
+          -0.01,
+          0
+        ]
+      }
+    }
+  ],
+  "lights": [
+    {
+      "kind": {
+        "sun": {
+          "elevation_azimuth_deg": [
+            20.0,
+            28.0
+          ],
+          "angular_size": 0.0093
+        }
+      },
+      "color": [
+        1.0,
+        0.85,
+        0.66
+      ],
+      "intensity": [
+        20
+      ]
+    }
+  ],
+  "camera": {
+    "eye": [
+      {
+        "t": 0,
+        "v": [
+          0.36,
+          0.948,
+          -0.6
+        ]
+      },
+      {
+        "t": 10,
+        "v": [
+          -0.26,
+          0.928,
+          -0.58
+        ]
+      }
+    ],
+    "target": [
+      {
+        "t": 0,
+        "v": [
+          0.0,
+          0.868,
+          0.0
+        ]
+      },
+      {
+        "t": 10,
+        "v": [
+          0.02,
+          0.868,
+          0.03
+        ]
+      }
+    ],
+    "fov_deg": 34,
+    "exposure_ev100": 1.3,
+    "lens": {
+      "f_number": 2.0,
+      "focus": [
+        {
+          "t": 0,
+          "v": [
+            0.031,
+            0.918,
+            -0.22
+          ]
+        },
+        {
+          "t": 3,
+          "v": [
+            0.031,
+            0.918,
+            -0.22
+          ]
+        },
+        {
+          "t": 5.5,
+          "v": [
+            -0.031,
+            0.888,
+            0.094
+          ]
+        },
+        {
+          "t": 8.5,
+          "v": [
+            -0.031,
+            0.938,
+            0.22
+          ]
+        },
+        {
+          "t": 10,
+          "v": [
+            -0.031,
+            0.938,
+            0.22
+          ]
+        }
+      ],
+      "max_blur_pixels": 24,
+      "bloom_fraction": 0.02
+    }
+  },
+  "sky": {
+    "zenith": [
+      0.22,
+      0.33,
+      0.6
+    ],
+    "horizon": [
+      0.8,
+      0.62,
+      0.45
+    ],
+    "ground": [
+      0.1,
+      0.09,
+      0.08
+    ],
+    "intensity": 0.35
+  }
+}

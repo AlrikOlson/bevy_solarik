@@ -26,6 +26,12 @@ tempfile = "3"
 objc2-metal = { version = "0.3.2", default-features = false, features = ["MTLDevice"] }
 
 [[example]]
+name = "showcase"
+path = "examples/showcase/main.rs"
+required-features = ["showcase"]
+test = true
+
+[[example]]
 name = "lamp_game"
 required-features = ["playback"]
 

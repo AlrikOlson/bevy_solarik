@@ -7,6 +7,8 @@ mod blas;
 mod coating;
 pub mod collimated;
 mod dependencies;
+mod descendants;
+pub use descendants::{RaytraceDescendants, RaytracingImportError};
 mod extract;
 mod fog;
 pub(crate) mod history;
@@ -106,6 +108,14 @@ impl Plugin for RaytracingScenePlugin {
         // The sky is optional; the resource exists so the binder can read it
         // (no image = no sky, upstream behaviour).
         app.add_systems(bevy_app::First, assembly::previous_transforms);
+        app.add_systems(
+            bevy_app::PostUpdate,
+            (
+                descendants::find_descendant_meshes,
+                descendants::prepare_descendant_meshes,
+            )
+                .chain(),
+        );
         app.init_resource::<bevy_render::scene_readiness::SceneGeometryReadiness>();
         app.init_resource::<SolarikMeshRevisions>();
         app.init_resource::<SolarikSkyLight>();

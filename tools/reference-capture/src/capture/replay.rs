@@ -331,7 +331,7 @@ impl Renderer {
                     .and_then(Camera::physical_target_size)
                     .ok_or("camera lost its target size")?;
                 output::write_png(
-                    &directory.join(format!("frame-{frame:03}.png")),
+                    &directory.join(solarik_reference::media::frame_file(frame)),
                     size,
                     png::ColorType::Rgba,
                     &self.display_frame(run)?,
@@ -441,7 +441,7 @@ impl Renderer {
             }
         }
         if video {
-            output::encode_video(&video_frames, 60, &out.join(&stem))?;
+            solarik_reference::media::encode_video(&video_frames, 60, &out.join(&stem))?;
             fs::remove_dir_all(&video_frames)?;
         }
         if run.mode == Mode::Reference {

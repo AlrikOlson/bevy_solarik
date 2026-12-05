@@ -147,6 +147,19 @@ fn add_scene(
 }
 ```
 
+### Ray trace a glTF scene
+
+Add `RaytraceDescendants` to the entity that holds a `SceneRoot`. Solarik prepares each mesh asset below that entity once and gives every mesh entity a `RaytracingMesh3d`. Meshes that finish loading later are included. A mesh that cannot be ray traced keeps its raster drawing and receives a `RaytracingImportError` component that names the reason, for example a missing normal attribute.
+
+```rust
+fn add_model(mut commands: Commands, assets: Res<AssetServer>) {
+    commands.spawn((
+        SceneRoot(assets.load("table.glb#Scene0")),
+        RaytraceDescendants,
+    ));
+}
+```
+
 ## Move the lamp during play
 
 Add this last function and run `cargo run` from the game directory. Press **Space** once the window opens.
@@ -191,6 +204,8 @@ If a prop is missing from a reflection, pass its mesh to `prepare_raytracing_mes
 | You need the actual light level at a pixel | [Scene-linear capture](docs/reference-capture.md) · [Lantern measurements](docs/aperture-lights.md) |
 
 [Recreate the guide screenshots with the bundled capture example](docs/readme-captures.md#recreate-the-guide-screenshots).
+
+[Watch four showcase videos and record them again](docs/showcase.md): a marble bust under candles, sunlight focused through glass, a chess focus pull and a spotlight in smoke.
 
 ## Bistro in Solarik
 

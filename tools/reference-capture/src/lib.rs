@@ -1,4 +1,5 @@
 //! Scenes shared by the capture tool and the windowed playback example.
+pub mod media;
 pub mod scene;
 
 /// Check the display before a native presentation measurement creates its event loop.

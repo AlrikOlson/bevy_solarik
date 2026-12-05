@@ -1,0 +1,486 @@
+{
+  "title": "Sunlight focused through a lens, wine bottles and a glass ball",
+  "features": [
+    "Sunlight refracted through a lens, glass bottles, wine and a glass ball and focused onto the table (caustics)",
+    "Refraction and absorption inside nested glass and liquid",
+    "Ray-traced sun shadows, sky light and depth of field"
+  ],
+  "seconds": 10,
+  "still_seconds": 5.5,
+  "assets": [
+    {
+      "id": "magnifying_glass_01",
+      "name": "Magnifying Glass 01",
+      "author": "Nazar Borodavka",
+      "licence": "CC0-1.0",
+      "source": "https://polyhaven.com/a/magnifying_glass_01",
+      "entry": "magnifying_glass_01.gltf",
+      "files": [
+        {
+          "path": "magnifying_glass_01.gltf",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/magnifying_glass_01/magnifying_glass_01_2k.gltf",
+          "sha256": "9ae606ccb8f90ea410ee9b7385442364affab0ed483ead6ae5e914f1c8f07ba8"
+        },
+        {
+          "path": "textures/magnifying_glass_01_rough_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/magnifying_glass_01/magnifying_glass_01_rough_2k.jpg",
+          "sha256": "7e942dd9ac940ca218ae3933b3e6f01cd666b7ee35ca933b587f39d3adc2332b"
+        },
+        {
+          "path": "textures/magnifying_glass_01_diff_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/magnifying_glass_01/magnifying_glass_01_diff_2k.jpg",
+          "sha256": "6b08ae102d322a54d9c1ba615a6e60dc51ea81cc8f5defbf38d85004e61ad1a8"
+        },
+        {
+          "path": "magnifying_glass_01.bin",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/magnifying_glass_01/magnifying_glass_01.bin",
+          "sha256": "04b21b47548e3ab8555a26451808f0077493b9b24dafb5ac765b9d1da28a7859"
+        },
+        {
+          "path": "textures/magnifying_glass_01_arm_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/magnifying_glass_01/magnifying_glass_01_arm_2k.jpg",
+          "sha256": "dab48b814ff172f3996339eafd87be42bb1e933b333d4410de49baa4a9acad22"
+        },
+        {
+          "path": "textures/magnifying_glass_01_nor_gl_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/magnifying_glass_01/magnifying_glass_01_nor_gl_2k.jpg",
+          "sha256": "9cef7f6c5aa093d6aaa1f4768b8fdd363b8f8b78bb599e5146519b3da0aeb28c"
+        }
+      ]
+    },
+    {
+      "id": "wine_bottles_01",
+      "name": "Wine Bottles 01",
+      "author": "Rico Cilliers, Jurita Burger",
+      "licence": "CC0-1.0",
+      "source": "https://polyhaven.com/a/wine_bottles_01",
+      "entry": "wine_bottles_01.gltf",
+      "files": [
+        {
+          "path": "wine_bottles_01.gltf",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/wine_bottles_01/wine_bottles_01_2k.gltf",
+          "sha256": "58e63c8d21b6deb7b2383028a4dd5c888382f56a4c82afdb40ccf1aaf5bf7768"
+        },
+        {
+          "path": "textures/wine_bottles_01_label_ftero_vinea_01_arm_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wine_bottles_01/wine_bottles_01_label_ftero_vinea_01_arm_2k.jpg",
+          "sha256": "4c48fb76a4a7aa7b2dfb08682926bf4bacb74c23135a88fabcbefd73960ac460"
+        },
+        {
+          "path": "textures/wine_bottles_01_label_intertwine_01_diff_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wine_bottles_01/wine_bottles_01_label_intertwine_01_diff_2k.jpg",
+          "sha256": "1ca56cb67df30923d31ec6fde479ca3d656f3117c34ea9dded05a63333ebf1ab"
+        },
+        {
+          "path": "textures/wine_bottles_01_nor_gl_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wine_bottles_01/wine_bottles_01_nor_gl_2k.jpg",
+          "sha256": "7805b7059b65f903118c4b4a1f9db930f7db9b512e50386ce82c535aab9dad11"
+        },
+        {
+          "path": "textures/wine_bottles_01_arm_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wine_bottles_01/wine_bottles_01_arm_2k.jpg",
+          "sha256": "af73092a48537dda93ef885c28d13032ef4cb939263a2d75009ef8fa79294538"
+        },
+        {
+          "path": "textures/wine_bottles_01_diff_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wine_bottles_01/wine_bottles_01_diff_2k.jpg",
+          "sha256": "a3460b9052dc2954fe7d9ff9af06192e8d9cab9a43b228d8e59e3380d1f87244"
+        },
+        {
+          "path": "textures/wine_bottles_01_label_clearwater_crystals_01_arm_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wine_bottles_01/wine_bottles_01_label_clearwater_crystals_01_arm_2k.jpg",
+          "sha256": "c13f3573c534730bb7371868c6d0cc1ef4bacf1f4705ec9d9dc8fb104515279f"
+        },
+        {
+          "path": "textures/wine_bottles_01_label_ftero_vinea_02_arm_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wine_bottles_01/wine_bottles_01_label_ftero_vinea_02_arm_2k.jpg",
+          "sha256": "90210bcf394932bc63f498c554c9c25d9e2b43443d234743feda2e777e74d9ac"
+        },
+        {
+          "path": "wine_bottles_01.bin",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/wine_bottles_01/wine_bottles_01.bin",
+          "sha256": "a520b717c7f9d15b7f114d1be5f454f18b2cfd056757fb4d4c5f5054de5db6d6"
+        },
+        {
+          "path": "textures/wine_bottles_01_label_clearwater_crystals_01_diff_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wine_bottles_01/wine_bottles_01_label_clearwater_crystals_01_diff_2k.jpg",
+          "sha256": "ee32f1b3ab93d8120ab5de768c8de01eb4aab96da3502ff6ae60fe5aba19bc9b"
+        },
+        {
+          "path": "textures/wine_bottles_01_label_ftero_vinea_02_diff_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wine_bottles_01/wine_bottles_01_label_ftero_vinea_02_diff_2k.jpg",
+          "sha256": "5a8e52e25571557201d200de12e87425097f2aea21bebf336b4b709caea3d8e5"
+        },
+        {
+          "path": "textures/wine_bottles_01_paper_nor_gl_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wine_bottles_01/wine_bottles_01_paper_nor_gl_2k.jpg",
+          "sha256": "69ebe9036fbb9fb7e656da7ec9171b0e26cfe3558f46ea5e842be0f0e331868d"
+        },
+        {
+          "path": "textures/wine_bottles_01_label_intertwine_01_arm_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wine_bottles_01/wine_bottles_01_label_intertwine_01_arm_2k.jpg",
+          "sha256": "beae321c3091a8e7d36bcc71bcda8e6834d61fa44557ded4e1d6469d6495bb93"
+        },
+        {
+          "path": "textures/wine_bottles_01_label_ftero_vinea_01_diff_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wine_bottles_01/wine_bottles_01_label_ftero_vinea_01_diff_2k.jpg",
+          "sha256": "5ba3f2be8845921fc96d15ea2efee77b60d331a0fdbd081e1b27015b34d6e7cc"
+        }
+      ]
+    },
+    {
+      "id": "wooden_table_02",
+      "name": "Wooden Table 02",
+      "author": "Serhii Khromov",
+      "licence": "CC0-1.0",
+      "source": "https://polyhaven.com/a/wooden_table_02",
+      "entry": "wooden_table_02.gltf",
+      "files": [
+        {
+          "path": "wooden_table_02.gltf",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/wooden_table_02/wooden_table_02_2k.gltf",
+          "sha256": "5c7551f78030d5c78a525ebd488e1c1db249a4f627591add1f741aa0c43742ac"
+        },
+        {
+          "path": "wooden_table_02.bin",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/wooden_table_02/wooden_table_02.bin",
+          "sha256": "52ed7cc67b3aa403375cf9bd18050e8cc21bcced6532a0183c1a733f0965df6d"
+        },
+        {
+          "path": "textures/wooden_table_02_nor_gl_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wooden_table_02/wooden_table_02_nor_gl_2k.jpg",
+          "sha256": "be892284bce8dca4e9a1135e59e801d0db446efdf4fb9ec8db2b63a4b64dbb91"
+        },
+        {
+          "path": "textures/wooden_table_02_diff_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wooden_table_02/wooden_table_02_diff_2k.jpg",
+          "sha256": "cb0a767c4671866a3ae6b85d0d163f814bf95398137e3c4a9d9af5b8e011f191"
+        },
+        {
+          "path": "textures/wooden_table_02_arm_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wooden_table_02/wooden_table_02_arm_2k.jpg",
+          "sha256": "39f046a0f452a92f9a0640a2c0436d26e93e77736670e05123a7744782fa68a6"
+        }
+      ]
+    }
+  ],
+  "instances": [
+    {
+      "asset": "wooden_table_02",
+      "placement": {
+        "position": [
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "asset": "magnifying_glass_01",
+      "placement": {
+        "position": [
+          {
+            "t": 0.0,
+            "v": [
+              0.4945,
+              0.9792,
+              -0.1413
+            ]
+          },
+          {
+            "t": 4.0,
+            "v": [
+              0.5012,
+              0.8939,
+              -0.0729
+            ]
+          },
+          {
+            "t": 6.5,
+            "v": [
+              0.4812,
+              0.8939,
+              -0.1129
+            ]
+          },
+          {
+            "t": 10.0,
+            "v": [
+              0.3482,
+              0.9176,
+              -0.2086
+            ]
+          }
+        ],
+        "rotation_deg": [
+          200.0,
+          -32.0,
+          -90.0
+        ]
+      }
+    },
+    {
+      "asset": "wine_bottles_01",
+      "placement": {
+        "position": [
+          -0.47,
+          0.799,
+          -0.25
+        ],
+        "rotation_deg": [
+          -8,
+          0,
+          0
+        ]
+      }
+    }
+  ],
+  "materials": {
+    "magnifying_glass_01_lense": {
+      "dielectric": {
+        "ior": 1.52
+      }
+    },
+    "wine_bottles_01_glass_orange": {
+      "dielectric": {
+        "ior": 1.52,
+        "attenuation_color": [
+          0.9,
+          0.55,
+          0.2
+        ],
+        "attenuation_distance_m": 0.005
+      }
+    },
+    "wine_bottles_01_glass_yellow": {
+      "dielectric": {
+        "ior": 1.52,
+        "attenuation_color": [
+          0.93,
+          0.86,
+          0.5
+        ],
+        "attenuation_distance_m": 0.005
+      }
+    },
+    "wine_bottles_01_glass_clear": {
+      "dielectric": {
+        "ior": 1.52,
+        "attenuation_color": [
+          0.96,
+          0.98,
+          0.96
+        ],
+        "attenuation_distance_m": 0.01
+      }
+    },
+    "wine_bottles_01_glass_green": {
+      "dielectric": {
+        "ior": 1.52,
+        "attenuation_color": [
+          0.35,
+          0.7,
+          0.35
+        ],
+        "attenuation_distance_m": 0.005
+      }
+    },
+    "wine_bottles_01_wine_red": {
+      "dielectric": {
+        "ior": 1.34,
+        "attenuation_color": [
+          0.55,
+          0.03,
+          0.04
+        ],
+        "attenuation_distance_m": 0.01
+      }
+    },
+    "wine_bottles_01_wine_light_red": {
+      "dielectric": {
+        "ior": 1.34,
+        "attenuation_color": [
+          0.95,
+          0.35,
+          0.3
+        ],
+        "attenuation_distance_m": 0.02
+      }
+    },
+    "wine_bottles_01_wine_clear": {
+      "dielectric": {
+        "ior": 1.34,
+        "attenuation_color": [
+          0.98,
+          0.9,
+          0.6
+        ],
+        "attenuation_distance_m": 0.05
+      }
+    }
+  },
+  "props": [
+    {
+      "name": "Floor",
+      "shape": {
+        "cuboid": {
+          "size": [
+            20,
+            0.02,
+            20
+          ]
+        }
+      },
+      "material": {
+        "base_color": [
+          0.11,
+          0.095,
+          0.08
+        ],
+        "roughness": 0.8
+      },
+      "placement": {
+        "position": [
+          0,
+          -0.01,
+          0
+        ]
+      }
+    },
+    {
+      "name": "Glass ball",
+      "shape": {
+        "sphere": {
+          "radius": 0.05
+        }
+      },
+      "material": {
+        "dielectric": {
+          "ior": 1.5
+        }
+      },
+      "placement": {
+        "position": [
+          {
+            "t": 0,
+            "v": [
+              -0.34,
+              0.8490000000000001,
+              0.16
+            ]
+          },
+          {
+            "t": 10,
+            "v": [
+              -0.14,
+              0.8490000000000001,
+              0.19
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "lights": [
+    {
+      "kind": {
+        "sun": {
+          "elevation_azimuth_deg": [
+            32.0,
+            200.0
+          ],
+          "angular_size": 0.0093
+        }
+      },
+      "color": [
+        1.0,
+        0.87,
+        0.7
+      ],
+      "intensity": [
+        20
+      ]
+    }
+  ],
+  "camera": {
+    "eye": [
+      {
+        "t": 0,
+        "v": [
+          0.62,
+          1.22,
+          1.12
+        ]
+      },
+      {
+        "t": 10,
+        "v": [
+          0.12,
+          1.12,
+          0.98
+        ]
+      }
+    ],
+    "target": [
+      {
+        "t": 0,
+        "v": [
+          0.02,
+          0.84,
+          -0.02
+        ]
+      },
+      {
+        "t": 10,
+        "v": [
+          0.06,
+          0.83,
+          0.0
+        ]
+      }
+    ],
+    "fov_deg": 36,
+    "exposure_ev100": 2.0,
+    "lens": {
+      "f_number": 4.0,
+      "focus": [
+        {
+          "t": 0,
+          "v": [
+            0.36,
+            0.799,
+            0.14
+          ]
+        },
+        {
+          "t": 10,
+          "v": [
+            0.2,
+            0.799,
+            0.06
+          ]
+        }
+      ],
+      "max_blur_pixels": 18,
+      "bloom_fraction": 0.02
+    }
+  },
+  "sky": {
+    "zenith": [
+      0.22,
+      0.33,
+      0.6
+    ],
+    "horizon": [
+      0.8,
+      0.62,
+      0.45
+    ],
+    "ground": [
+      0.1,
+      0.09,
+      0.08
+    ],
+    "intensity": 0.35
+  }
+}

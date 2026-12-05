@@ -1,0 +1,702 @@
+{
+  "title": "Candles and a moving spotlight in smoke",
+  "features": [
+    "Light scattered in drifting smoke, with shadows of the candleholders inside the beam",
+    "A moving spotlight with sharp ray-traced shadows",
+    "Candle flames lighting brass and wax with light scattered beneath the wax surface"
+  ],
+  "seconds": 10,
+  "still_seconds": 6,
+  "assets": [
+    {
+      "id": "wooden_table_02",
+      "name": "Wooden Table 02",
+      "author": "Serhii Khromov",
+      "licence": "CC0-1.0",
+      "source": "https://polyhaven.com/a/wooden_table_02",
+      "entry": "wooden_table_02.gltf",
+      "files": [
+        {
+          "path": "wooden_table_02.gltf",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/wooden_table_02/wooden_table_02_2k.gltf",
+          "sha256": "5c7551f78030d5c78a525ebd488e1c1db249a4f627591add1f741aa0c43742ac"
+        },
+        {
+          "path": "wooden_table_02.bin",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/wooden_table_02/wooden_table_02.bin",
+          "sha256": "52ed7cc67b3aa403375cf9bd18050e8cc21bcced6532a0183c1a733f0965df6d"
+        },
+        {
+          "path": "textures/wooden_table_02_nor_gl_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wooden_table_02/wooden_table_02_nor_gl_2k.jpg",
+          "sha256": "be892284bce8dca4e9a1135e59e801d0db446efdf4fb9ec8db2b63a4b64dbb91"
+        },
+        {
+          "path": "textures/wooden_table_02_diff_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wooden_table_02/wooden_table_02_diff_2k.jpg",
+          "sha256": "cb0a767c4671866a3ae6b85d0d163f814bf95398137e3c4a9d9af5b8e011f191"
+        },
+        {
+          "path": "textures/wooden_table_02_arm_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wooden_table_02/wooden_table_02_arm_2k.jpg",
+          "sha256": "39f046a0f452a92f9a0640a2c0436d26e93e77736670e05123a7744782fa68a6"
+        }
+      ]
+    },
+    {
+      "id": "brass_candleholders",
+      "name": "Brass Candleholders",
+      "author": "Tina",
+      "licence": "CC0-1.0",
+      "source": "https://polyhaven.com/a/brass_candleholders",
+      "entry": "brass_candleholders.gltf",
+      "files": [
+        {
+          "path": "brass_candleholders.gltf",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/brass_candleholders/brass_candleholders_2k.gltf",
+          "sha256": "86b7fa1b3f7075c7646fcda17f622d302ff3d885d6ff18e1b1d3cf2bc9242133"
+        },
+        {
+          "path": "textures/brass_candleholders_02_nor_gl_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/brass_candleholders/brass_candleholders_02_nor_gl_2k.jpg",
+          "sha256": "451d0a61815ddf224d05ca54020fb84044965e9fe37e6369704d9c06646e4dbb"
+        },
+        {
+          "path": "textures/brass_candleholders_02_diff_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/brass_candleholders/brass_candleholders_02_diff_2k.jpg",
+          "sha256": "e3379942c5bd39b73c2434a1fbe1e78cb164894dcf18ea72099215ba5e4871ea"
+        },
+        {
+          "path": "textures/brass_candleholders_03_nor_gl_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/brass_candleholders/brass_candleholders_03_nor_gl_2k.jpg",
+          "sha256": "b9bf98695e9d6f90d2425ed3c374dc3e16630ce14a0927f854a0c91bd05a9494"
+        },
+        {
+          "path": "textures/brass_candleholders_02_arm_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/brass_candleholders/brass_candleholders_02_arm_2k.jpg",
+          "sha256": "a83aea6bbd8058358e3e118f22939dc432265abdccad6d5e28ad265cfcb4ceef"
+        },
+        {
+          "path": "textures/brass_candleholders_candles_nor_gl_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/brass_candleholders/brass_candleholders_candles_nor_gl_2k.jpg",
+          "sha256": "62ee01bcd05f992200cde7ac2880e0746fd52886360be2cccf22f045daacb0fb"
+        },
+        {
+          "path": "textures/brass_candleholders_01_diff_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/brass_candleholders/brass_candleholders_01_diff_2k.jpg",
+          "sha256": "db0c838558db0bc0191043fd3e27c62065d70fc278549a9acb4e5e75f470938c"
+        },
+        {
+          "path": "textures/brass_candleholders_01_nor_gl_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/brass_candleholders/brass_candleholders_01_nor_gl_2k.jpg",
+          "sha256": "17a8ab08db17b8fc4a270d52aacc26efecc4546f3f7815ffa31d86d592d9c041"
+        },
+        {
+          "path": "textures/brass_candleholders_03_diff_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/brass_candleholders/brass_candleholders_03_diff_2k.jpg",
+          "sha256": "c173c49d40df2c09654aa910bc66f8511ee26607eabaf069b49a80e6dd71c626"
+        },
+        {
+          "path": "textures/brass_candleholders_01_arm_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/brass_candleholders/brass_candleholders_01_arm_2k.jpg",
+          "sha256": "505fe318fe91e328d7a1549bcfd81fc2f1a205a49508e75bba40d5818f813983"
+        },
+        {
+          "path": "textures/brass_candleholders_candles_diff_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/brass_candleholders/brass_candleholders_candles_diff_2k.jpg",
+          "sha256": "34c02390e4a811eac3b6f00b53ae020e97fbe2a2e7abec910579834195e91022"
+        },
+        {
+          "path": "textures/brass_candleholders_03_arm_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/brass_candleholders/brass_candleholders_03_arm_2k.jpg",
+          "sha256": "4c9c8833d85a912753167914039f2ffe95039e469058e6b92a97ed17fd73e3a8"
+        },
+        {
+          "path": "textures/brass_candleholders_candles_arm_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/brass_candleholders/brass_candleholders_candles_arm_2k.jpg",
+          "sha256": "68b1e75fab09f2a7e90eb91113d45f850de0ba74e29ea9092076b02ed8a4b2f8"
+        },
+        {
+          "path": "textures/brass_candleholders_flame_diff_2k.jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/brass_candleholders/brass_candleholders_flame_diff_2k.jpg",
+          "sha256": "03093bd57d2bc993df88b657e3b94fcbf6ace3fe497ce6adfe6696995222d0ad"
+        },
+        {
+          "path": "brass_candleholders.bin",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/brass_candleholders/brass_candleholders.bin",
+          "sha256": "a2f406ea19e6e606ba6b618958cb496b2c18a41fa580409512afd6e644878d51"
+        }
+      ]
+    }
+  ],
+  "instances": [
+    {
+      "asset": "wooden_table_02",
+      "placement": {
+        "position": [
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "asset": "brass_candleholders",
+      "placement": {
+        "position": [
+          0,
+          0.799,
+          -0.05
+        ],
+        "rotation_deg": [
+          0,
+          0,
+          0
+        ],
+        "scale": 0.9
+      }
+    }
+  ],
+  "materials": {
+    "brass_candleholders_candles": {
+      "subsurface": {
+        "mean_free_path_mm": [
+          5,
+          4,
+          3
+        ]
+      }
+    },
+    "brass_candleholders_flame": {
+      "hidden": true
+    }
+  },
+  "props": [
+    {
+      "name": "Floor",
+      "shape": {
+        "cuboid": {
+          "size": [
+            8,
+            0.02,
+            8
+          ]
+        }
+      },
+      "material": {
+        "base_color": [
+          0.06,
+          0.05,
+          0.045
+        ],
+        "roughness": 0.6
+      },
+      "placement": {
+        "position": [
+          0,
+          -0.01,
+          0
+        ]
+      }
+    },
+    {
+      "name": "Back wall",
+      "shape": {
+        "cuboid": {
+          "size": [
+            8,
+            4,
+            0.05
+          ]
+        }
+      },
+      "material": {
+        "base_color": [
+          0.08,
+          0.075,
+          0.07
+        ],
+        "roughness": 0.85
+      },
+      "placement": {
+        "position": [
+          0,
+          2.0,
+          -1.6
+        ]
+      }
+    },
+    {
+      "name": "Flame 1",
+      "parent": 1,
+      "shape": {
+        "ellipsoid": {
+          "radii": [
+            0.0042,
+            0.0115,
+            0.0042
+          ]
+        }
+      },
+      "material": {
+        "base_color": [
+          0,
+          0,
+          0
+        ],
+        "emissive": [
+          9000,
+          4000,
+          900
+        ]
+      },
+      "placement": {
+        "position": [
+          0.4006,
+          0.816,
+          0.0
+        ]
+      }
+    },
+    {
+      "name": "Flame 2",
+      "parent": 1,
+      "shape": {
+        "ellipsoid": {
+          "radii": [
+            0.0042,
+            0.0115,
+            0.0042
+          ]
+        }
+      },
+      "material": {
+        "base_color": [
+          0,
+          0,
+          0
+        ],
+        "emissive": [
+          9000,
+          4000,
+          900
+        ]
+      },
+      "placement": {
+        "position": [
+          0.5721,
+          0.7315,
+          0.0
+        ]
+      }
+    },
+    {
+      "name": "Flame 3",
+      "parent": 1,
+      "shape": {
+        "ellipsoid": {
+          "radii": [
+            0.0042,
+            0.0115,
+            0.0042
+          ]
+        }
+      },
+      "material": {
+        "base_color": [
+          0,
+          0,
+          0
+        ],
+        "emissive": [
+          9000,
+          4000,
+          900
+        ]
+      },
+      "placement": {
+        "position": [
+          0.2285,
+          0.7315,
+          0.0
+        ]
+      }
+    },
+    {
+      "name": "Flame 4",
+      "parent": 1,
+      "shape": {
+        "ellipsoid": {
+          "radii": [
+            0.0042,
+            0.0115,
+            0.0042
+          ]
+        }
+      },
+      "material": {
+        "base_color": [
+          0,
+          0,
+          0
+        ],
+        "emissive": [
+          9000,
+          4000,
+          900
+        ]
+      },
+      "placement": {
+        "position": [
+          0.4877,
+          0.7367,
+          0.1486
+        ]
+      }
+    },
+    {
+      "name": "Flame 5",
+      "parent": 1,
+      "shape": {
+        "ellipsoid": {
+          "radii": [
+            0.0042,
+            0.0115,
+            0.0042
+          ]
+        }
+      },
+      "material": {
+        "base_color": [
+          0,
+          0,
+          0
+        ],
+        "emissive": [
+          9000,
+          4000,
+          900
+        ]
+      },
+      "placement": {
+        "position": [
+          0.3122,
+          0.7367,
+          -0.1494
+        ]
+      }
+    },
+    {
+      "name": "Flame 6",
+      "parent": 1,
+      "shape": {
+        "ellipsoid": {
+          "radii": [
+            0.0042,
+            0.0115,
+            0.0042
+          ]
+        }
+      },
+      "material": {
+        "base_color": [
+          0,
+          0,
+          0
+        ],
+        "emissive": [
+          9000,
+          4000,
+          900
+        ]
+      },
+      "placement": {
+        "position": [
+          0.4865,
+          0.7367,
+          -0.1509
+        ]
+      }
+    },
+    {
+      "name": "Flame 7",
+      "parent": 1,
+      "shape": {
+        "ellipsoid": {
+          "radii": [
+            0.0042,
+            0.0115,
+            0.0042
+          ]
+        }
+      },
+      "material": {
+        "base_color": [
+          0,
+          0,
+          0
+        ],
+        "emissive": [
+          9000,
+          4000,
+          900
+        ]
+      },
+      "placement": {
+        "position": [
+          0.3126,
+          0.7387,
+          0.1471
+        ]
+      }
+    },
+    {
+      "name": "Flame 8",
+      "parent": 1,
+      "shape": {
+        "ellipsoid": {
+          "radii": [
+            0.003,
+            0.008,
+            0.003
+          ]
+        }
+      },
+      "material": {
+        "base_color": [
+          0,
+          0,
+          0
+        ],
+        "emissive": [
+          9000,
+          4000,
+          900
+        ]
+      },
+      "placement": {
+        "position": [
+          0.0,
+          0.387,
+          0.0
+        ]
+      }
+    },
+    {
+      "name": "Flame 9",
+      "parent": 1,
+      "shape": {
+        "ellipsoid": {
+          "radii": [
+            0.003,
+            0.008,
+            0.003
+          ]
+        }
+      },
+      "material": {
+        "base_color": [
+          0,
+          0,
+          0
+        ],
+        "emissive": [
+          9000,
+          4000,
+          900
+        ]
+      },
+      "placement": {
+        "position": [
+          -0.1062,
+          0.3691,
+          0.0
+        ]
+      }
+    },
+    {
+      "name": "Flame 10",
+      "parent": 1,
+      "shape": {
+        "ellipsoid": {
+          "radii": [
+            0.003,
+            0.008,
+            0.003
+          ]
+        }
+      },
+      "material": {
+        "base_color": [
+          0,
+          0,
+          0
+        ],
+        "emissive": [
+          9000,
+          4000,
+          900
+        ]
+      },
+      "placement": {
+        "position": [
+          0.1061,
+          0.3685,
+          0.0
+        ]
+      }
+    },
+    {
+      "name": "Flame 11",
+      "parent": 1,
+      "shape": {
+        "ellipsoid": {
+          "radii": [
+            0.003,
+            0.008,
+            0.003
+          ]
+        }
+      },
+      "material": {
+        "base_color": [
+          0,
+          0,
+          0
+        ],
+        "emissive": [
+          9000,
+          4000,
+          900
+        ]
+      },
+      "placement": {
+        "position": [
+          -0.4,
+          0.3521,
+          0.0
+        ]
+      }
+    }
+  ],
+  "lights": [
+    {
+      "kind": {
+        "spot": {
+          "position": [
+            {
+              "t": 0,
+              "v": [
+                1.45,
+                2.4,
+                -1.3
+              ]
+            },
+            {
+              "t": 10,
+              "v": [
+                0.65,
+                2.45,
+                -1.35
+              ]
+            }
+          ],
+          "target": [
+            {
+              "t": 0,
+              "v": [
+                -0.1,
+                0.799,
+                0.35
+              ]
+            },
+            {
+              "t": 10,
+              "v": [
+                -0.05,
+                0.799,
+                0.35
+              ]
+            }
+          ],
+          "radius_m": 0.04,
+          "cone_deg": 24
+        }
+      },
+      "color": [
+        0.72,
+        0.84,
+        1.0
+      ],
+      "intensity": [
+        2400
+      ],
+      "volumetric": true
+    }
+  ],
+  "fog": {
+    "placement": {
+      "position": [
+        0,
+        1.3,
+        -0.3
+      ]
+    },
+    "size": [
+      4.0,
+      2.6,
+      2.6
+    ],
+    "density": [
+      0.6
+    ],
+    "absorption": 0.04,
+    "scattering": 0.55,
+    "asymmetry": 0.55,
+    "drift_per_second": [
+      0.012,
+      0.02,
+      0.004
+    ]
+  },
+  "camera": {
+    "eye": [
+      {
+        "t": 0,
+        "v": [
+          0.55,
+          1.15,
+          1.75
+        ]
+      },
+      {
+        "t": 10,
+        "v": [
+          -0.35,
+          1.1,
+          1.7
+        ]
+      }
+    ],
+    "target": [
+      {
+        "t": 0,
+        "v": [
+          0.0,
+          1.05,
+          -0.2
+        ]
+      },
+      {
+        "t": 10,
+        "v": [
+          0.0,
+          1.0,
+          -0.2
+        ]
+      }
+    ],
+    "fov_deg": 40,
+    "exposure_ev100": 1.0
+  }
+}

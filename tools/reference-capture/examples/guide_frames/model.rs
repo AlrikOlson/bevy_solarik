@@ -10,7 +10,7 @@ use bevy::{
     render::view::Tonemapping,
     world_serialization::WorldInstanceReady,
 };
-use bevy_solarik::scene::{RaytracingMesh3d, prepare_raytracing_mesh};
+use bevy_solarik::scene::{RaytraceDescendants, RaytracingImportError, RaytracingMesh3d};
 use std::{
     path::Path,
     time::{Duration, Instant},
@@ -34,7 +34,7 @@ pub(super) fn load(app: &mut App, file: &Path) -> Result<Bounds> {
     let scene = server.load(GltfAssetLabel::Scene(0).from_asset(name.to_owned()));
     let root = app
         .world_mut()
-        .spawn(WorldAssetRoot(scene.clone()))
+        .spawn((WorldAssetRoot(scene.clone()), RaytraceDescendants))
         .observe(|event: On<WorldInstanceReady>, mut commands: Commands| {
             commands.entity(event.entity).insert(Loaded);
         })
@@ -60,18 +60,24 @@ pub(super) fn load(app: &mut App, file: &Path) -> Result<Bounds> {
         app.update();
         std::thread::sleep(Duration::from_millis(2));
     }
-    // The transform propagation step gives each vertex its authored world position.
+    // The transform propagation step gives each vertex its authored world position,
+    // and RaytraceDescendants prepares each mesh for the ray tracer.
     app.update();
     let world = app.world_mut();
-    let mut meshes = world.query::<(
-        Entity,
-        &Mesh3d,
-        &GlobalTransform,
-        Option<&MeshMaterial3d<StandardMaterial>>,
-    )>();
+    if let Some((entity, cause)) = world
+        .query::<(Entity, &RaytracingImportError)>()
+        .iter(world)
+        .next()
+    {
+        let part = world
+            .get::<Name>(entity)
+            .map_or_else(|| entity.to_string(), |name| name.to_string());
+        return Err(format!("{name}, {part}: {cause}").into());
+    }
+    let mut meshes = world.query::<(Entity, &RaytracingMesh3d, &GlobalTransform)>();
     let parts = meshes
         .iter(world)
-        .map(|(e, mesh, t, material)| (e, mesh.0.clone(), *t, material.is_some()))
+        .map(|(e, mesh, t)| (e, mesh.0.clone(), *t))
         .collect::<Vec<_>>();
     let mut bounds = Bounds {
         min: Vec3::splat(f32::INFINITY),
@@ -82,18 +88,11 @@ pub(super) fn load(app: &mut App, file: &Path) -> Result<Bounds> {
     let right = Vec3::Y.cross(direction).normalize();
     let up = direction.cross(right);
     let mut triangles = 0;
-    for (entity, handle, transform, has_material) in &parts {
-        if !has_material {
-            return Err(format!("{name} mesh {entity} has no imported PBR material").into());
-        }
-        let part = world
-            .get::<Name>(*entity)
-            .map_or_else(|| entity.to_string(), |name| name.to_string());
-        let mut assets = world.resource_mut::<Assets<Mesh>>();
-        let mut mesh = assets
-            .get_mut(handle)
+    let assets = world.resource::<Assets<Mesh>>();
+    for (entity, handle, transform) in &parts {
+        let mesh = assets
+            .get(handle)
             .ok_or_else(|| format!("{name} mesh {entity} did not load"))?;
-        prepare_raytracing_mesh(&mut mesh).map_err(|cause| format!("{name}, {part}: {cause}"))?;
         let Some(VertexAttributeValues::Float32x3(positions)) =
             mesh.attribute(Mesh::ATTRIBUTE_POSITION)
         else {
@@ -112,11 +111,6 @@ pub(super) fn load(app: &mut App, file: &Path) -> Result<Bounds> {
             .ok_or_else(|| format!("{name} mesh {entity} has no indices"))?
             .len()
             / 3;
-    }
-    for (entity, handle, _, _) in &parts {
-        world
-            .entity_mut(*entity)
-            .insert(RaytracingMesh3d(handle.clone()));
     }
     if !bounds.min.is_finite() || !bounds.max.is_finite() || bounds.max == bounds.min {
         return Err(format!("{name} contains no measurable rigid geometry").into());

@@ -31,6 +31,9 @@ use bevy_solarik::{
 };
 pub(crate) use replay::{ReplayRequest, export_poses};
 use serde_json::{Value, json};
+#[cfg(test)]
+use solarik_reference::media::read_mip_rows;
+use solarik_reference::media::read_rows;
 use std::{sync::mpsc, time::Instant};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -731,68 +734,4 @@ fn read_texture(
         pixels.push(values);
     }
     Ok(pixels)
-}
-
-fn read_rows(
-    device: &RenderDevice,
-    queue: &RenderQueue,
-    texture: &wgpu::Texture,
-    pixel_size: u32,
-) -> Result<Vec<u8>> {
-    read_mip_rows(device, queue, texture, pixel_size, 0, 0)
-}
-
-fn read_mip_rows(
-    device: &RenderDevice,
-    queue: &RenderQueue,
-    texture: &wgpu::Texture,
-    pixel_size: u32,
-    mip: u32,
-    layer: u32,
-) -> Result<Vec<u8>> {
-    let mut extent = texture.size().mip_level_size(mip, texture.dimension());
-    extent.depth_or_array_layers = 1;
-    let row = extent.width * pixel_size;
-    let stride =
-        row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("reference capture readback"),
-        size: u64::from(stride) * u64::from(extent.height),
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    let mut encoder = device.create_command_encoder(&Default::default());
-    encoder.copy_texture_to_buffer(
-        wgpu::TexelCopyTextureInfo {
-            mip_level: mip,
-            origin: wgpu::Origin3d {
-                x: 0,
-                y: 0,
-                z: layer,
-            },
-            ..texture.as_image_copy()
-        },
-        wgpu::TexelCopyBufferInfo {
-            buffer: &buffer,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(stride),
-                rows_per_image: None,
-            },
-        },
-        extent,
-    );
-    queue.submit([encoder.finish()]);
-    let (tx, rx) = mpsc::channel();
-    buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
-        let _ = tx.send(r);
-    });
-    device.poll(wgpu::PollType::wait_indefinitely())?;
-    rx.recv()??;
-    let bytes = buffer.slice(..).get_mapped_range()?;
-    let mut packed = Vec::with_capacity((row * extent.height) as usize);
-    for line in bytes.chunks_exact(stride as usize) {
-        packed.extend_from_slice(&line[..row as usize]);
-    }
-    Ok(packed)
 }

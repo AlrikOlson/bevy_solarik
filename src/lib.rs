@@ -63,8 +63,9 @@ pub mod prelude {
     };
     pub use crate::realtime::{SolarikDenoising, SolarikLighting, SolarikReflectionAntialiasing};
     pub use crate::scene::{
-        RaytracingAssembly3d, RaytracingAssemblyPart, RaytracingMesh3d, SolarikAlphaTesting,
-        SolarikRaySettings, SolarikSkyLight, prepare_raytracing_mesh,
+        RaytraceDescendants, RaytracingAssembly3d, RaytracingAssemblyPart, RaytracingImportError,
+        RaytracingMesh3d, SolarikAlphaTesting, SolarikRaySettings, SolarikSkyLight,
+        prepare_raytracing_mesh,
     };
 }
 
