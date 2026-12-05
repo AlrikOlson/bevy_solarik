@@ -360,7 +360,13 @@ fn patterned(edge: u32, leaf: bool, edit: bool) -> Image {
     img
 }
 
+enum PaintEdit {
+    Upload(Box<Image>),
+    Bind(Handle<Image>),
+}
+
 struct Props {
+    face: Handle<StandardMaterial>,
     paint: Handle<Image>,
     leaf: Handle<Image>,
     cloth: MaterialRegistration,
@@ -396,7 +402,7 @@ fn install(game: &mut Renderer, managed: bool) -> Result<Props> {
             perceptual_roughness: 0.48,
             ..default()
         });
-    world.entity_mut(head).insert(MeshMaterial3d(face));
+    world.entity_mut(head).insert(MeshMaterial3d(face.clone()));
     let card = scene::ray_mesh(world, Rectangle::new(0.46, 0.59).into())?;
     // A constant emission identifies covered intersections even on the unlit back of the leaf.
     // The ordinary capture measures the original lighting; this pass measures only the silhouette.
@@ -448,7 +454,12 @@ fn install(game: &mut Renderer, managed: bool) -> Result<Props> {
         ];
         world.resource_mut::<StreamedImageAssets>().0.extend(ids);
     }
-    Ok(Props { paint, leaf, cloth })
+    Ok(Props {
+        face,
+        paint,
+        leaf,
+        cloth,
+    })
 }
 
 fn approach(frame: usize) -> Transform {
@@ -519,7 +530,12 @@ fn measure_material_approach() -> Result<()> {
         None
     };
     let (labels, intervals): (Vec<_>, Vec<_>) = lighting_stage_intervals().unzip();
-    let props = install(&mut game, managed)?;
+    let mut props = install(&mut game, managed)?;
+    let resident_paint = std::env::var_os("SOLARIK_MATERIAL_RESIDENT_PAINT").is_some();
+    let second_frame: usize = std::env::var("SOLARIK_MATERIAL_SECOND_FRAME")
+        .unwrap_or_else(|_| "121".into())
+        .parse()?;
+    assert!(second_frame < 242);
     const BUDGET: usize = 65_536;
     game.app
         .world_mut()
@@ -527,10 +543,32 @@ fn measure_material_approach() -> Result<()> {
             max_bytes: managed.then_some(BUDGET),
         });
     let edits = [patterned(512, false, true), patterned(512, false, false)];
-    let mut edits = edits.into_iter();
+    let edits = edits.map(|image| {
+        if resident_paint {
+            PaintEdit::Bind(
+                game.app
+                    .world_mut()
+                    .resource_mut::<Assets<Image>>()
+                    .add(image),
+            )
+        } else {
+            PaintEdit::Upload(Box::new(image))
+        }
+    });
     for _ in 0..52 {
         game.frame()?;
     }
+    let images = game
+        .app
+        .sub_app(RenderApp)
+        .world()
+        .resource::<RenderAssets<GpuImage>>();
+    for edit in &edits {
+        if let PaintEdit::Bind(handle) = edit {
+            assert_eq!(images.get(handle).unwrap().size_2d().x, 512);
+        }
+    }
+    let mut edits = edits.into_iter();
     let warmed_ms = startup.elapsed().as_secs_f64() * 1000.0;
     let library_source = patterned(64, false, false);
     let mut library = Vec::new();
@@ -549,7 +587,7 @@ fn measure_material_approach() -> Result<()> {
     let mut previous_counts: Vec<u32> = Vec::new();
     for frame in 0..242 {
         let start = Instant::now();
-        if frame == 121 {
+        if frame == second_frame {
             let next = second_camera(&mut game, &first, size, seed);
             if let Some(clocks) = &clocks {
                 game.app
@@ -564,9 +602,20 @@ fn measure_material_approach() -> Result<()> {
             world.entity_mut(view.camera).insert(approach(frame));
         }
         if matches!(frame, 24 | 121) {
-            world
-                .resource_mut::<Assets<Image>>()
-                .insert(props.paint.id(), edits.next().unwrap())?;
+            match edits.next().unwrap() {
+                PaintEdit::Upload(image) => {
+                    world
+                        .resource_mut::<Assets<Image>>()
+                        .insert(props.paint.id(), *image)?;
+                }
+                PaintEdit::Bind(handle) => {
+                    let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
+                    let mut face = materials.get_mut(&props.face).unwrap();
+                    face.base_color_texture = Some(handle.clone());
+                    face.emissive_texture = Some(handle.clone());
+                    props.paint = handle;
+                }
+            }
         }
         if (16..56).contains(&frame) {
             let count = (5001 - library.len()).min(128);
@@ -755,6 +804,8 @@ fn measure_material_approach() -> Result<()> {
                 },
                 "stage_labels": labels,
                 "managed": managed,
+                "resident_paint": resident_paint,
+                "second_frame": second_frame,
                 "size": size.to_array(),
                 "seed": seed,
                 "adapter": game.adapter,

@@ -154,3 +154,36 @@ fn emitter_changes_and_unknown_materials_still_invalidate_globally() {
         "an unknown used material must fail closed"
     );
 }
+
+#[test]
+fn only_resident_opaque_color_maps_can_keep_irradiance_points() {
+    let f = Fixture::new();
+    let map = Handle::<Image>::default();
+    let mut paint = StandardMaterial {
+        base_color_texture: Some(map.clone()),
+        emissive_texture: Some(map.clone()),
+        ..Default::default()
+    };
+    let state = |material: &StandardMaterial| {
+        extended_material_state(
+            f.used,
+            material,
+            7,
+            &RenderAssets::default(),
+            (&f.detailed, &f.gaussian, &f.lommel),
+        )
+    };
+    let mut first = state(&paint);
+    let mut next = state(&paint);
+    next.ready = true;
+    assert!(!next.is_color_update_from(&first));
+    first.ready = true;
+    assert!(next.is_color_update_from(&first));
+    next.hash += 1;
+    assert!(!next.is_color_update_from(&first));
+    paint.alpha_mode = bevy_material::AlphaMode::Mask(0.5);
+    assert!(!state(&paint).color_maps_only);
+    paint.alpha_mode = bevy_material::AlphaMode::Opaque;
+    paint.normal_map_texture = Some(map);
+    assert!(!state(&paint).color_maps_only);
+}

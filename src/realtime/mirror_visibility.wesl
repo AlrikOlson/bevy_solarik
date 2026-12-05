@@ -1,6 +1,7 @@
+import bevy_solarik::realtime::opaque_sampling::HAS_SHADING_MAP;
 import bevy_solarik::scene::fog::fog_transmission;
 import bevy_solarik::realtime::mirror_motion::{is_mirror, first_mirror, append_mirror, terminal_surface,
-    MIRROR_DEPTH, MIRROR_EXACT, MIRROR_REUSED, MIRROR_PRIOR_DEPTH};
+    MIRROR_DEPTH, MIRROR_EXACT, MIRROR_REUSED, MIRROR_PRIOR_DEPTH, MIRROR_SPATIAL_CANDIDATE, MIRROR_TEXTURED_EMISSION};
 import bevy_solarik::realtime::gbuffer_utils::{gpixel_resolve, camera_outgoing, mirror_pixel};
 import bevy_solarik::realtime::realtime_bindings::{view, depth_buffer, gbuffer, attachment_pixel, sky_changed};
 import bevy_solarik::realtime::camera_visibility::raster_hidden;
@@ -9,7 +10,7 @@ import bevy_solarik::scene::brdf::{fresnel, has_zero_scattering};
 import bevy_solarik::scene::scene_hit::{scene_hit_is_triangle, scene_hit_is_miss};
 import bevy_solarik::scene::raytracing_scene_bindings::{
     trace_glass_ray_filtered, resolve_ray_hit_filtered, scene_hit_material, emitted_radiance, sample_sky,
-    primary_ray_cone, advance_ray_cone, ray_max_distance, sky_light, RAY_T_MIN, MATERIAL_FLAG_SOLID_DIELECTRIC,
+    primary_ray_cone, advance_ray_cone, ray_max_distance, sky_light, RAY_T_MIN, MATERIAL_FLAG_SOLID_DIELECTRIC, TEXTURE_MAP_NONE,
     MATERIAL_FLAG_ALPHA_BLEND, MATERIAL_FLAG_DIFFUSE_BLEND
 };
 
@@ -106,6 +107,22 @@ fn mirror_visibility(@builtin(global_invocation_id) id: vec3u) {
                     }
                 }
             }
+        }
+        if settings.history_valid == 0u && any(material.emissive > vec3f(0.0)) && material.emissive_texture_id != TEXTURE_MAP_NONE {
+            g.w |= MIRROR_TEXTURED_EMISSION;
+        }
+        // For a fresh broad lobe on one matte triangle, the current signal is free
+        // until reconstruction. Three exact binary16 integers identify that primitive.
+        if settings.history_valid == 0u && (settings.visibility & HAS_SHADING_MAP) != 0u
+            && view.clip_from_view[3].w == 0.0 && simple && sky_light.fog_count == 0u && bounce == 0u
+            && hit.material.roughness >= 0.16 && hit.material.metallic == 0.0
+            && !hit.material.lommel && hit.material.gaussian_weight == 0.0 && hit.material.diffuse_transmission == 0.0
+            && all(material.emissive == vec3f(0.0)) && cos_view > 0.25
+            && abs(dot(hit.world_normal,hit.triangle_world_normal)) >= 0.99999 {
+            let primitive = ray.triangle.primitive;
+            textureStore(signal, pixel, vec4f(f32(primitive & 2047u), f32((primitive >> 11u) & 2047u),
+                f32(primitive >> 22u), 0.0));
+            g.w |= MIRROR_SPATIAL_CANDIDATE;
         }
         textureStore(guides, pixel, g);
         return;

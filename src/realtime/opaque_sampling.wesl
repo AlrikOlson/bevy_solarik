@@ -1,6 +1,6 @@
 import bevy_solarik::realtime::camera_visibility::raster_hidden;
 import bevy_solarik::realtime::gbuffer_utils::mirror_pixel;
-import bevy_solarik::realtime::mirror_motion::MIRROR_READY;
+import bevy_solarik::realtime::mirror_motion::{MIRROR_READY, MIRROR_DEPTH, MIRROR_SPATIAL_CANDIDATE};
 import bevy_solarik::realtime::gbuffer_utils::{reconstruct_world_position, camera_outgoing, retain_sample_address, retain_surface};
 import bevy_solarik::realtime::realtime_bindings::{constants, view, view_output, gbuffer, depth_buffer, attachment_pixel};
 import bevy_pbr::deferred::types::unpack_24bit_normal;
@@ -10,6 +10,8 @@ import bevy_render::utils::octahedral_decode;
 @group(1) @binding(27) var shading_samples: texture_2d<u32>;
 @group(1) @binding(28) var sampling_output: texture_storage_2d<rg32uint, write>;
 @group(1) @binding(31) var reflected_surfaces: texture_2d<u32>;
+@group(1) @binding(34) var mirror_primitives: texture_2d<f32>;
+const SPATIAL_MIRROR: u32 = 0x80000000u;
 const HAS_SHADING_MAP: u32 = 0x20000000u;
 @group(1) @binding(36) var output_blocks: texture_storage_2d<rg32uint, write>;
 @group(1) @binding(37) var shading_blocks: texture_2d<u32>;
@@ -49,7 +51,7 @@ fn address_pixel(address: u32) -> vec2u {
 fn spatial_source(pixel: vec2u, flags: u32) -> vec2u {
     let address = sample_address(pixel, flags);
     if address == 0u { return pixel; }
-    if address >= RESOLVED_MIRROR { return vec2u(view.main_pass_viewport.zw); }
+    if address >= SPATIAL_MIRROR { return vec2u(view.main_pass_viewport.zw); }
     return address_pixel(address);
 }
 
@@ -124,6 +126,24 @@ fn coarse_source(pixel: vec2u, stride: u32, phase: vec2u, size: vec2u) -> u32 {
     return 0u;
 }
 
+// Native rays establish both silhouettes and terminal identities. Share only this
+// frame's stochastic shading, with a rotated donor that always traces its own ray.
+fn mirror_sample(pixel: vec2u, size: vec2u, material: vec4u) -> u32 {
+    let g = textureLoad(reflected_surfaces, pixel, 0);
+    if (g.w & MIRROR_READY) != 0u { return RESOLVED_MIRROR; }
+    if (g.w & MIRROR_SPATIAL_CANDIDATE) == 0u { return 0u; }
+    let phase = vec2u(constants.render_frame, constants.render_frame >> 1u) & vec2u(1u);
+    let anchor = (pixel & ~vec2u(1u)) + phase;
+    if all(pixel == anchor) || any(anchor >= size) { return 0u; }
+    if any(textureLoad(gbuffer, attachment_pixel(anchor), 0) != material) { return 0u; }
+    let other = textureLoad(reflected_surfaces, anchor, 0);
+    if (other.w & (MIRROR_READY | MIRROR_SPATIAL_CANDIDATE)) != MIRROR_SPATIAL_CANDIDATE || other.y != g.y { return 0u; }
+    let depth = bitcast<f32>(g.x & ~MIRROR_DEPTH);
+    if abs(bitcast<f32>(other.x & ~MIRROR_DEPTH) - depth) > 0.001 * depth { return 0u; }
+    if any(textureLoad(mirror_primitives, pixel, 0).xyz != textureLoad(mirror_primitives, anchor, 0).xyz) { return 0u; }
+    return SPATIAL_MIRROR | (1u + anchor.x + anchor.y * size.x);
+}
+
 fn classify(pixel: vec2u, size: vec2u, stride: u32, phase: vec2u) -> u32 {
     if any(pixel >= size) { return NO_SCATTERING_SAMPLE; }
     let p = attachment_pixel(pixel);
@@ -134,10 +154,7 @@ fn classify(pixel: vec2u, size: vec2u, stride: u32, phase: vec2u) -> u32 {
     if raster_hidden(pixel, constants.reset) || textureLoad(depth_buffer, p, 0) == 0.0 || absorbing {
         return NO_SCATTERING_SAMPLE;
     }
-    if (constants.reset & 0x08000000u) != 0u && mirror_pixel(material)
-        && (textureLoad(reflected_surfaces, pixel, 0).w & MIRROR_READY) != 0u {
-        return RESOLVED_MIRROR;
-    }
+    if (constants.reset & 0x08000000u) != 0u && mirror_pixel(material) { return mirror_sample(pixel, size, material); }
     // A sharp lobe owns its native sample; none of the coarse anchors can serve it.
     if (material.r >> 24u) <= 38u { return 0u; }
     if view.clip_from_view[3].w != 0.0 {
@@ -226,6 +243,12 @@ fn publish_samples(@builtin(global_invocation_id) id: vec3u) {
             let value = select(emitted, vec3f(0.0), raster_hidden(id.xy, constants.reset));
             textureStore(view_output, p, vec4f(value, 1.0));
         }
+        return;
+    }
+    if (address & SPATIAL_MIRROR) != 0u {
+        retain_surface(id.xy, 0.0, vec4u(0u));
+        let source = address_pixel(address & ~SPATIAL_MIRROR);
+        textureStore(view_output, attachment_pixel(id.xy), textureLoad(view_output, attachment_pixel(source)));
         return;
     }
     retain_sample_address(id.xy, address);

@@ -3,7 +3,7 @@ import bevy_solarik::scene::fog::{segment_transmission, sky_through_segment};
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::trace_glass_ray_filtered;
 @if(UNTEXTURED_TRIANGLES || OPAQUE_TRANSPORT) import bevy_solarik::scene::raytracing_scene_bindings::constant_absorber;
 @if(VIEW_LIGHT_PROPOSALS) import bevy_solarik::realtime::presample_light_tiles::sample_view_light;
-import bevy_solarik::realtime::mirror_motion::MIRROR_READY;
+import bevy_solarik::realtime::mirror_motion::{MIRROR_READY, MIRROR_TEXTURED_EMISSION};
 import bevy_solarik::realtime::opaque_sampling::shading_pixel;
 import bevy_solarik::realtime::camera_visibility::{raster_hidden, raster_incident_medium};
 import bevy_solarik::scene::brdf::has_zero_scattering;
@@ -117,8 +117,15 @@ fn specular_gi(@builtin(global_invocation_id) dispatch: vec3<u32>) {
         && (textureLoad(mirror_guides, global_id.xy, 0).w & MIRROR_READY) != 0u { return; }
 }
     var radiance: vec3<f32>;
-    if settings.samples_per_pixel > 1u && surface.material.roughness <= MIRROR_ROUGHNESS_THRESHOLD {
-        radiance = sample_reflection_footprint(global_id.xy, depth, surface, &rng);
+    var footprint_samples = select(1u, 4u, settings.samples_per_pixel > 1u);
+@if(NATIVE_MIRROR_SAMPLING) {
+    if footprint_samples == 1u && (settings.reconstruct & 4u) != 0u && surface.material.roughness <= MIRROR_ROUGHNESS_THRESHOLD
+        && (textureLoad(mirror_guides, global_id.xy, 0).w & MIRROR_TEXTURED_EMISSION) != 0u {
+        footprint_samples = 2u;
+    }
+}
+    if footprint_samples > 1u && surface.material.roughness <= MIRROR_ROUGHNESS_THRESHOLD {
+        radiance = sample_reflection_footprint(global_id.xy, depth, surface, footprint_samples, &rng);
     } else {
         let count = select(1u, lighting_sample_count(pixel_angle(view.clip_from_view, view.main_pass_viewport.w)),
             settings.reconstruct != 0u && surface.material.roughness > MIRROR_ROUGHNESS_THRESHOLD);
@@ -147,14 +154,18 @@ fn unproject_sample(ndc: vec2f, depth: f32) -> vec3f {
 // The G-buffer owns primary visibility and all other lighting terms. Only
 // transfer the specular origin/normal to a nearby sample on a compatible
 // surface. At a depth or material boundary retain the raster primary.
-fn sample_reflection_footprint(pixel: vec2u, depth: f32, center: ResolvedGPixel, rng: ptr<function,u32>) -> vec3f {
+fn sample_reflection_footprint(pixel: vec2u, depth: f32, center: ResolvedGPixel, count: u32, rng: ptr<function,u32>) -> vec3f {
     let pixel_to_ndc = vec2f(2.0, -2.0) / view.main_pass_viewport.zw;
     let center_ndc = (vec2f(pixel) + 0.5) * pixel_to_ndc + vec2f(-1.0, 1.0);
     let pixel_width = distance(center.world_position, unproject_sample(center_ndc + pixel_to_ndc, depth));
     let center_outgoing = normalize(unproject_sample(center_ndc, 1.0) - unproject_sample(center_ndc, 0.5));
     var sum = vec3f(0.0);
-    for (var i = 0u; i < 4u; i++) {
-        let stratum = vec2f(f32(i & 1u), f32(i >> 1u));
+    // The first frame of new emissive detail samples opposite quadrants. Rotate
+    // the diagonal across pixels and frames. The four-sample mode visits all four.
+    let parity = (pixel.x + pixel.y + settings.frame_index) & 1u;
+    for (var i = 0u; i < count; i++) {
+        let quadrant = select(i, (3u * i) ^ parity, count == 2u);
+        let stratum = vec2f(f32(quadrant & 1u), f32(quadrant >> 1u));
         let offset = (stratum + rand_vec2f(rng)) * 0.5 - 0.5;
         let ndc = center_ndc + offset * pixel_to_ndc;
         let near = unproject_sample(ndc, 1.0);
@@ -190,7 +201,7 @@ fn sample_reflection_footprint(pixel: vec2u, depth: f32, center: ResolvedGPixel,
         }
         sum += trace_primary_specular(pixel, surface, outgoing, distance(view.world_position, surface.world_position), 2.0, vec4f(0.0), rng);
     }
-    return sum * 0.25;
+    return sum / f32(count);
 }
 
 fn trace_primary_specular(pixel: vec2u, surface: ResolvedGPixel, wo: vec3f, distance: f32, samples_per_axis: f32, incident: vec4f, rng: ptr<function, u32>) -> vec3f {

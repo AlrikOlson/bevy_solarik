@@ -19,7 +19,7 @@ pub(super) const SPECULAR_BINDINGS: &[u32] = &[0, 2, 7, 8, 12, 13, 14, 25, 27, 3
 pub(super) const MIRROR_BINDINGS: &[u32] = &[7, 8, 12, 13, 14, 25, 32, 33, 34, 35];
 pub(super) const CACHE_BINDINGS: &[u32] = &[2, 12, 14, 21, 23];
 pub(super) const PRIMARY_BINDINGS: &[u32] = &[0, 2, 7, 8, 9, 10, 12, 13, 14, 25, 30];
-pub(super) const SHADING_MAP_BINDINGS: &[u32] = &[7, 8, 12, 25, 28, 31, 36, 38];
+pub(super) const SHADING_MAP_BINDINGS: &[u32] = &[7, 8, 12, 25, 28, 31, 34, 36, 38];
 pub(super) const SHADING_COPY_BINDINGS: &[u32] = &[0, 7, 8, 10, 12, 25, 27];
 pub(super) const VISIBILITY_BINDINGS: &[u32] = &[8, 12, 26, 29];
 
@@ -38,14 +38,14 @@ pub(super) fn pass_layout(
     }
 }
 
-pub(super) fn pass_group(
+pub(super) fn pass_group<'a>(
     device: &RenderDevice,
     cache: &PipelineCache,
     layout: &BindGroupLayoutDescriptor,
-    entries: &[BindGroupEntry],
+    entries: impl IntoIterator<Item = &'a BindGroupEntry<'a>>,
 ) -> BindGroup {
     let selected: Vec<_> = entries
-        .iter()
+        .into_iter()
         .filter(|e| layout.entries.iter().any(|l| l.binding == e.binding))
         .cloned()
         .collect();

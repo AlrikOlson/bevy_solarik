@@ -51,6 +51,8 @@ fn cache_history_gpu() {
 @group(0) @binding(1) var<storage,read_write> output:array<vec4<f32>>;
 const WORLD_CACHE_MAX_TEMPORAL_SAMPLES=32.0;
 const WORLD_CACHE_EMPTY_CELL=0u;
+struct CachePoint { position:vec3f, last_traced_frame:u32, normal:vec3f, support_radius:f32 }
+var<private> world_cache_geometry_data:array<CachePoint,1>;
 var<private> world_cache_life:array<u32,1>;
 var<private> scene_history_regions:array<vec4f,16>;
 var<private> world_cache_checksums:array<u32,1>;
@@ -68,9 +70,18 @@ fn probe() {
   world_cache_checksums[0]=10u;
   world_cache_radiance[0]=vec4(10.0);
   world_cache_luminance_deltas[0]=10.0;
-  decay_world_cache_cell(0u,reset==1u);
+  decay_world_cache_cell(0u,reset==1u,false);
   output[reset+1u]=vec4(f32(world_cache_life[0]),f32(world_cache_checksums[0]),world_cache_radiance[0].x,world_cache_luminance_deltas[0]);
  }
+ world_cache_life[0]=10u;
+ world_cache_checksums[0]=25u;
+ world_cache_radiance[0]=vec4f(5.0);
+ world_cache_luminance_deltas[0]=3.0;
+ world_cache_geometry_data[0]=CachePoint(vec3f(4.0),37u,vec3f(0.0,1.0,0.0),32.0);
+ decay_world_cache_cell(0u,true,true);
+ output[7]=vec4f(f32(world_cache_life[0]),f32(world_cache_checksums[0]),world_cache_radiance[0].a,world_cache_luminance_deltas[0]);
+ let point=world_cache_geometry_data[0];
+ output[8]=vec4f(point.position.x,point.normal.y,f32(point.last_traced_frame),point.support_radius);
  output[3]=vec4(
   f32(cache_support_is_valid(vec3(0.0),10.0,1000.0)),
   f32(cache_support_is_valid(vec3(0.0),2000.0,1000.0)),
@@ -119,7 +130,7 @@ fn probe() {
         });
         let output = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: 7 * 16,
+            size: 9 * 16,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
@@ -183,6 +194,16 @@ fn probe() {
                 samples[1],
                 [9.0, 10.0, 10.0, 10.0],
                 "normal decay preserves live radiance"
+            );
+            assert_eq!(
+                samples[7],
+                [9.0, 25.0, 0.0, 0.0],
+                "relighting clears energy and keeps the occupied hash slot"
+            );
+            assert_eq!(
+                samples[8],
+                [4.0, 1.0, 0.0, 0.0],
+                "only a newly traced point can supply a light sample"
             );
             assert_eq!(samples[2], [0.0; 4], "reset must discard all cache history");
             assert_eq!(

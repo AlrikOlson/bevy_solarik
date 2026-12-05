@@ -12,7 +12,9 @@ const MIRROR_DEPTH: u32 = 0x80000000u;
 const MIRROR_REUSED: u32 = 0x80000000u;
 const MIRROR_EXACT: u32 = 0x40000000u;
 const MIRROR_READY: u32 = MIRROR_REUSED | MIRROR_EXACT;
-const MIRROR_PRIOR_DEPTH: u32 = 0x3ffffffcu;
+const MIRROR_SPATIAL_CANDIDATE: u32 = 4u;
+const MIRROR_TEXTURED_EMISSION: u32 = 8u;
+const MIRROR_PRIOR_DEPTH: u32 = 0x3ffffff0u;
 
 struct AffineReflection {
     linear: mat3x3f,

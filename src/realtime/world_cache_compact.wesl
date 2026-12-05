@@ -32,7 +32,8 @@ fn decay_world_cache(@builtin(global_invocation_id) global_id: vec3<u32>) {
             reset = !cache_support_is_valid(geometry.world_position, geometry.support_radius, constants.stable_radius);
         }
     }
-    decay_world_cache_cell(cell, reset);
+    let relight = (constants.reset & 8u) != 0u && !sky_changed();
+    decay_world_cache_cell(cell, reset, relight);
 }
 
 // Strict containment rejects nonfinite/unknown support and boundary contact.
@@ -41,19 +42,22 @@ fn cache_support_is_valid(position: vec3<f32>, support_radius: f32, stable_radiu
     return support_radius >= 0.0 && length(position) + support_radius < stable_radius;
 }
 
-// A reset discards world-space history too, including after coordinate rebasing.
-// An expired cell has no checksum, accumulated radiance or luminance history.
+// A material-only edit keeps occupied points and normals for fresh irradiance
+// sampling. A geometric reset or natural expiry releases the hash slot.
 @if(WORLD_CACHE_NON_ATOMIC_LIFE_BUFFER)
-fn decay_world_cache_cell(index: u32, reset: bool) {
-    var life = select(world_cache.life[index], 1u, reset);
-    if life > 0u {
-        life -= 1u;
-        world_cache.life[index] = life;
-
+fn decay_world_cache_cell(index: u32, reset: bool, relight: bool) {
+    let previous_life = world_cache.life[index];
+    if previous_life == 0u { return; }
+    let life = select(previous_life - 1u, 0u, reset && !relight);
+    world_cache.life[index] = life;
+    if life == 0u || relight {
+        world_cache.radiance[index] = vec4f(0.0);
+        world_cache.luminance_deltas[index] = 0.0;
         if life == 0u {
             world_cache.checksums[index] = WORLD_CACHE_EMPTY_CELL;
-            world_cache.radiance[index] = vec4(0.0);
-            world_cache.luminance_deltas[index] = 0.0;
+        } else {
+            world_cache.geometry_data[index].last_traced_frame = 0u;
+            world_cache.geometry_data[index].support_radius = 0.0;
         }
     }
 }

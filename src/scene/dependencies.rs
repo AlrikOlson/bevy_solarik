@@ -24,8 +24,20 @@ struct MaterialState {
     uses: super::material_residency::MaterialImages,
     images: Vec<ImageState>,
     emitter: bool,
+    color_maps_only: bool,
+    emissive_extent: bevy_math::UVec2,
     ready: bool,
 }
+impl MaterialState {
+    fn is_color_update_from(&self, old: &Self) -> bool {
+        old.ready
+            && self.ready
+            && self.color_maps_only
+            && old.hash == self.hash
+            && old.uses == self.uses
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 struct MeshState {
     revision: u64,
@@ -45,6 +57,9 @@ pub(super) struct Changes {
     pub materials: HashSet<AssetId<StandardMaterial>>,
     pub global: bool,
     pub material_table_changed: bool,
+    /// All changed surfaces kept the same opaque geometry and normal field.
+    pub only_color_images: bool,
+    pub gained_emissive_detail: bool,
     old_bounds: HashMap<AssetId<Mesh>, Option<Bounds>>,
     old_emitters: HashSet<AssetId<StandardMaterial>>,
 }
@@ -106,6 +121,17 @@ fn extended_material_state(
         .collect();
     MaterialState {
         hash: hash.finish(),
+        color_maps_only: material.alpha_mode == bevy_material::AlphaMode::Opaque
+            && material.specular_transmission == 0.0
+            && material.normal_map_texture.is_none()
+            && material.metallic_roughness_texture.is_none()
+            && detail.is_none()
+            && water.is_none(),
+        emissive_extent: material
+            .emissive_texture
+            .as_ref()
+            .and_then(|handle| images.get(handle.id()))
+            .map_or(bevy_math::UVec2::ZERO, GpuImage::size_2d),
         ready: dependencies.iter().all(Option::is_some),
         images: dependencies,
         uses,
@@ -152,7 +178,10 @@ impl Dependencies {
             mesh_ids.insert(mesh);
             material_ids.insert(material);
         }
-        let mut changes = Changes::default();
+        let mut changes = Changes {
+            only_color_images: true,
+            ..Default::default()
+        };
         let globals = global_images
             .into_iter()
             .map(|id| image_state(images, id))
@@ -196,6 +225,14 @@ impl Dependencies {
             }
             if state.as_ref() != old {
                 changes.materials.insert(id);
+                if let Some((previous, next)) = old.zip(state.as_ref())
+                    && next.is_color_update_from(previous)
+                {
+                    changes.gained_emissive_detail |=
+                        next.emissive_extent.cmpgt(previous.emissive_extent).any();
+                } else {
+                    changes.only_color_images = false;
+                }
                 changes.global |=
                     old.is_some_and(|m| m.emitter) || state.as_ref().is_none_or(|s| s.emitter);
             }
@@ -210,6 +247,9 @@ impl Dependencies {
         }
         changes.material_table_changed =
             !changes.materials.is_empty() || self.materials.len() != next_materials.len();
+        changes.only_color_images &= !changes.materials.is_empty()
+            && changes.meshes.is_empty()
+            && self.materials.len() == next_materials.len();
         self.meshes = next_meshes;
         self.materials = next_materials;
         changes

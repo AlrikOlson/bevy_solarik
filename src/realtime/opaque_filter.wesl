@@ -1,5 +1,5 @@
-import bevy_solarik::realtime::mirror_motion::{MIRROR_DEPTH, MIRROR_READY};
-import bevy_solarik::realtime::opaque_sampling::{RESOLVED_MIRROR, NO_SCATTERING_SAMPLE};
+import bevy_solarik::realtime::mirror_motion::{MIRROR_DEPTH, MIRROR_READY, MIRROR_PRIOR_DEPTH};
+import bevy_solarik::realtime::opaque_sampling::{RESOLVED_MIRROR, NO_SCATTERING_SAMPLE, SPATIAL_MIRROR};
 import bevy_solarik::realtime::camera_visibility::{hides_raster, HAS_CAMERA_HITS};
 import bevy_pbr::deferred::types::unpack_24bit_normal;
 import bevy_pbr::render::rgb9e5::rgb9e5_to_vec3_;
@@ -150,7 +150,7 @@ fn filter_mirror(id: vec2u, surface: vec4u, raw: vec3f) {
     let q = vec2i(round(vec2f(id) - vec2f(size) * unpack2x16float(g.z)));
     if (flags & 3u) != 0u && sky_revisions.x == sky_revisions.y && all(q >= vec2i(0)) && all(q < size) {
         let old = textureLoad(previous_guides, q, 0);
-        let expected = bitcast<f32>(g.w);
+        let expected = bitcast<f32>(g.w & MIRROR_PRIOR_DEPTH);
         let old_depth = bitcast<f32>(old.x & ~MIRROR_DEPTH);
         if (old.x & MIRROR_DEPTH) != 0u && old.y == g.y && abs(old_depth - expected) <= 0.0025 * expected {
             let saved = textureLoad(previous_signal, q, 0);
@@ -169,7 +169,7 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3u) {
     if any(id.xy >= vec2u(size)) { return; }
     let address = donor(id.xy);
     if address == RESOLVED_MIRROR { return; }
-    if address != 0u {
+    if address == NO_SCATTERING_SAMPLE || (address != 0u && address < SPATIAL_MIRROR) {
         textureStore(signal, id.xy, vec4f(0.0));
         let old = select(vec4u(0u, address, 0xffffffffu, 0u), vec4u(0u), address == NO_SCATTERING_SAMPLE);
         textureStore(guides, id.xy, old);
@@ -292,7 +292,7 @@ fn publish(@builtin(global_invocation_id) id: vec3u) {
     let address = donor(id.xy);
     if address == NO_SCATTERING_SAMPLE { return; }
     var source = id.xy;
-    if address != 0u && address != RESOLVED_MIRROR { source = source_pixel(address, textureDimensions(signal).x); }
+    if address != 0u && address < SPATIAL_MIRROR { source = source_pixel(address, textureDimensions(signal).x); }
     let value = textureLoad(signal,source);
     if value.a == 0.0 { return; }
     let pixel = vec2u(view.main_pass_viewport.xy) + id.xy;

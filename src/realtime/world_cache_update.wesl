@@ -1,3 +1,4 @@
+import bevy_solarik::realtime::surface_path::shade_surface_scattering;
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::{trace_surface_ray, advance_ray_cone};
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::sampling::trace_light_footprint;
 import bevy_solarik::realtime::realtime_bindings::world_cache;
@@ -91,8 +92,16 @@ fn sample_gi(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(global_inv
 }
         let cell_life = atomicLoad(&world_cache.life[cell_index]);
         let radiance = query_two_sided_world_cache_with_support(ray_hit.world_position, ray_hit.geometric_world_normal, ray_hit.material.diffuse_transmission, view.world_position, ray.t, cell_life, &rng);
-        incoming = ray_hit.material.base_color * radiance.rgb;
-        pending.w = max(pending.w, distance(geometry_data.world_position, ray_hit.world_position) + radiance.w);
+        if radiance.w < 0.0 && (constants.reset & 1u) != 0u {
+            // The old neighborhood has no current radiance. A cosine ray carries
+            // pi times fresh outgoing scattering. Direct sampling owns emission.
+            incoming = PI * shade_surface_scattering(ray_hit, -ray_direction, &rng);
+            // The fallback traces several segments whose combined bounds are unknown.
+            pending.w = bitcast<f32>(0x7f800000u);
+        } else {
+            incoming = ray_hit.material.base_color * radiance.rgb;
+            pending.w = max(pending.w, distance(geometry_data.world_position, ray_hit.world_position) + radiance.w);
+        }
     }
     if any(incoming != vec3f(0.0)) {
         let origin = geometry_data.world_position + geometry_data.world_normal * RAY_T_MIN;

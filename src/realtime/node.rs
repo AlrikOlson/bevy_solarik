@@ -891,21 +891,27 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     let selected_work = indirect_group(&s.world_cache_active_cells_dispatch);
     pass.set_bind_group(2, &active_work, &[]);
 
+    // On a color-only publication the old points and normals still lie on the
+    // current scene. Discard all their energy before issuing this frame's rays.
+    let relight_positions = reset_flags == 1
+        && !solarik_lighting.reset
+        && scene_bindings.history_only_color_images
+        && s.history
+            .has_one_pending_event(scene_bindings.history_generation);
+    let cache_flags = reset_flags | (u32::from(relight_positions) << 3);
     pass.set_pipeline(decay_world_cache_pipeline);
     pass.set_immediates(
         0,
         bytemuck::cast_slice(&[
             frame_index,
-            reset_flags,
+            cache_flags,
             render_frame,
             stable_radius.to_bits(),
         ]),
     );
     pass.dispatch_workgroups((WORLD_CACHE_SIZE / 1024) as u32, 1, 1);
 
-    // A full reset has already published an empty list. Geometry and lighting
-    // can register new cells later in this same frame.
-    if reset_flags & 1 == 0 {
+    if reset_flags & 1 == 0 || relight_positions {
         pass.set_pipeline(compact_world_cache_single_block_pipeline);
         pass.dispatch_workgroups((WORLD_CACHE_SIZE / 1024) as u32, 1, 1);
 
@@ -997,13 +1003,11 @@ pub fn solarik_lighting<const PRIMARY: bool>(
             (34, previous_signal),
             (35, current_signal),
         ));
-        let mut mirror_entries = entries.to_vec();
-        mirror_entries.extend_from_slice(&scratch[..]);
         let group = pass_group(
             &render_device,
             &pipeline_cache,
             &pipelines.mirrors.0,
-            &mirror_entries,
+            entries.iter().chain(scratch.iter()),
         );
         pass.set_bind_group(
             1,
@@ -1018,15 +1022,22 @@ pub fn solarik_lighting<const PRIMARY: bool>(
             0,
             bytemuck::cast_slice(&[
                 frame_index,
-                visibility_flags,
+                shading_flags,
                 render_frame,
                 u32::from(consecutive && (reset_flags == 0 || local_motion)),
             ]),
         );
         pass.dispatch_workgroups(dx, dy, 1);
     }
-    if let Some(([classify, finish_dispatch, _], _)) = sampling {
-        let group = group(&pipelines.shading_map.0);
+    if let (Some(([classify, finish_dispatch, _], _)), Some(history)) = (sampling, filtering) {
+        let current_signal = history.mirror_frames(frame_count.0).2;
+        let primitives = BindGroupEntries::with_indices(((34, current_signal),));
+        let group = pass_group(
+            &render_device,
+            &pipeline_cache,
+            &pipelines.shading_map.0,
+            entries.iter().chain(primitives.iter()),
+        );
         pass.set_pipeline(classify);
         pass.set_bind_group(1, &group, &[view_uniform_offset.offset]);
         pass.set_immediates(
@@ -1153,7 +1164,13 @@ pub fn solarik_lighting<const PRIMARY: bool>(
             frame_index,
             reflection_samples,
             shading_flags,
-            u32::from(denoiser.is_some()) | (u32::from(mirror_pass.is_some()) << 1),
+            u32::from(denoiser.is_some())
+                | (u32::from(mirror_pass.is_some()) << 1)
+                | (u32::from(
+                    mirror_pass.is_some()
+                        && relight_positions
+                        && scene_bindings.history_gained_emissive_detail,
+                ) << 2),
         ],
     );
     d.end(&mut pass);

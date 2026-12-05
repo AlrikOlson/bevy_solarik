@@ -92,6 +92,16 @@ Two cameras of the same resolution can reuse the GPU storage that passes direct 
 
 The median two-camera frame took 14.50 ms after the change, compared with 14.55 ms before. The median of the twelve per-run p99s went from 17.47 to 18.20 ms, including camera entry. Three runs in each build met the 16.67 ms p99 target. Across all 1,452 dual-camera frames per build, frames over budget fell from 269 to 190. Six native images kept mean absolute scene-linear error within 0.00001 of the previous renderer's error against Blender Cycles. [Material and camera replay](../tools/reference-capture/src/material_approach_tests.rs).
 
+### When full-detail paint arrives
+
+With two moving 1920 × 1080 views on M5 Max Metal, the frame that replaced the 16-pixel orange preview with the 512-pixel paint took **16.28 ms at the median**, compared with 16.83 ms before. It met 16.67 ms in 11 of 20 runs, compared with 10. GPU timestamps put diffuse lighting at 1.50–1.54 ms across the two views, down from 2.48 ms. The combined surface passes took 10.92 ms, down from 11.26–11.42 ms.
+
+Across all 20 balanced pairs on the shared workstation, the median two-camera p99 went from 16.91 to 17.47 ms. Frames over 16.67 ms went from 392 to 340 out of 2,420. The ordinary median frame took 13.87 ms, compared with 13.70 ms. The second camera still took 33.82 ms at the median to open, and peak Metal allocation was 1208.03 MiB. The slowest current run reached 87.61 ms at p99. [Offscreen replay](../tools/reference-capture/src/material_approach_tests.rs).
+
+When only an opaque color texture changes, the renderer can keep its sampled surface positions and normals. It discards their old lighting and recomputes it against the new paint. In the mirror, pixels on the same matte triangle can share newly computed shading after each pixel traces visibility. Newly visible detail in an emissive texture gets two samples across the reflected pixel. Across both seeds and cameras, reflected-paint mean absolute error on the update frame fell from 0.0264–0.0276 to 0.0211–0.0233 against a matched 512-sample Cycles image. [Compare the update frame and its darkest reflected paint](../tools/reference-capture/validation/compare_material_publication.py).
+
+For a control with the full paint uploaded before the camera starts moving, set `SOLARIK_MATERIAL_RESIDENT_PAINT=1`. To open the second view before the orange repaint, set `SOLARIK_MATERIAL_SECOND_FRAME=100`. The ordinary replay opens it on frame 121. Both versions publish the streamed full-detail paint on frame 143 when using the ordinary upload path. [Headless replay](../tools/reference-capture/src/material_approach_tests.rs).
+
 Set `SOLARIK_MATERIAL_PROFILE=1` for a separate diagnostic replay. In `frames.json`, each row records the time spent editing, updating through submission and waiting for completion. Each camera has its own `view_stages_ms` row indexed by `stage_labels`, including the camera's first draw. The profiling pass changes command encoding, so use ordinary runs for frame-budget comparisons.
 
 To replay a single seed offscreen, set a fresh output directory. Each frame includes the game update and waits for GPU completion. Repeat with seed `17` to use the same camera path with a different lighting seed.

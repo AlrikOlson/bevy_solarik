@@ -138,6 +138,8 @@ pub struct RaytracingSceneBindings {
     has_fog: bool,
     pub(crate) history_regional: bool,
     pub(crate) history_motion_only: bool,
+    pub(crate) history_only_color_images: bool,
+    pub(crate) history_gained_emissive_detail: bool,
     history_regions: StorageBuffer<Vec<Vec4>>,
     previous_frame_light_entities: Vec<SceneInstance>,
     settle_light_history: bool,
@@ -718,6 +720,22 @@ pub(crate) fn prepare_raytracing_scene_bindings(
     let mut history_binding_changed = false;
     if scene_cache.history_stable_radius.is_finite() {
         raytracing_scene_bindings.history_stable_radius = scene_cache.history_stable_radius;
+        raytracing_scene_bindings.history_only_color_images = changes.only_color_images
+            && instance_inputs_unchanged
+            && !full_inputs
+            && !blas_changed
+            && scene_cache.inputs.as_ref() == Some(&inputs)
+            && !fog_changed
+            && !collimated.is_changed()
+            && !fallback_texture.is_changed()
+            && !canopy.active
+            && !canopy.history_global_changed
+            && canopy.changed_bounds.is_empty()
+            && raytracing_scene_bindings
+                .material_residency
+                .capacity
+                .is_none();
+        raytracing_scene_bindings.history_gained_emissive_detail = changes.gained_emissive_detail;
         raytracing_scene_bindings.history_regional = !scene_cache.regions.global;
         raytracing_scene_bindings.history_motion_only =
             scene_cache.motion_only && !scene_cache.regions.global;
@@ -1693,6 +1711,8 @@ impl RaytracingSceneBindings {
             has_fog: false,
             history_regional: false,
             history_motion_only: false,
+            history_only_color_images: false,
+            history_gained_emissive_detail: false,
             history_regions: StorageBuffer::default(),
         }
     }
