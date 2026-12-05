@@ -91,7 +91,9 @@ In the regression the old lookup retained one of four visible meshes. The correc
 
 Upstream Bevy creates shader modules with all of wgpu's runtime checks off. The patched `RenderDevice::create_shader_module` leaves bounds checks off and turns loop bounding on. With loop bounding, naga adds a 64-bit iteration counter to every loop. In Metal an infinite loop is undefined behaviour, so without the counter the compiler may treat a loop that it cannot prove finite as unreachable and remove code that depends on it.
 
-On an Apple M5 Max this removed all direct light in Solarik's textured shader variant when the scene contained solid glass. In the kitchen with only its sun lit, adding a 1×1 white texture to the counter reduced the mean frame luminance to 29.0% of the untextured frame. With loop bounding the same edit gives 93.9%.
+On an Apple M5 Max this removed all direct light in Solarik's textured shader variant when the scene contained solid glass. In the kitchen with only its sun lit, adding a 1×1 white texture to the counter reduced the mean frame luminance to 29.0% of the untextured frame.
+
+The test compares the per-pixel median luminance of 9 frames before and after the edit, and compares the textured counter with the reference path tracer at 1,024 samples per pixel. A single frame is not a reliable measure in this scene: in about one frame in five, one pixel inside the water glass is 100 to 1,000 times brighter than the mean, and one such pixel raises the mean of a 384 × 216 frame by up to 39%. With loop bounding the median luminance changes by 0.1% to 0.3% and the textured counter is 0.4% brighter than the reference. With the current shaders the edit keeps the light also without loop bounding (median ratio 0.998), so the test no longer reproduces the removed code; it remains as a check against its return.
 
 ```sh
 cargo test --release -p solarik-reference --bins shader_compile_tests -- --ignored
