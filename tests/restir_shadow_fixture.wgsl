@@ -8,6 +8,7 @@ struct LightSample { light_id:u32, seed:u32 }
 struct ResolvedLightSample { radiance:vec3<f32>, world_position:vec4<f32> }
 struct LightContribution { radiance:vec3<f32>, inverse_pdf:f32, wi:vec3<f32>, solid_angle_pdf:f32 }
 struct Reservoir { sample:LightSample, confidence_weight:f32, unbiased_contribution_weight:f32 }
+struct DirectSample { endpoint: vec4f, wi: vec3f, energy: vec3f, mesh_pdf: f32 }
 struct DirectReceiver { position:vec3f, normal:vec3f, outgoing:vec3f, diffuse:vec3f, specular:vec3f, alpha2:f32, transmission:f32 }
 struct NeighborInfo { reservoir: Reservoir, receiver: DirectReceiver }
 struct ReservoirContribution { radiance:vec3<f32>, target_function:f32, wi:vec3<f32>, mesh_pdf:f32 }
@@ -39,12 +40,12 @@ fn probe() {
     var r=generate_initial_reservoir(receiver,vec2(0u),INITIAL_SAMPLES,&rng);
     var merged=merge_reservoirs(NeighborInfo(r,receiver),NeighborInfo(r,receiver),&rng);
     for(var i=0u;i<u32(config[0].a);i++) {
-        output[0]=vec4(shade_di_reservoir(merged,p,n,0.0).rgb,0.0);
+        output[0]=vec4(shade_direct_sample(reservoir_sample(merged),p,n,0.0).rgb,0.0);
         r=merged.merged_reservoir;
         r.confidence_weight=min(r.confidence_weight,20.0);
         merged=merge_reservoirs(NeighborInfo(r,receiver),NeighborInfo(r,receiver),&rng);
     }
-    output[0]=vec4(shade_di_reservoir(merged,p,n,0.0).rgb,0.0);
+    output[0]=vec4(shade_direct_sample(reservoir_sample(merged),p,n,0.0).rgb,0.0);
     output[1]=sample_random_light_ris(p,n,vec2(0u),&rng);
     output[2]=vec4(merged.merged_reservoir.unbiased_contribution_weight,0.0,0.0,0.0);
 }

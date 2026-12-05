@@ -67,8 +67,21 @@ impl LightingGpuTimer {
         queue: &RenderQueue,
         pairs: u32,
     ) -> Result<Vec<Option<f64>>> {
-        let count = pairs * 2;
-        assert!(count <= self.queries.count());
+        let intervals: Vec<_> = (0..pairs).map(|i| (2 * i, 2 * i + 1)).collect();
+        self.intervals(device, queue, &intervals)
+    }
+
+    pub fn intervals(
+        &self,
+        device: &RenderDevice,
+        queue: &RenderQueue,
+        intervals: &[(u32, u32)],
+    ) -> Result<Vec<Option<f64>>> {
+        let Some(last) = intervals.iter().map(|&(a, b)| a.max(b)).max() else {
+            return Ok(Vec::new());
+        };
+        assert!(last < self.queries.count());
+        let count = last + 1;
         let size = u64::from(count) * 8;
         let mut encoder = device.create_command_encoder(&Default::default());
         encoder.resolve_query_set(&self.queries, 0..count, &self.resolve, 0);
@@ -82,14 +95,16 @@ impl LightingGpuTimer {
         device.poll(wgpu::PollType::wait_indefinitely())?;
         receive.recv()??;
         let bytes = slice.get_mapped_range()?;
-        let mut times = vec![None; pairs as usize];
-        for (slot, pair) in times.iter_mut().zip(bytes.as_chunks::<16>().0) {
-            let first = u64::from_le_bytes(pair[..8].try_into()?);
-            let last = u64::from_le_bytes(pair[8..].try_into()?);
-            if first != u64::MAX && last != u64::MAX && last > first {
-                *slot = Some((last - first) as f64 * self.period_ns / 1e6);
-            }
-        }
+        let ticks = bytes.as_chunks::<8>().0;
+        let times = intervals
+            .iter()
+            .map(|&(a, b)| {
+                let first = u64::from_le_bytes(ticks[a as usize]);
+                let last = u64::from_le_bytes(ticks[b as usize]);
+                (first != 0 && last != u64::MAX && last > first)
+                    .then(|| (last - first) as f64 * self.period_ns / 1e6)
+            })
+            .collect();
         drop(bytes);
         self.readback.unmap();
         Ok(times)

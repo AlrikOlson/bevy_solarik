@@ -62,7 +62,9 @@ For an outdoor scene with a moving sun, the optional atmosphere can generate thi
 
 ## What the renderer samples
 
-Solarik selects direct lights according to estimated power. Emissive mesh area follows the instance transform. Point lights use Bevy’s intensity conversion and spots also use the cone and range falloff. An all-dark light list falls back to uniform selection. The probability of choosing the light is included in its contribution. [Light sampling measurements](light-sampling.md).
+When a scene has one to three point, spot or directional lights and no emissive meshes, realtime opaque shading samples each light from the receiving surface. A sphere light presents a disk whose size depends on its radius and distance. Solarik samples that disk, chooses one light using the receiver’s material response and traces its shadow through the scene. Dividing the selected contribution by its probability preserves the expected light from every source. [Visible-disk sampler](../src/realtime/analytic_direct.wesl) · [Open and partially occluded Cycles control](../tools/reference-capture/validation/analytic_light_disk.py).
+
+For larger light sets and emissive meshes, realtime shading reuses light samples across pixels and frames. The proposal table weighs sources by estimated power. Emissive mesh area follows the instance transform. Point and spot lights use Bevy’s intensity conversion, range and cone falloff. [Light sampling measurements](light-sampling.md).
 
 The first realtime indirect bounce mixes a sky direction with a cosine-weighted surface direction. Sampling a direction below the surface counts as a zero. The world cache and specular paths read the sky after a miss. [Sky sampling measurements](sky-sampling.md).
 

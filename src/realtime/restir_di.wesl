@@ -1,3 +1,4 @@
+import bevy_solarik::realtime::analytic_direct::{DirectSample, analytic_light_count, sample_analytic_lights};
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::sampling::trace_light_footprint;
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::primary_ray_cone;
 import bevy_solarik::realtime::opaque_sampling::{shading_pixel, spatial_source};
@@ -70,6 +71,7 @@ fn needs_light_reservoir(m: ResolvedMaterial) -> bool {
 
 @compute @workgroup_size(8, 8, 1)
 fn initial_and_temporal(@builtin(global_invocation_id) dispatch: vec3<u32>) {
+    if analytic_light_count() > 0u { return; }
     let global_id = vec3u(shading_pixel(dispatch.xy, lighting_constants.reset), 0u);
     if any(global_id.xy >= vec2u(view.main_pass_viewport.zw)) { return; }
 
@@ -134,14 +136,23 @@ fn spatial_and_shade(@builtin(global_invocation_id) dispatch: vec3<u32>) {
     }
     let wo = camera_outgoing(surface.world_position, view.view_from_world, view.clip_from_view);
     let receiver = direct_receiver(surface.world_position, surface.world_normal, surface.material, wo);
-    let input_reservoir = load_reservoir_b(global_id.xy);
-    let spatial = load_spatial_reservoir(global_id.xy, depth, surface.world_position, surface.world_normal, &rng);
-    let merge_result = merge_reservoirs(NeighborInfo(input_reservoir, receiver), spatial, &rng);
-    let combined_reservoir = merge_result.merged_reservoir;
-
-    // Reusable weights use an unoccluded target in both resampling modes.
-    // RGB connection transport belongs only to this receiver's shading.
-    store_reservoir_a(global_id.xy, combined_reservoir);
+    let count = analytic_light_count();
+    var sample: DirectSample;
+    if count != 0u {
+        sample = sample_analytic_lights(receiver, count, &rng);
+        // A scene may acquire another lamp or a mesh emitter on the next frame.
+        store_reservoir_a(global_id.xy, empty_reservoir());
+    } else {
+        let canonical = NeighborInfo(load_reservoir_b(global_id.xy), receiver);
+        let spatial = load_spatial_reservoir(global_id.xy, depth, surface.world_position, surface.world_normal, &rng);
+        let result = merge_reservoirs(canonical, spatial, &rng);
+        store_reservoir_a(global_id.xy, result.merged_reservoir);
+        sample = reservoir_sample(result);
+    }
+    if all(sample.energy == vec3f(0.0)) {
+        textureStore(view_output, attachment_pixel(global_id.xy), vec4f(surface.material.emissive * view.exposure, 1.0));
+        return;
+    }
 
     var raster_error = 0.0;
     // Finite-canopy and Gaussian primary surfaces write analytic intersection
@@ -150,18 +161,18 @@ fn spatial_and_shade(@builtin(global_invocation_id) dispatch: vec3<u32>) {
         raster_error = raster_reconstruction_error(global_id.xy, depth, surface.world_normal,
             view.main_pass_viewport.zw, view.world_from_clip, RASTER_SUBPIXEL_STEP);
     }
-    let connection = shade_di_reservoir(merge_result, surface.world_position, surface.world_normal, raster_error);
-    var brdf = evaluate_diffuse_brdf(wo, merge_result.wi, surface.world_normal, surface.material);
+    let connection = shade_direct_sample(sample, surface.world_position, surface.world_normal, raster_error);
+    var brdf = evaluate_diffuse_brdf(wo, sample.wi, surface.world_normal, surface.material);
     if surface.material.roughness > SPECULAR_GI_FOR_DI_ROUGHNESS_THRESHOLD {
         var weight = 1.0;
         // The independent glossy ray also sees mesh emitters. Partition their
         // common integrand even when the light proposal has been resampled.
-        if merge_result.mesh_pdf > 0.0 && surface.material.roughness <= DIFFUSE_GI_REUSE_ROUGHNESS_THRESHOLD {
+        if sample.mesh_pdf > 0.0 && surface.material.roughness <= DIFFUSE_GI_REUSE_ROUGHNESS_THRESHOLD {
             let normal = view_facing_normal(surface.world_normal, wo);
-            let bsdf_pdf = specular_brdf_pdf(wo, merge_result.wi, normal, surface.material.roughness);
-            weight = power_heuristic(merge_result.mesh_pdf, bsdf_pdf * connection.a);
+            let bsdf_pdf = specular_brdf_pdf(wo, sample.wi, normal, surface.material.roughness);
+            weight = power_heuristic(sample.mesh_pdf, bsdf_pdf * connection.a);
         }
-        brdf += weight * evaluate_specular_brdf(wo, merge_result.wi, surface.world_normal, surface.material);
+        brdf += weight * evaluate_specular_brdf(wo, sample.wi, surface.world_normal, surface.material);
     }
     var pixel_color = connection.rgb * brdf;
     pixel_color += surface.material.emissive;
@@ -169,17 +180,22 @@ fn spatial_and_shade(@builtin(global_invocation_id) dispatch: vec3<u32>) {
     textureStore(view_output, attachment_pixel(global_id.xy), vec4(pixel_color, 1.0));
 }
 
-fn shade_di_reservoir(result: ReservoirMergeResult, world_position: vec3<f32>, world_normal: vec3<f32>, raster_error: f32) -> vec4f {
-    if !reservoir_valid(result.merged_reservoir) { return vec4f(0.0); }
+fn reservoir_sample(result: ReservoirMergeResult) -> DirectSample {
+    if !reservoir_valid(result.merged_reservoir) { return DirectSample(); }
+    return DirectSample(result.selected_light_world_position, result.wi,
+        result.selected_sample_radiance * result.merged_reservoir.unbiased_contribution_weight, result.mesh_pdf);
+}
+
+fn shade_direct_sample(sample: DirectSample, world_position: vec3<f32>, world_normal: vec3<f32>, raster_error: f32) -> vec4f {
 @if(RAY_MATERIAL_FOOTPRINTS) {
     let width = primary_ray_cone(view.clip_from_view, view.main_pass_viewport.zw, distance(view.world_position,world_position)).x;
-    let transmission = trace_light_footprint(offset_surface_ray(world_position,world_normal,view.world_position,raster_error), result.selected_light_world_position, width).energy;
+    let transmission = trace_light_footprint(offset_surface_ray(world_position,world_normal,view.world_position,raster_error), sample.endpoint, width).energy;
 }
 @if(!RAY_MATERIAL_FOOTPRINTS) {
     let transmission = trace_light_transmission(offset_surface_ray(world_position, world_normal, view.world_position, raster_error),
-        result.selected_light_world_position);
+        sample.endpoint);
 }
-    return vec4f(result.selected_sample_radiance * result.merged_reservoir.unbiased_contribution_weight * transmission.rgb, transmission.a);
+    return vec4f(sample.energy * transmission.rgb, transmission.a);
 }
 
 fn generate_initial_reservoir(receiver: DirectReceiver, workgroup_id: vec2<u32>, samples: u32, rng: ptr<function, u32>) -> Reservoir {

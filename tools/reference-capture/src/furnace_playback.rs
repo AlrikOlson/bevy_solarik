@@ -2,6 +2,10 @@
 //! and density bytes so a second renderer can trace the same frame independently.
 #[path = "furnace_admission.rs"]
 mod admission;
+#[path = "furnace_light_tests.rs"]
+mod light_tests;
+#[path = "furnace_trace.rs"]
+mod trace;
 
 use super::*;
 use admission::new_pipelines;
@@ -348,6 +352,15 @@ fn furnace_smoke_playback() -> Result<()> {
     if let Some(dir) = &output {
         fs::create_dir_all(dir)?;
     }
+    let trace = if std::env::var_os("SOLARIK_FURNACE_STAGE_TRACE").is_some() {
+        if !raytraced {
+            return Err("surface stage tracing requires SOLARIK_FURNACE_RAY_LIGHTING".into());
+        }
+        Some(trace::FrameTrace::attach(&mut game, camera, mode)?)
+    } else {
+        None
+    };
+    let mut stage_times = serde_json::Map::new();
     let mut phases = serde_json::Map::new();
     let mut peak_bytes = None;
     let mut warmups = serde_json::Map::new();
@@ -441,6 +454,7 @@ fn furnace_smoke_playback() -> Result<()> {
         let mut phase_peak = None;
         let mut times = Vec::new();
         let mut phase_waits = Vec::new();
+        let mut stage_rows = Vec::new();
         for i in 0..frames {
             let start = Instant::now();
             if phase != "static" {
@@ -449,8 +463,15 @@ fn furnace_smoke_playback() -> Result<()> {
             let (_, wait) = game.frame_with_wait()?;
             times.push(start.elapsed().as_secs_f64() * 1000.0);
             phase_waits.push(wait);
+            if let Some(trace) = &trace {
+                // Resolve only after timing the completed frame, before applying the next edit.
+                stage_rows.push(trace.read(&game, phase != "clear")?);
+            }
             phase_peak = phase_peak
                 .max(solarik_reference::device_allocation(game.device.wgpu_device()).map(|x| x.0));
+        }
+        if trace.is_some() {
+            stage_times.insert(phase.to_owned(), json!(stage_rows));
         }
         phases.insert(phase.to_owned(), json!(times));
         waits.insert(phase.to_owned(), json!(phase_waits));
@@ -617,6 +638,7 @@ fn furnace_smoke_playback() -> Result<()> {
                 "whole_frame_ms":phases, "warmup_ms":warmups, "phase_peak_device_bytes":allocation, "peak_device_bytes":peak_bytes,
                 "edit_response":edit_response, "adapter":game.adapter, "startup_ms":startup,
                 "admission":admission_result, "post_submit_wait_ms":waits, "warmup_post_submit_wait_ms":warmup_waits,
+                "frame_gpu_stage_names":trace::FrameTrace::labels(), "frame_gpu_stage_ms":stage_times,
                 "pass_names":["eye_march","light_injection","second_scattering"], "profile_gpu_ms":profile, "surface_lighting_gpu_ms":surface_gpu_ms
             }))?,
         )?;

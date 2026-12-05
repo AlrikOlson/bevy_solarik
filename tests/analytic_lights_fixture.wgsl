@@ -3,6 +3,7 @@ struct DirectionalLight { direction_to_light: vec3f, cos_theta_max: f32, luminan
 struct LightSource { kind: u32, id: u32 }
 const LIGHT_SOURCE_KIND_DIRECTIONAL: u32 = 0u;
 const LIGHT_SAMPLE_LOCAL: f32 = 2.0;
+const PI_2: f32 = 6.28318530718;
 const RAY_T_MIN: f32 = 0.001;
 const RAY_T_MAX: f32 = 10000.0;
 fn ray_max_distance() -> f32 { return RAY_T_MAX; }
@@ -40,4 +41,25 @@ fn probe(@builtin(local_invocation_index) i: u32) {
     if i == 14u { origin.z = 3.0*s; }
     output[i] = vec4(analytic_light_radiance(origin, wi, limit, i != 11u && i != 15u,
         select(origin, vec3(0.0), i == 14u), vec3f(0.0)), 1.0);
+
+    let axis = normalize(select(vec3f(0.0, 0.0, 1.0), vec3f(1.0, -2.0, -3.0), i >= 4u));
+    let ratio = array<f32, 4>(0.6, 0.9995, 0.0001, 0.3)[i % 4u];
+    light = LocalLight(axis * s, ratio * s, vec3f(2.0), 1.0, axis, 1e10 * s, -1.0, -1.0, vec2f());
+    if i == 12u { light.radius = 2.0 * s; }
+    if i == 13u { light.radius = 1.001 * s; }
+    if i == 14u { light.cos_outer = 0.8; light.cos_inner = 0.9; }
+    if i == 15u { light.range = 0.1 * s; }
+    var irradiance = vec2f(0.0);
+    var worst = vec2f(0.0);
+    for (var j = 0u; j < 256u; j++) {
+        let u = (f32(j) + 0.5) / 256.0;
+        let sample = sample_sphere(light, vec3f(0.0), vec2f(u, fract(u * 89.0)));
+        if sample.energy.x <= 0.0 { continue; }
+        let value = sample.energy.x * dot(axis, sample.wi);
+        let radial = length(cross(sample.wi, axis));
+        irradiance += vec2f(value, select(0.0, value, radial > 0.5 * ratio));
+        let relative = (sample.endpoint.xyz - light.position) / light.radius;
+        worst = max(worst, vec2f(abs(length(relative) - 1.0), dot(relative, sample.wi)));
+    }
+    output[i + 16u] = vec4f(irradiance / 256.0, worst);
 }

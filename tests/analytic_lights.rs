@@ -3,10 +3,8 @@
 mod preprocess;
 use wgpu::util::DeviceExt;
 
-fn function(source: &str, name: &str) -> String {
-    let start = source
-        .find(&format!("fn {name}("))
-        .expect("production function");
+fn shader_item<'a>(source: &'a str, declaration: &str) -> &'a str {
+    let start = source.find(declaration).expect("production shader item");
     let body = start + source[start..].find('{').expect("body");
     let mut depth = 0;
     for (offset, ch) in source[body..].char_indices() {
@@ -15,13 +13,13 @@ fn function(source: &str, name: &str) -> String {
             '}' => {
                 depth -= 1;
                 if depth == 0 {
-                    return source[start..=body + offset].to_owned();
+                    return &source[start..=body + offset];
                 }
             }
             _ => {}
         }
     }
-    panic!("unterminated function");
+    panic!("unterminated shader item");
 }
 
 #[test]
@@ -47,10 +45,16 @@ fn analytic_lights_gpu() {
             .expect("types end");
         let mut source = sampling[types_start..types_end].to_owned();
         for name in ["analytic_light_radiance", "local_light_attenuation"] {
-            source.push_str(&function(sampling, name));
+            source.push_str(shader_item(sampling, &format!("fn {name}(")));
         }
+        let direct = include_str!("../src/realtime/analytic_direct.wesl");
+        source.push_str(shader_item(direct, "struct DirectSample {"));
+        source.push_str(shader_item(direct, "fn sample_sphere("));
+        let maths = include_str!("../vendor/bevy_render/src/maths.wesl");
+        source.push_str(shader_item(maths, "fn copysign("));
+        source.push_str(shader_item(maths, "fn orthonormalize("));
         let vacuum = preprocess::select(include_str!("../src/scene/fog.wesl"), &["NO_FOG_VOLUMES"]);
-        source.push_str(&function(&vacuum, "fog_transmission"));
+        source.push_str(shader_item(&vacuum, "fn fog_transmission("));
         source.push_str(include_str!("analytic_lights_fixture.wgsl"));
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("production analytic lights"),
@@ -66,7 +70,7 @@ fn analytic_lights_gpu() {
         });
         let output = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: 16 * 16,
+            size: 32 * 16,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
@@ -146,6 +150,41 @@ fn analytic_lights_gpu() {
                         "case {i} scale {scale}: {sample:?}, expected {expected}"
                     );
                 }
+            }
+            // Integrating a uniform sphere against a facing receiver gives
+            // π L (r / d)². A central blocker with half its angular sine removes
+            // one quarter of that projected area. Exercise 256 stratified rays.
+            for (i, value) in samples[16..].iter().enumerate() {
+                let ratio = [0.6f32, 0.9995, 0.0001, 0.3][i % 4];
+                if i >= 12 {
+                    assert_eq!(*value, [0.0; 4], "inside sphere, spot or range exclusion");
+                } else {
+                    let irradiance = core::f32::consts::PI * 2.0 * ratio * ratio;
+                    assert!(
+                        (value[0] / irradiance - 1.0).abs() < 0.0001,
+                        "{i} {value:?}"
+                    );
+                    assert!(
+                        (value[1] / irradiance - 0.75).abs() < 0.005,
+                        "{i} {value:?}"
+                    );
+                    assert!(value[2] < 0.004, "off-sphere shadow endpoint {i} {value:?}");
+                    assert!(
+                        value[3] <= 0.0001,
+                        "backfacing emitter sample {i} {value:?}"
+                    );
+                }
+            }
+            if scale == 1.0
+                && let Some(path) = std::env::var_os("SOLARIK_ANALYTIC_DISK_CAPTURE")
+            {
+                let rows = [(0.6, 16), (0.3, 19)].map(|(radius, i)| {
+                    serde_json::json!({
+                        "radius": radius, "distance": 1.0, "radiance": 2.0,
+                        "open_irradiance": samples[i][0], "blocked_irradiance": samples[i][1],
+                    })
+                });
+                std::fs::write(path, serde_json::to_vec_pretty(&rows).unwrap()).unwrap();
             }
             drop(data);
             readback.unmap();

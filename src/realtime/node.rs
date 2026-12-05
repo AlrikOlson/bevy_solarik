@@ -300,7 +300,10 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     #[cfg(feature = "graphics_debug")] query_capture: Option<
         Res<super::query_capture::PrimaryQueryCapture>,
     >,
-    #[cfg(feature = "graphics_debug")] timestamps: Query<&crate::SolarikPassTimestamps>,
+    #[cfg(feature = "graphics_debug")] timestamps: Query<(
+        &crate::SolarikPassTimestamps,
+        Has<crate::SolarikLightingStageTrace>,
+    )>,
     sky: Res<super::sky::SkyDistribution>,
     denoise_histories: Query<&super::denoise::History>,
     spatial_reflections: Query<
@@ -323,11 +326,21 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         1u32
     };
     #[cfg(feature = "graphics_debug")]
-    let timestamp_writes = timestamps.get(view.entity()).ok().and_then(|timer| {
+    use crate::SolarikLightingStageTrace as Trace;
+    #[cfg(feature = "graphics_debug")]
+    let clocks = timestamps.get(view.entity()).ok();
+    #[cfg(feature = "graphics_debug")]
+    let stage_clock = clocks
+        .filter(|(timer, requested)| {
+            !PRIMARY && *requested && timer.0.count() >= Trace::QUERY_COUNT
+        })
+        .map(|(timer, _)| timer);
+    #[cfg(feature = "graphics_debug")]
+    let timestamp_writes = clocks.and_then(|(timer, _)| {
         if PRIMARY {
             timer.primary_writes()
         } else {
-            Some(timer.writes())
+            Some(stage_clock.map_or_else(|| timer.writes(), |t| t.interval(Trace::EMITTERS.1)))
         }
     });
     #[cfg(not(feature = "graphics_debug"))]
@@ -828,6 +841,23 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         return;
     }
 
+    // Metal stage-boundary counters require a new pass. Each stage binds its
+    // own view resources. Restore the shared scene binding after each split.
+    macro_rules! trace_stage {
+        ($stage:ident) => {
+            #[cfg(feature = "graphics_debug")]
+            if let Some(timer) = stage_clock {
+                drop(pass);
+                let (label, indices) = Trace::$stage;
+                pass = command_encoder.begin_compute_pass(&ComputePassDescriptor {
+                    label: Some(label),
+                    timestamp_writes: Some(timer.interval(indices)),
+                });
+                pass.set_bind_group(0, scene_bind_group, &[]);
+            }
+        };
+    }
+
     let d = diagnostics.time_span(&mut pass, "solarik_lighting/presample_light_tiles");
     let proposal_group = group(&pipelines.proposal_layout);
     pass.set_pipeline(presample_light_tiles_pipeline);
@@ -844,6 +874,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     pass.dispatch_workgroups(light_tile_count(s.view_size), 1, 1);
     d.end(&mut pass);
 
+    trace_stage!(CACHE);
     let d = diagnostics.time_span(&mut pass, "solarik_lighting/world_cache");
     let cache_group = group(&pipelines.cache_layout);
     pass.set_bind_group(1, &cache_group, &[view_uniform_offset.offset]);
@@ -935,6 +966,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
 
     d.end(&mut pass);
 
+    trace_stage!(COVERAGE);
     if let Some(pipeline) = record {
         let span = diagnostics.time_span(&mut pass, "solarik_lighting/camera_visibility");
         let visibility_group = group(&pipelines.visibility_layout);
@@ -1021,6 +1053,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
             pass.dispatch_workgroups(dx, dy, 1);
         }
     };
+    trace_stage!(DIRECT);
     let d = diagnostics.time_span(&mut pass, "solarik_lighting/direct_lighting");
     pass.set_bind_group(
         1,
@@ -1054,6 +1087,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
 
     d.end(&mut pass);
 
+    trace_stage!(DIFFUSE);
     let d = diagnostics.time_span(&mut pass, "solarik_lighting/diffuse_indirect_lighting");
 
     let indirect_group = group(&pipelines.indirect_layout);
@@ -1101,6 +1135,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         pass.dispatch_workgroups(dx, dy, 1);
     }
 
+    trace_stage!(SPECULAR);
     let specular_group = group(&pipelines.specular_layout);
     pass.set_bind_group(
         1,
@@ -1123,6 +1158,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     );
     d.end(&mut pass);
 
+    trace_stage!(RESOLVE);
     if let Some(([_, _, publish], _)) = sampling {
         let group = group(&pipelines.shading_copy.0);
         pass.set_pipeline(publish);

@@ -127,3 +127,11 @@ In a 1080p furnace replay on Apple M5 Max Metal, the median first frame when den
 ![The clear and smoky frames at the same pose, with all first-visibility timings on M5 Max Metal](images/guides/furnace-activation.png)
 
 Run the furnace timing script with `--ray-lighting` and `--activation density`, `--activation frustum` or `--activation camera`. It records startup, first-use pipeline requests, completed frame times and the wait after submission. The local macOS renderer creates pipelines synchronously. [Replay the measurement](../tools/reference-capture/validation/time_furnace.py) · [Camera, density image and fallback checks](../tools/reference-capture/src/furnace_admission.rs).
+
+### Direct lighting in the moving furnace
+
+At 1920 × 1080 on Apple M5 Max Metal, the median of twelve moving-scene p99s fell from **16.27 to 13.18 ms**. The worst p99 fell from **23.02 to 16.08 ms**. The runs cover one and three lights, both scattering orders, and cameras inside and outside the smoke. All 1,452 edited frames finished within 16.67 ms. The previous build exceeded it on 193. At 1280 × 720, the median of ten edited p99s fell from 9.61 to 8.26 ms. Peak device allocation was 629.47 MiB at 1080p.
+
+On the same 1080p replay with GPU timestamps enabled, median direct surface lighting fell from 3.68 to 0.50 ms with one lamp and from 3.75 to 0.81 ms with three. Against full native receiver shading, twelve HDR images stayed within 1.70% relative RGB L1 over the whole frame and 0.35% on the hot grate strip. The loaded plume first appeared in 9.67–12.97 ms. Adding fog to the camera during play took 25.26–27.15 ms in the two additional trials.
+
+Add `--stage-trace` to the ray-lit timing command for per-frame GPU intervals. The trace splits the opaque compute pass so Metal can timestamp it. The completed-frame figures above come from separate runs with tracing off. [How the surface samples a light](lighting.md#what-the-renderer-samples) · [Offscreen replay](../tools/reference-capture/validation/time_furnace.py).

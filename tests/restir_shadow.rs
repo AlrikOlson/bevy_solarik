@@ -54,7 +54,8 @@ fn restir_shadow_gpu() {
             "reservoir_valid",
             "merge_reservoirs",
             "resolved_reservoir_contribution",
-            "shade_di_reservoir",
+            "reservoir_sample",
+            "shade_direct_sample",
         ] {
             source.push_str(&function(di, name));
         }

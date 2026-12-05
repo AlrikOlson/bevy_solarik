@@ -106,6 +106,7 @@ impl Plugin for SolarikLightingPlugin {
         load_shader_library!(app, "opaque_sampling.wesl");
         load_shader_library!(app, "optical_lighting.wesl");
         load_shader_library!(app, "direct_receiver.wesl");
+        load_shader_library!(app, "analytic_direct.wesl");
         load_shader_library!(app, "primary_glass.wesl");
         embedded_asset!(app, "optical_reconstruction.wesl");
         embedded_asset!(app, "opaque_filter.wesl");
