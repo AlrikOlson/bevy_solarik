@@ -589,6 +589,8 @@ fn measure_material_approach() -> Result<()> {
     let warm_gpu_bytes =
         solarik_reference::device_allocation(game.device.wgpu_device()).map(|r| r.0);
     let mut frames = Vec::new();
+    let mut cache_populations =
+        std::env::var_os("SOLARIK_MATERIAL_CACHE_COUNTS").map(|_| Vec::new());
     let mut previous_counts: Vec<u32> = Vec::new();
     for frame in 0..242 {
         let start = Instant::now();
@@ -783,6 +785,23 @@ fn measure_material_approach() -> Result<()> {
             "revision": status.scene_revision,
             "library": library.len(),
         }));
+        if let Some(populations) = &mut cache_populations {
+            // Read only after GPU completion in a separate diagnostic replay.
+            let counters = bevy_solarik::realtime::graphics_debug::buffers(
+                game.app.sub_app_mut(RenderApp).world_mut(),
+            );
+            let mut counts = Vec::new();
+            for (_, buffer) in counters
+                .iter()
+                .filter(|(name, _)| *name == "cache_active_count")
+            {
+                counts.push(u32::from_le_bytes(
+                    game.buffer_bytes(buffer, 0, 4)?.try_into().unwrap(),
+                ));
+            }
+            counts.sort_unstable();
+            populations.push(counts);
+        }
         if let Some(out) = out.as_deref()
             && ((width == 320 && [23, 24, 34, 55, 83, 120, 121, 143, 180, 241].contains(&frame))
                 || image_frame == Some(frame))
@@ -829,6 +848,7 @@ fn measure_material_approach() -> Result<()> {
                     "scene_warmed_ms": warmed_ms,
                     "gpu_bytes": warm_gpu_bytes,
                 },
+                "cache_active_cells_sorted": cache_populations,
                 "stage_labels": labels,
                 "managed": managed,
                 "resident_paint": resident_paint,

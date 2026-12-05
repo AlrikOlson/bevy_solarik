@@ -121,6 +121,16 @@ Across 16 matched pairs on Apple M5 Max Metal, opening the second native 1080p c
 
 The ordinary two-camera frame took 14.49 ms at the median, compared with 14.47 ms before. Across 1,848 dual-camera frames, misses fell from 393 to 378. The timing varied by scenario. In runs where the camera opened before the edit, 324 of 1,008 dual-camera frames missed the deadline, up from 273. In runs where both events coincided, misses fell from 120 to 54 of 840 frames. All runs used two image targets and waited for GPU completion. [Offscreen harness](../tools/reference-capture/src/material_approach_tests.rs).
 
+### Lighting history and the 60 Hz frame budget
+
+The renderer now stores each indirect-light history sample in 32 bytes, down from 48. When a second 3D camera is about to draw, the GPU can begin the preceding camera's work while the CPU records the next view. Both cameras retain their own full-resolution history. [History representation](../src/realtime/realtime_bindings.wesl) · [Camera schedule](../src/realtime/mod.rs).
+
+Across **24 matched pairs** on Apple M5 Max Metal, the median second-camera opening fell from **22.60 to 20.21 ms**, with faster openings in 23 pairs. Reopening fell from 19.88 to 19.44 ms. The ordinary two-camera frame fell from 13.92 to 13.43 ms. The median per-run steady p99 fell from 16.19 to 15.59 ms. Peak device allocation fell from **1,105.67 to 1,010.75 MiB**.
+
+All 48 openings and reopenings still exceeded 16.67 ms. Across the full 2,772 two-camera frames per build, the number over budget rose from 215 to 228 on the shared workstation. The first images in both camera orders showed the current paint directly and in the mirror. The highest change in whole-image mean absolute error against the Cycles paint reference was under 0.00003 scene-linear units. [Headless reference replay](../tools/reference-capture/src/material_approach_tests.rs).
+
+Set `SOLARIK_MATERIAL_CACHE_COUNTS=1` for a separate replay that reads the occupied world-cache cell counts after each completed frame. The material scene used at most 7,272 of 1,048,576 slots in a view. Each new camera still allocated 65.12 MiB for this cache. [Readback](../tools/reference-capture/src/material_approach_tests.rs) · [Cache allocation](../src/realtime/prepare.rs).
+
 ## Follow a shader edit
 
 **1. Find the source of the error.** In this desk scene we switched the camera to progressive rendering and edited its shader. The desk was still visible. The camera reported `PipelineFailed` with the name `pathtracer_pipeline` and a compiler message pointing at the unfinished expression in `pathtracer.wesl`.

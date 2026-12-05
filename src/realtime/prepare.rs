@@ -40,11 +40,12 @@ pub(super) fn prepare_camera_target(
 /// Size of the `LightSample` shader struct in bytes.
 const LIGHT_SAMPLE_STRUCT_SIZE: u64 = 8;
 
-/// Size of the GI `Reservoir` shader struct in bytes.
-const GI_RESERVOIR_STRUCT_SIZE: u64 = 48;
+/// Size of the two aligned vectors in the shader's `PackedReservoir`.
+const GI_RESERVOIR_STRUCT_SIZE: u64 = 32;
 fn gi_reservoir_size() -> u64 {
     if std::env::var("SOLARIK_REGIONAL_HISTORY").is_ok_and(|v| v == "1") {
-        64
+        // The optional full-precision support radius occupies a third aligned lane.
+        48
     } else {
         GI_RESERVOIR_STRUCT_SIZE
     }

@@ -3,10 +3,8 @@
 mod preprocess;
 use wgpu::util::DeviceExt;
 
-fn function(source: &str, name: &str) -> String {
-    let start = source
-        .find(&format!("fn {name}("))
-        .expect("production function");
+fn declaration(source: &str, marker: &str) -> String {
+    let start = source.find(marker).expect("production declaration");
     let body = start + source[start..].find('{').expect("body");
     let mut depth = 0;
     for (offset, ch) in source[body..].char_indices() {
@@ -53,17 +51,40 @@ fn run(regional: bool) {
         let gi = include_str!("../src/realtime/restir_gi.wesl");
         let sampling = include_str!("../src/scene/sampling.wesl");
         let mut source = include_str!("gi_history_fixture.wesl").to_owned();
+        let bindings = include_str!("../src/realtime/realtime_bindings.wesl");
+        let normals = include_str!("../vendor/bevy_pbr/src/deferred/types.wesl");
+        let utils = include_str!("../vendor/bevy_render/src/utils.wesl");
+        for name in ["Reservoir", "PackedReservoir"] {
+            source.push_str(&declaration(bindings, &format!("struct {name} {{")));
+        }
+        source.push_str(
+            normals
+                .lines()
+                .find(|s| s.starts_with("const U12MAXF "))
+                .unwrap(),
+        );
+        for (module, name) in [
+            (normals, "pack_24bit_normal_and_flags"),
+            (normals, "unpack_24bit_normal"),
+            (utils, "octahedral_encode"),
+            (utils, "octahedral_decode"),
+            (utils, "octahedral_decode_signed"),
+        ] {
+            source.push_str(&declaration(module, &format!("fn {name}(")));
+        }
         for name in [
+            "pack_reservoir",
+            "unpack_reservoir",
             "empty_reservoir",
             "merge_reservoirs",
             "jacobian",
             "isinf",
             "age_temporal_reservoir",
         ] {
-            source.push_str(&function(gi, name));
+            source.push_str(&declaration(gi, &format!("fn {name}(")));
         }
         for name in ["balance_heuristic", "isnan", "shade_gi_connection"] {
-            source.push_str(&function(sampling, name));
+            source.push_str(&declaration(sampling, &format!("fn {name}(")));
         }
         for line in gi.lines().filter(|line| {
             line.starts_with("const MAX_GI_SAMPLE_AGE")
@@ -86,8 +107,14 @@ fn run(regional: bool) {
         });
         let output = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: 4 * 16,
+            size: 6 * 16,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let packed = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("two production GI history slots"),
+            size: 2 * if regional { 48 } else { 32 },
+            usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
@@ -120,6 +147,10 @@ fn run(regional: bool) {
                     wgpu::BindGroupEntry {
                         binding: 1,
                         resource: output.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: packed.as_entire_binding(),
                     },
                 ],
             });
@@ -165,6 +196,18 @@ fn run(regional: bool) {
             for value in &samples[1][..3] {
                 assert!((*value - 1.0).abs() < 2e-4, "endpoint changed: {samples:?}");
             }
+            assert_eq!(
+                samples[4],
+                [2.0, 1.0, 15.0, 15.0],
+                "GI storage layout or payload changed"
+            );
+            assert_eq!(samples[5][0], 0.0, "empty normal acquired a direction");
+            assert!(
+                samples[5][1] <= 0.0011,
+                "octahedral direction error: {samples:?}"
+            );
+            assert_eq!(samples[5][2], 1.0, "south pole collided with empty history");
+            assert_eq!(samples[5][3], if regional { 123456.125 } else { 0.0 });
             if regional {
                 assert!(
                     samples[3][0] >= samples[3][1] - 1e-5,

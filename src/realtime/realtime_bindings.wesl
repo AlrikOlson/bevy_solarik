@@ -11,8 +11,8 @@ enable wgpu_ray_query;
 @group(1) @binding(2) var light_tile_resolved_samples: texture_2d<u32>;
 @group(1) @binding(3) var di_reservoirs_a: texture_storage_2d<rgba32uint, read_write>;
 @group(1) @binding(4) var di_reservoirs_b: texture_storage_2d<rgba32uint, read_write>;
-@group(1) @binding(5) var<storage, read_write> gi_reservoirs_a: array<Reservoir>;
-@group(1) @binding(6) var<storage, read_write> gi_reservoirs_b: array<Reservoir>;
+@group(1) @binding(5) var<storage, read_write> gi_reservoirs_a: array<PackedReservoir>;
+@group(1) @binding(6) var<storage, read_write> gi_reservoirs_b: array<PackedReservoir>;
 @group(1) @binding(7) var gbuffer: texture_2d<u32>;
 @group(1) @binding(8) var depth_buffer: texture_depth_2d;
 @group(1) @binding(9) var motion_vectors: texture_2d<f32>;
@@ -78,7 +78,16 @@ struct PushConstants {
 }
 var<immediate> constants: PushConstants;
 
-// Don't adjust the size of this struct without also adjusting `prepare::GI_RESERVOIR_STRUCT_SIZE`.
+// Matches prepare::gi_reservoir_size. Position, radiance, weight and optional
+// support retain their full precision across both reuse passes.
+struct PackedReservoir {
+    position: vec3f,
+    normal_age_count: u32,
+    radiance: vec3f,
+    weight: f32,
+    @if(REGIONAL_HISTORY) support_radius: f32,
+}
+
 struct Reservoir {
     sample_point_world_position: vec3<f32>,
     // Frames since this endpoint radiance was sampled; preserved by spatial reuse.

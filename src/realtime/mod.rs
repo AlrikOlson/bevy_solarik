@@ -178,6 +178,7 @@ impl Plugin for SolarikLightingPlugin {
                 (prepare_solari_lighting_resources, denoise::prepare)
                     .in_set(RenderSystems::PrepareResources),
             )
+            .add_systems(Core3d, submit_preceding_view.before(Core3dSystems::Prepass))
             .add_systems(
                 Core3d,
                 (solarik_lighting::<false>, solarik_lighting::<true>)
@@ -190,6 +191,18 @@ impl Plugin for SolarikLightingPlugin {
                     .before(main_transparent_pass_3d)
                     .in_set(Core3dSystems::MainPass),
             );
+    }
+}
+
+// The preceding view has already finished recording. Its GPU work can overlap
+// recording the next view, including the first frame of a new camera.
+fn submit_preceding_view(
+    view: bevy_render::renderer::ViewQuery<Has<SolarikLighting>>,
+    sorted: Res<bevy_render::camera::SortedCameras>,
+    mut commands: bevy_render::renderer::FlushCommands,
+) {
+    if sorted.0.len() > 1 && sorted.0[0].entity != view.entity() && view.into_inner() {
+        commands.flush();
     }
 }
 

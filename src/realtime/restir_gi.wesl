@@ -44,7 +44,9 @@ import bevy_solarik::realtime::gbuffer_utils::retain_surface;
 import bevy_solarik::realtime::realtime_bindings::view;
 import bevy_solarik::realtime::realtime_bindings::attachment_pixel;
 import bevy_solarik::realtime::realtime_bindings::constants;
-import bevy_solarik::realtime::realtime_bindings::Reservoir;
+import bevy_solarik::realtime::realtime_bindings::{Reservoir, PackedReservoir};
+import bevy_pbr::deferred::types::{pack_24bit_normal_and_flags, unpack_24bit_normal};
+import bevy_render::utils::{octahedral_encode, octahedral_decode};
 import bevy_solarik::realtime::specular_gi::DIFFUSE_GI_REUSE_ROUGHNESS_THRESHOLD;
 @if((REGIONAL_HISTORY)) import bevy_solarik::scene::raytracing_scene_bindings::scene_support_is_valid;
 
@@ -74,14 +76,14 @@ fn initial_and_temporal(@builtin(global_invocation_id) dispatch: vec3<u32>) {
 
     let depth = textureLoad(depth_buffer, attachment_pixel(global_id.xy), 0);
     if depth == 0.0 || raster_hidden(global_id.xy, constants.reset) {
-        gi_reservoirs_b[pixel_index] = empty_reservoir();
+        gi_reservoirs_b[pixel_index] = PackedReservoir();
         return;
     }
     let packed = textureLoad(gbuffer, attachment_pixel(global_id.xy), 0);
     if mirror_pixel(packed) { return; }
     let surface = gpixel_resolve(packed, depth, global_id.xy, view.main_pass_viewport.zw, view.world_from_clip);
     if has_zero_scattering(surface.material) || (surface.material.metallic > 0.9999 && surface.material.roughness <= DIFFUSE_GI_REUSE_ROUGHNESS_THRESHOLD) {
-        gi_reservoirs_b[pixel_index] = empty_reservoir();
+        gi_reservoirs_b[pixel_index] = PackedReservoir();
         return;
     }
 
@@ -90,7 +92,7 @@ fn initial_and_temporal(@builtin(global_invocation_id) dispatch: vec3<u32>) {
     let merge_result = merge_reservoirs(initial_reservoir, surface.world_position, surface.world_normal, surface.material.base_color / PI,
         temporal.reservoir, temporal.world_position, temporal.world_normal, temporal.diffuse_brdf, &rng);
 
-    gi_reservoirs_b[pixel_index] = merge_result.merged_reservoir;
+    gi_reservoirs_b[pixel_index] = pack_reservoir(merge_result.merged_reservoir);
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -112,23 +114,23 @@ fn spatial_and_shade(@builtin(global_invocation_id) dispatch: vec3<u32>) {
     }
     retain_surface(global_id.xy, visible_depth, packed_surface);
     if visible_depth == 0.0 {
-        gi_reservoirs_a[pixel_index] = empty_reservoir();
+        gi_reservoirs_a[pixel_index] = PackedReservoir();
         return;
     }
     let surface = gpixel_resolve(packed_surface, depth, global_id.xy, view.main_pass_viewport.zw, view.world_from_clip);
     if has_zero_scattering(surface.material) || (surface.material.metallic > 0.9999 && surface.material.roughness <= DIFFUSE_GI_REUSE_ROUGHNESS_THRESHOLD) {
-        gi_reservoirs_a[pixel_index] = empty_reservoir();
+        gi_reservoirs_a[pixel_index] = PackedReservoir();
         return;
     }
 
-    let input_reservoir = gi_reservoirs_b[pixel_index];
+    let input_reservoir = unpack_reservoir(gi_reservoirs_b[pixel_index]);
     let spatial = load_spatial_reservoir(global_id.xy, depth, surface.world_position, surface.world_normal, &rng);
     let merge_result = merge_reservoirs(input_reservoir, surface.world_position, surface.world_normal, surface.material.base_color / PI,
         spatial.reservoir, spatial.world_position, spatial.world_normal, spatial.diffuse_brdf, &rng);
     var combined_reservoir = merge_result.merged_reservoir;
 
     // Endpoint radiance, age and unoccluded weights survive spatial reuse.
-    gi_reservoirs_a[pixel_index] = combined_reservoir;
+    gi_reservoirs_a[pixel_index] = pack_reservoir(combined_reservoir);
 
     let wo = camera_outgoing(surface.world_position, view.view_from_world, view.clip_from_view);
     // Both lobes use the same selected endpoint and its current visibility.
@@ -302,7 +304,7 @@ fn load_temporal_reservoir_inner(temporal_pixel_id: vec2<u32>, depth: f32, world
     }
 
     let temporal_pixel_index = temporal_pixel_id.x + temporal_pixel_id.y * u32(view.main_pass_viewport.z);
-    let temporal_reservoir = gi_reservoirs_a[temporal_pixel_index];
+    let temporal_reservoir = unpack_reservoir(gi_reservoirs_a[temporal_pixel_index]);
 @if(REGIONAL_HISTORY) {
     if (constants.reset & 4u) != 0u && !scene_support_is_valid(temporal_reservoir.sample_point_world_position, temporal_reservoir.support_radius) {
         return NeighborInfo(empty_reservoir(), vec3f(0.0), vec3f(0.0), vec3f(0.0));
@@ -327,7 +329,7 @@ fn load_spatial_reservoir(pixel_id: vec2<u32>, depth: f32, world_position: vec3<
         }
 
         let spatial_pixel_index = spatial_pixel_id.x + spatial_pixel_id.y * u32(view.main_pass_viewport.z);
-        let spatial_reservoir = gi_reservoirs_b[spatial_pixel_index];
+        let spatial_reservoir = unpack_reservoir(gi_reservoirs_b[spatial_pixel_index]);
         return NeighborInfo(spatial_reservoir, spatial_surface.world_position, spatial_surface.world_normal, spatial_diffuse_brdf);
     }
 
@@ -365,6 +367,42 @@ fn jacobian(
 
 fn isinf(x: f32) -> bool {
     return (bitcast<u32>(x) & 0x7fffffffu) == 0x7f800000u;
+}
+
+// A temporal input has at most eight samples after admission, and the fresh
+// endpoint adds one. Larger spatial counts are capped to eight by the next
+// temporal read. Every retained age is in 0..16.
+fn pack_reservoir(r: Reservoir) -> PackedReservoir {
+    let flags = (u32(r.sample_age) << 4u) | min(u32(r.confidence_weight), 15u);
+    var normal = 0u;
+    if any(r.sample_point_world_normal != vec3f(0.0)) {
+        normal = pack_24bit_normal_and_flags(octahedral_encode(r.sample_point_world_normal), 0u);
+        // Opposite octahedral corners decode to the same south pole.
+        // Reserve the all-zero code for an empty endpoint's zero normal.
+        normal = select(normal, 0xffffffu, normal == 0u);
+    }
+    var stored: PackedReservoir;
+    stored.position = r.sample_point_world_position;
+    stored.normal_age_count = normal | (flags << 24u);
+    stored.radiance = r.radiance;
+    stored.weight = r.unbiased_contribution_weight;
+@if(REGIONAL_HISTORY) { stored.support_radius = r.support_radius; }
+    return stored;
+}
+
+fn unpack_reservoir(stored: PackedReservoir) -> Reservoir {
+    var r: Reservoir;
+    r.sample_point_world_position = stored.position;
+    let bits = stored.normal_age_count;
+    if (bits & 0xffffffu) != 0u {
+        r.sample_point_world_normal = octahedral_decode(unpack_24bit_normal(bits));
+    }
+    r.sample_age = f32(bits >> 28u);
+    r.confidence_weight = f32((bits >> 24u) & 15u);
+    r.radiance = stored.radiance;
+    r.unbiased_contribution_weight = stored.weight;
+@if(REGIONAL_HISTORY) { r.support_radius = stored.support_radius; }
+    return r;
 }
 
 fn empty_reservoir() -> Reservoir {
