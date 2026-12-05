@@ -12,7 +12,8 @@ use bevy_render::{
 };
 
 pub(super) const PROPOSAL_BINDINGS: &[u32] = &[1, 39];
-pub(super) const DIRECT_BINDINGS: &[u32] = &[0, 1, 2, 3, 4, 7, 8, 9, 10, 12, 13, 25, 27, 37, 44];
+pub(super) const DIRECT_BINDINGS: &[u32] =
+    &[0, 1, 2, 3, 4, 7, 8, 9, 10, 12, 13, 25, 27, 37, 44, 48];
 pub(super) const INDIRECT_BINDINGS: &[u32] =
     &[0, 2, 5, 6, 7, 8, 9, 10, 12, 13, 14, 24, 25, 27, 30, 37, 46];
 pub(super) const SPECULAR_BINDINGS: &[u32] = &[0, 2, 7, 8, 12, 13, 14, 25, 27, 30, 31, 37, 40];
@@ -21,6 +22,7 @@ pub(super) const CACHE_BINDINGS: &[u32] = &[2, 12, 14, 21, 23, 44];
 pub(super) const PRIMARY_BINDINGS: &[u32] = &[0, 2, 7, 8, 9, 10, 12, 13, 14, 25, 30, 40, 47];
 pub(super) const CAUSTIC_RECEIVER_BINDINGS: &[u32] = &[0, 7, 8, 12, 25, 40, 47];
 pub(super) const SUBSURFACE_BINDINGS: &[u32] = &[0, 2, 7, 8, 9, 12, 13, 14, 25, 41, 42, 43, 46];
+pub(super) const DIRECT_LIGHT_BINDINGS: &[u32] = &[0, 7, 8, 9, 12, 13, 46, 48, 49, 50];
 pub(super) const LIGHT_CHANGE_BINDINGS: &[u32] = &[9, 12, 13, 44, 45];
 pub(super) const SHADING_MAP_BINDINGS: &[u32] = &[7, 8, 12, 25, 28, 31, 34, 36, 38];
 pub(super) const SHADING_COPY_BINDINGS: &[u32] = &[0, 7, 8, 10, 12, 25, 27];

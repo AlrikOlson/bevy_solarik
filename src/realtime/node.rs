@@ -68,6 +68,13 @@ pub struct SolarikLightingPipelines {
     /// `subsurface_light` (walk estimates) and `subsurface_resolve` (filter,
     /// history and output), which share one layout.
     subsurface: (BindGroupLayoutDescriptor, [DeferredPipeline; 2]),
+    /// `resolve_direct_light` in `direct_light.wesl`, after the opaque denoiser.
+    direct_light: (BindGroupLayoutDescriptor, DeferredPipeline),
+    /// `sample_direct_light` in `restir_di.wesl`, with the direct layout.
+    direct_light_samples: super::view_pipelines::ScenePipelines,
+    /// Bound as the direct light samples when analytic light stays in the
+    /// opaque denoiser.
+    empty_direct_light: bevy_render::render_resource::TextureView,
     shading_map: (BindGroupLayoutDescriptor, DeferredPipeline),
     shading_dispatch: DeferredPipeline,
     shading_copy: (BindGroupLayoutDescriptor, DeferredPipeline),
@@ -249,6 +256,10 @@ pub fn prepare_primary_glass(
         p.di_spatial_and_shade_pipeline
             .select(scene.shader_variant())
             .id(&cache),
+        p.direct_light_samples
+            .select(scene.shader_variant())
+            .id(&cache),
+        p.direct_light.1.id(&cache),
         p.light_gradients_pipeline
             .select(scene.shader_variant())
             .id(&cache),
@@ -505,6 +516,33 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         Some((history, selected))
     } else {
         None
+    };
+    // With the opaque denoiser, analytic light skips it (direct_light.rs).
+    let direct_light = if denoiser.is_some() && !PRIMARY {
+        let mut state = report.as_deref_mut().and_then(|s| s.realtime_mut());
+        let mut ready =
+            |id| crate::camera_status::pipeline(&pipeline_cache, id, state.as_deref_mut());
+        let (Some(sample), Some(resolve)) = (
+            ready(
+                pipelines
+                    .direct_light_samples
+                    .select(scene_bindings.shader_variant())
+                    .id(&pipeline_cache),
+            ),
+            ready(pipelines.direct_light.1.id(&pipeline_cache)),
+        ) else {
+            return;
+        };
+        Some([sample, resolve])
+    } else {
+        None
+    };
+    // The direct passes and light_gradients, which shades the previous frame's
+    // direct sample again, read the same flag.
+    let direct_split = if direct_light.is_some() {
+        super::direct_light::DIRECT_LIGHT_SPLIT
+    } else {
+        0
     };
 
     let mut selected_pipeline = |id| {
@@ -781,9 +819,19 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         (45, &s.light_change.confidence),
         (46, &s.light_change.confidence),
     ));
+    let direct_light_targets = direct_light.map(|_| {
+        s.direct_light.get_or_init(|| {
+            super::direct_light::DirectLightTargets::new(&render_device, s.view_size)
+        })
+    });
     // A bind group takes at most 32 indexed resources.
-    let pyramid_entry =
-        BindGroupEntries::with_indices(((47, caustic_pyramid.as_entire_binding()),));
+    let pyramid_entry = BindGroupEntries::with_indices((
+        (47, caustic_pyramid.as_entire_binding()),
+        (
+            48,
+            direct_light_targets.map_or(&pipelines.empty_direct_light, |targets| &targets.samples),
+        ),
+    ));
     let group = |layout| {
         pass_group(
             &render_device,
@@ -1098,7 +1146,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
             0,
             bytemuck::cast_slice(&[
                 frame_index,
-                reset_flags | shading_flags,
+                reset_flags | shading_flags | direct_split,
                 render_frame,
                 stable_radius.to_bits(),
             ]),
@@ -1340,7 +1388,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     );
     let direct_constants = [
         frame_index,
-        reset_flags | shading_flags,
+        reset_flags | shading_flags | direct_split,
         render_frame,
         stable_radius.to_bits(),
     ];
@@ -1350,6 +1398,12 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         direct_constants,
     );
     dispatch_shading(&mut pass, di_spatial_and_shade_pipeline, direct_constants);
+    // Analytic light at every pixel, outside the shading map's donor cells.
+    if let Some([sample, _]) = direct_light {
+        pass.set_pipeline(sample);
+        pass.set_immediates(0, bytemuck::cast_slice(&direct_constants));
+        pass.dispatch_workgroups(dx, dy, 1);
+    }
 
     d.end(&mut pass);
 
@@ -1472,7 +1526,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         let targets = s.subsurface.get_or_init(|| {
             super::subsurface_history::SubsurfaceTargets::new(&render_device, s.view_size)
         });
-        let frame = targets.frame(frame_count.0);
+        let frame = targets.history.frame(frame_count.0);
         let textures = BindGroupEntries::with_indices((
             (41, &targets.samples),
             (42, frame.previous),
@@ -1562,6 +1616,53 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         span.end(&mut pass);
     }
 
+    // Analytic light joins the HDR target after the opaque denoiser, which
+    // would otherwise widen its shadow edges.
+    if let (Some([_, resolve]), Some(targets)) = (direct_light, direct_light_targets) {
+        let span = diagnostics.time_span(&mut pass, "solarik_lighting/direct_light_resolve");
+        let frame = targets.history.frame(frame_count.0);
+        let textures = BindGroupEntries::with_indices((
+            (48, &targets.samples),
+            (49, frame.previous),
+            (50, frame.current),
+        ));
+        let group = pass_group(
+            &render_device,
+            &pipeline_cache,
+            &pipelines.direct_light.0,
+            entries.iter().chain(textures.iter()),
+        );
+        let flags = shading_flags
+            | if frame.consecutive && !solarik_lighting.reset {
+                super::direct_light::DIRECT_LIGHT_HISTORY
+            } else {
+                0
+            }
+            | if unguarded_flags != 0 {
+                super::direct_light::DIRECT_LIGHT_CHANGED
+            } else {
+                0
+            }
+            | confidence_flag;
+        pass.set_pipeline(resolve);
+        pass.set_bind_group(0, scene_bind_group, &[]);
+        pass.set_bind_group(
+            1,
+            &group,
+            &[
+                view_uniform_offset.offset,
+                previous_view_uniform_offset.offset,
+            ],
+        );
+        pass.set_immediates(
+            0,
+            bytemuck::cast_slice(&[frame_index, flags, render_frame, 0]),
+        );
+        pass.dispatch_workgroups(dx, dy, 1);
+        span.end(&mut pass);
+        targets.history.finish(&frame);
+    }
+
     // Subsurface light joins the HDR target after the opaque denoiser, which
     // would otherwise widen its scattering profile.
     if let Some(([_, resolve], targets, frame, group, flags)) = &subsurface {
@@ -1576,7 +1677,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         pass.dispatch_workgroups(dx, dy, 1);
         span.end(&mut pass);
         if flags & super::subsurface_history::SUBSURFACE_FILTERED != 0 {
-            targets.finish(frame);
+            targets.history.finish(frame);
         }
     }
 
@@ -1766,6 +1867,15 @@ pub fn init_solari_lighting_pipelines(
             texture_2d(TextureSampleType::Float { filterable: false }),
         ),
         (47, storage_buffer_sized(false, None)),
+        (
+            48,
+            texture_storage_2d(TextureFormat::Rgba32Uint, StorageTextureAccess::ReadWrite),
+        ),
+        (49, texture_2d(TextureSampleType::Uint)),
+        (
+            50,
+            texture_storage_2d(TextureFormat::Rgba32Uint, StorageTextureAccess::WriteOnly),
+        ),
     ));
     let receiver_layout = pass_layout(
         "solarik_caustic_receivers",
@@ -1776,6 +1886,11 @@ pub fn init_solari_lighting_pipelines(
         "solarik_subsurface",
         &entries[..],
         super::pass_bindings::SUBSURFACE_BINDINGS,
+    );
+    let direct_light_layout = pass_layout(
+        "solarik_direct_light",
+        &entries[..],
+        super::pass_bindings::DIRECT_LIGHT_BINDINGS,
     );
     let emitter_layout = BindGroupLayoutDescriptor::new(
         "solarik_caustic_emission",
@@ -2247,6 +2362,26 @@ pub fn init_solari_lighting_pipelines(
                 )
             }),
         ),
+        direct_light: (
+            direct_light_layout.clone(),
+            deferred_pipeline(
+                &direct_light_layout,
+                "solarik_direct_light_resolve",
+                "resolve_direct_light",
+                load_embedded_asset!(asset_server.as_ref(), "direct_light.wesl"),
+                None,
+                vec![],
+            ),
+        ),
+        direct_light_samples: super::view_pipelines::ScenePipelines::new(deferred_pipeline(
+            &direct_layout,
+            "solarik_direct_light_samples",
+            "sample_direct_light",
+            load_embedded_asset!(asset_server.as_ref(), "restir_di.wesl"),
+            None,
+            vec![],
+        )),
+        empty_direct_light: super::direct_light::sample_texture(&device, bevy_math::UVec2::ONE),
         denoising: super::denoise::Pipelines::new(&asset_server),
         optics: super::optical_reconstruction::Pipelines::new(|entry, scratch| {
             pipeline_descriptor(

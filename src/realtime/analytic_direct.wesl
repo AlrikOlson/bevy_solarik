@@ -1,10 +1,10 @@
 import bevy_pbr::render::utils::{rand_f, rand_u, rand_vec2f};
 import bevy_render::maths::{PI_2, orthonormalize};
 import bevy_solarik::realtime::direct_receiver::{DirectReceiver, light_target};
-import bevy_solarik::scene::raytracing_scene_bindings::{light_sources, local_lights, sky_light,
-    LocalLight, LIGHT_SOURCE_KIND_DIRECTIONAL};
+import bevy_solarik::scene::raytracing_scene_bindings::{light_sources, local_lights, directional_lights,
+    sky_light, LocalLight, LIGHT_SOURCE_KIND_DIRECTIONAL};
 import bevy_solarik::scene::sampling::{LightSample, ResolvedLightSample, resolve_light_sample,
-    local_light_attenuation, LIGHT_SAMPLE_LOCAL};
+    local_light_attenuation, LIGHT_SAMPLE_LOCAL, LIGHT_SAMPLE_DIRECTIONAL};
 
 // Each candidate carries incident radiance times the inverse density in solid angle.
 struct DirectSample {
@@ -45,20 +45,24 @@ fn sample_sphere(light: LocalLight, position: vec3f, u: vec2f) -> DirectSample {
     return DirectSample(endpoint, wi, energy, 0.0);
 }
 
+// One direction towards analytic light `i`: uniform over a directional
+// light's disk, or over the part of a sphere visible from `position`.
+fn sample_analytic_light(i: u32, position: vec3f, rng: ptr<function, u32>) -> DirectSample {
+    let light = light_sources[i];
+    if light.kind == LIGHT_SOURCE_KIND_DIRECTIONAL {
+        let disk = resolve_light_sample(LightSample(i << 16u, rand_u(rng)), light);
+        if !(disk.inverse_pdf > 0.0) { return DirectSample(); }
+        return DirectSample(disk.world_position, disk.world_position.xyz, disk.radiance * disk.inverse_pdf, 0.0);
+    }
+    return sample_sphere(local_lights[light.id], position, rand_vec2f(rng));
+}
+
 fn sample_analytic_lights(receiver: DirectReceiver, count: u32, rng: ptr<function, u32>) -> DirectSample {
     var chosen: DirectSample;
     var total = 0.0;
     var selected_weight = 0.0;
     for (var i = 0u; i < count; i++) {
-        let light = light_sources[i];
-        var candidate: DirectSample;
-        if light.kind == LIGHT_SOURCE_KIND_DIRECTIONAL {
-            let disk = resolve_light_sample(LightSample(i << 16u, rand_u(rng)), light);
-            if !(disk.inverse_pdf > 0.0) { continue; }
-            candidate = DirectSample(disk.world_position, disk.world_position.xyz, disk.radiance * disk.inverse_pdf, 0.0);
-        } else {
-            candidate = sample_sphere(local_lights[light.id], receiver.position, rand_vec2f(rng));
-        }
+        let candidate = sample_analytic_light(i, receiver.position, rng);
         if count == 1u { return candidate; }
         let weight = light_target(receiver, candidate.energy, candidate.wi);
         if !(weight > 0.0) { continue; }
@@ -72,4 +76,40 @@ fn sample_analytic_lights(receiver: DirectReceiver, count: u32, rng: ptr<functio
     // One visibility ray estimates the sum over all the sampled disks.
     if selected_weight > 0.0 { chosen.energy *= total / selected_weight; }
     return chosen;
+}
+
+// Light `i` arriving from the centre of its disk or sphere, carrying the
+// light's radiance times the whole solid angle it covers at `position`.
+// Angular radius in radians of light i seen from `position`.
+fn analytic_light_radius(i: u32, position: vec3f) -> f32 {
+    let light = light_sources[i];
+    if light.kind == LIGHT_SOURCE_KIND_DIRECTIONAL {
+        return acos(clamp(directional_lights[light.id].cos_theta_max, -1.0, 1.0));
+    }
+    let sphere = local_lights[light.id];
+    return asin(sphere.radius / max(distance(position, sphere.position), sphere.radius));
+}
+fn analytic_light_centre(i: u32, position: vec3f) -> DirectSample {
+    let light = light_sources[i];
+    if light.kind == LIGHT_SOURCE_KIND_DIRECTIONAL {
+        let sun = directional_lights[light.id];
+        return DirectSample(vec4f(sun.direction_to_light, LIGHT_SAMPLE_DIRECTIONAL), sun.direction_to_light,
+            sun.luminance * sun.inverse_pdf, 0.0);
+    }
+    return sample_sphere(local_lights[light.id], position, vec2f(0.0));
+}
+
+// Width in metres of the penumbra at `position` behind a blocker `blocker`
+// metres along a shadow ray towards analytic light `i`: the blocker distance
+// times the light's angular diameter seen from the blocker, the PCSS estimate
+// (Fernando 2005). Zero for a light without size.
+fn analytic_penumbra_width(i: u32, position: vec3f, blocker: f32) -> f32 {
+    let light = light_sources[i];
+    if light.kind == LIGHT_SOURCE_KIND_DIRECTIONAL {
+        let cosine = max(directional_lights[light.id].cos_theta_max, 1e-4);
+        return 2.0 * blocker * sqrt(max(0.0, 1.0 - cosine * cosine)) / cosine;
+    }
+    let sphere = local_lights[light.id];
+    let to_light = distance(position, sphere.position);
+    return 2.0 * blocker * sphere.radius / max(to_light - blocker, sphere.radius);
 }

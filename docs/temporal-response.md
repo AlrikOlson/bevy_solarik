@@ -67,7 +67,7 @@ At 1920 × 1080 the studio replay's median lighting GPU time over frames 8 to 12
 
 ### Limits
 
-- **Moving shadow edges.** The fence's remaining noise is the lag of its blurred shadow edges, which move 1 degree per frame.
+- **Moving shadow edges.** In these measurements most of the fence's noise was the lag of its blurred shadow edges, which move 1 degree per frame. Sun shadows in scenes without emissive meshes now skip the opaque denoiser, and the fence's noise fell from 11.8% to 8.9% ([shadow edges](shadow-edges.md#measurements)). Scenes with emissive meshes keep the blurred edges.
 - **Subsurface noise.** On the face and candle, the noise at the scale of single pixels barely changed (face 32.7% before, 34.2% now; candle 45.3% before, 44.3% now): it is the variance of one subsurface walk per pixel averaged over at most 8 frames. A 32-frame history lowered it but lagged the moving light; the face's error averaged over the replay rose from 23% to 75% of its mean luminance.
 - **Indirect-only changes.** The measurement sees direct light only. A change that alters only bounced light is not measured: for example, an object outside the view that moves between a lamp and a wall, when the view sees only the light that the wall reflects.
 - **One value for the world cache.** The world cache uses one changed fraction for the whole view, so a local change refreshes all cells at that rate.

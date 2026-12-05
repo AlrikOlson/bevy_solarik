@@ -3,6 +3,8 @@ mod caustics;
 mod denoise;
 mod optical_reconstruction;
 pub use denoise::SolarikDenoising;
+mod alternating_history;
+mod direct_light;
 mod extract;
 #[cfg(feature = "graphics_debug")]
 pub mod graphics_debug;
@@ -100,6 +102,7 @@ impl Plugin for SolarikLightingPlugin {
         embedded_asset!(app, "caustic_trace.wesl");
         embedded_asset!(app, "caustic_resolve.wesl");
         embedded_asset!(app, "subsurface_light.wesl");
+        embedded_asset!(app, "direct_light.wesl");
         load_shader_library!(app, "gbuffer_utils.wesl");
         load_shader_library!(app, "primary_light_trace.wesl");
         load_shader_library!(app, "realtime_bindings.wesl");

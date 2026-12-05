@@ -2,8 +2,6 @@
 //! A view creates them the first time it renders a scene that holds a
 //! subsurface material: 40 bytes per pixel, 83 MB at 1920 × 1080.
 
-use core::sync::atomic::{AtomicU32, Ordering};
-
 use bevy_image::ToExtents;
 use bevy_math::UVec2;
 use bevy_render::{
@@ -12,6 +10,8 @@ use bevy_render::{
     },
     renderer::RenderDevice,
 };
+
+use super::alternating_history::AlternatingHistory;
 
 /// Bit of the passes' `reset` constant: the view runs the denoiser, so the
 /// resolve pass filters and accumulates the walk estimates. Without it, the
@@ -33,79 +33,32 @@ pub(super) struct SubsurfaceTargets {
     /// Two alternating histories (`Rgba32Uint`, 16 bytes per pixel each):
     /// half-float red and green; half-float blue and frame count; raster
     /// depth; the G-buffer word that holds the packed normal.
-    histories: [TextureView; 2],
-    /// Index of the history written last.
-    written: AtomicU32,
-    /// Frame count + 1 of the frame that wrote it; 0 before the first frame.
-    written_frame: AtomicU32,
-}
-
-/// The histories one frame reads and writes.
-pub(super) struct SubsurfaceFrame<'a> {
-    pub previous: &'a TextureView,
-    pub current: &'a TextureView,
-    /// The previous history was written by the frame before `frame`.
-    pub consecutive: bool,
-    index: u32,
-    frame: u32,
+    pub history: AlternatingHistory,
 }
 
 impl SubsurfaceTargets {
     pub fn new(device: &RenderDevice, size: UVec2) -> Self {
-        let texture = |label, format, usage| {
-            device
+        Self {
+            samples: device
                 .create_texture(&TextureDescriptor {
-                    label: Some(label),
+                    label: Some("solarik_subsurface_samples"),
                     size: size.to_extents(),
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: TextureDimension::D2,
-                    format,
-                    usage,
+                    format: TextureFormat::Rgba16Float,
+                    usage: TextureUsages::STORAGE_BINDING,
                     view_formats: &[],
                 })
-                .create_view(&Default::default())
-        };
-        let history = |label| {
-            texture(
-                label,
-                TextureFormat::Rgba32Uint,
-                TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
-            )
-        };
-        Self {
-            samples: texture(
-                "solarik_subsurface_samples",
-                TextureFormat::Rgba16Float,
-                TextureUsages::STORAGE_BINDING,
+                .create_view(&Default::default()),
+            history: AlternatingHistory::new(
+                device,
+                size,
+                [
+                    "solarik_subsurface_history_a",
+                    "solarik_subsurface_history_b",
+                ],
             ),
-            histories: [
-                history("solarik_subsurface_history_a"),
-                history("solarik_subsurface_history_b"),
-            ],
-            written: AtomicU32::new(0),
-            written_frame: AtomicU32::new(0),
         }
-    }
-
-    /// The histories that `frame` (the app's frame count) reads and writes.
-    pub fn frame(&self, frame: u32) -> SubsurfaceFrame<'_> {
-        let written = self.written.load(Ordering::Relaxed) & 1;
-        let index = written ^ 1;
-        let last = self.written_frame.load(Ordering::Relaxed);
-        SubsurfaceFrame {
-            previous: &self.histories[written as usize],
-            current: &self.histories[index as usize],
-            consecutive: last != 0 && last == frame,
-            index,
-            frame,
-        }
-    }
-
-    /// Records that the resolve pass of `frame` wrote its history.
-    pub fn finish(&self, frame: &SubsurfaceFrame<'_>) {
-        self.written.store(frame.index, Ordering::Relaxed);
-        self.written_frame
-            .store(frame.frame.wrapping_add(1), Ordering::Relaxed);
     }
 }

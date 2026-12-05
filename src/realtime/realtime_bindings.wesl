@@ -75,6 +75,17 @@ fn sky_changed() -> bool { return world_cache.sky_revisions.x != world_cache.sky
 @group(1) @binding(42) var previous_subsurface_history: texture_2d<u32>;
 @group(1) @binding(43) var subsurface_history: texture_storage_2d<rgba32uint, write>;
 
+// Light of analytic lights at every camera pixel (`sample_direct_light` in
+// `restir_di.wesl`, `direct_light.wesl`): the unshadowed light in exposed units
+// as RGB9E5; the half-float ratio of the shaded sample to it, red and green;
+// blue and the penumbra width in metres; unused.
+@group(1) @binding(48) var direct_light_samples: texture_storage_2d<rgba32uint, read_write>;
+// Direct light history of the previous frame and of this frame: half-float ratio
+// red and green; blue and frame count; raster depth; the G-buffer normal word
+// with the remembered penumbra width in pixels in its top 8 bits.
+@group(1) @binding(49) var previous_direct_light_history: texture_2d<u32>;
+@group(1) @binding(50) var direct_light_history: texture_storage_2d<rgba32uint, write>;
+
 // Lighting change measurement: the word layout is in `light_change.wesl`.
 @group(1) @binding(44) var<storage, read_write> light_change: array<u32>;
 // History confidence per 3 x 3 pixel block. The confidence pass writes it

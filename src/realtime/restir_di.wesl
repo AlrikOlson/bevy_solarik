@@ -1,9 +1,10 @@
-import bevy_solarik::realtime::analytic_direct::{DirectSample, analytic_light_count, sample_analytic_lights};
+import bevy_solarik::realtime::analytic_direct::{DirectSample, analytic_light_count, sample_analytic_lights,
+    sample_analytic_light, analytic_light_centre, analytic_light_radius, analytic_penumbra_width};
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::sampling::trace_light_footprint;
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::primary_ray_cone;
 import bevy_solarik::realtime::opaque_sampling::{shading_pixel, spatial_source};
 import bevy_solarik::realtime::gbuffer_utils::{mirror_pixel, previous_sample_pixel};
-import bevy_pbr::render::rgb9e5::rgb9e5_to_vec3_;
+import bevy_pbr::render::rgb9e5::{rgb9e5_to_vec3_, vec3_to_rgb9e5_};
 import bevy_solarik::realtime::camera_visibility::raster_hidden;
 import bevy_solarik::realtime::direct_receiver::{DirectReceiver, direct_receiver, light_target};
 import bevy_solarik::scene::brdf::has_zero_scattering;
@@ -29,7 +30,7 @@ import bevy_solarik::scene::sampling::NULL_LIGHT_ID;
 import bevy_solarik::scene::sampling::calculate_resolved_light_contribution;
 import bevy_solarik::scene::sampling::resolve_and_calculate_light_contribution;
 import bevy_solarik::scene::sampling::resolve_light_sample;
-import bevy_solarik::scene::sampling::trace_light_transmission;
+import bevy_solarik::scene::sampling::{trace_light_transmission_with_support, ShadowTransmission};
 import bevy_solarik::scene::sampling::balance_heuristic;
 import bevy_solarik::scene::raytracing_scene_bindings::light_sources;
 import bevy_solarik::scene::raytracing_scene_bindings::previous_frame_light_id_translations;
@@ -37,7 +38,7 @@ import bevy_solarik::scene::raytracing_scene_bindings::LIGHT_NOT_PRESENT_THIS_FR
 import bevy_solarik::scene::raytracing_scene_bindings::RAY_T_MIN;
 import bevy_solarik::scene::raytracing_scene_bindings::offset_surface_ray;
 import bevy_solarik::realtime::specular_gi::SPECULAR_GI_FOR_DI_ROUGHNESS_THRESHOLD;
-import bevy_solarik::realtime::realtime_bindings::view_output;
+import bevy_solarik::realtime::realtime_bindings::{view_output, direct_light_samples};
 import bevy_solarik::realtime::realtime_bindings::light_tile_samples;
 import bevy_solarik::realtime::realtime_bindings::di_reservoirs_a;
 import bevy_solarik::realtime::realtime_bindings::di_reservoirs_b;
@@ -61,6 +62,14 @@ enable wgpu_ray_query;
 
 
 const INITIAL_SAMPLES = 8u;
+// Bit of the lighting constants: the opaque denoiser runs for this view. The
+// light of analytic lights then skips it: `sample_direct_light` shades every
+// camera pixel and `direct_light.wesl` adds the light after the denoiser.
+const DIRECT_LIGHT_SPLIT = 0x800u;
+// Largest stored ratio of a shaded sample to the unshadowed light at the light
+// centres. It exceeds 1 only where part of a large disk or sphere lies below
+// the horizon or in a narrow glossy lobe.
+const MAX_DIRECT_RATIO = 1024.0;
 const SPATIAL_REUSE_RADIUS_PIXELS = 30.0;
 const CONFIDENCE_WEIGHT_CAP = 20.0;
 @if((RASTER_SUBPIXEL_BITS))
@@ -144,9 +153,13 @@ fn spatial_and_shade(@builtin(global_invocation_id) dispatch: vec3<u32>) {
     let count = analytic_light_count();
     var sample: DirectSample;
     if count != 0u {
-        sample = sample_analytic_lights(receiver, count, &rng);
         // A scene may acquire another lamp or a mesh emitter on the next frame.
         store_reservoir_a(global_id.xy, empty_reservoir());
+        if (lighting_constants.reset & DIRECT_LIGHT_SPLIT) != 0u {
+            textureStore(view_output, attachment_pixel(global_id.xy), vec4f(surface.material.emissive * view.exposure, 1.0));
+            return;
+        }
+        sample = sample_analytic_lights(receiver, count, &rng);
     } else {
         let canonical = NeighborInfo(load_reservoir_b(global_id.xy), receiver);
         let spatial = load_spatial_reservoir(global_id.xy, depth, surface.world_position, surface.world_normal, &rng);
@@ -170,6 +183,8 @@ struct DirectShading {
     light: vec3f,
     // Light that reaches the surface through the shadow ray, before the BRDF.
     arriving: vec3f,
+    // Distance along the shadow ray to an opaque blocker, or -1 when light passed.
+    blocker: f32,
 }
 
 // Exposed luminance that the gradient pass compares between frames. A
@@ -186,7 +201,9 @@ fn change_luminance(shading: DirectShading, surface: ResolvedGPixel, wi: vec3f) 
 
 // Direct light of `sample` at a camera pixel: one shadow connection times the
 // diffuse BRDF and, above the glossy roughness threshold, the specular BRDF.
-fn shade_direct(pixel: vec2u, depth: f32, surface: ResolvedGPixel, wo: vec3f, sample: DirectSample) -> DirectShading {
+// Light that reaches the camera pixel's surface from the sample through its
+// shadow ray, in rgb, and the ray's transmission in a.
+fn direct_connection(pixel: vec2u, depth: f32, surface: ResolvedGPixel, sample: DirectSample) -> ShadowTransmission {
     var raster_error = 0.0;
     // Finite-canopy and Gaussian primary surfaces write analytic intersection
     // depth. Ordinary raster meshes (including VG) retain the snapping bound.
@@ -194,7 +211,23 @@ fn shade_direct(pixel: vec2u, depth: f32, surface: ResolvedGPixel, wo: vec3f, sa
         raster_error = raster_reconstruction_error(pixel, depth, surface.world_normal,
             view.main_pass_viewport.zw, view.world_from_clip, RASTER_SUBPIXEL_STEP);
     }
-    let connection = shade_direct_sample(sample, surface.world_position, surface.world_normal, raster_error);
+    return shade_direct_sample(sample, surface.world_position, surface.world_normal, raster_error);
+}
+
+fn blocker_distance(connection: ShadowTransmission) -> f32 {
+    return select(-1.0, connection.distance, connection.energy.a == 0.0);
+}
+
+fn shade_direct(pixel: vec2u, depth: f32, surface: ResolvedGPixel, wo: vec3f, sample: DirectSample) -> DirectShading {
+    let connection = direct_connection(pixel, depth, surface, sample);
+    let brdf = direct_response(surface, wo, sample, connection.energy.a);
+    return DirectShading(connection.energy.rgb * brdf, connection.energy.rgb, blocker_distance(connection));
+}
+
+// The diffuse BRDF and, above the glossy roughness threshold, the specular
+// BRDF towards `sample`, both with the cosine. `transmitted` is the fraction
+// of the shadow ray that reached the light.
+fn direct_response(surface: ResolvedGPixel, wo: vec3f, sample: DirectSample, transmitted: f32) -> vec3f {
     var brdf = evaluate_diffuse_brdf(wo, sample.wi, surface.world_normal, surface.material);
     if surface.material.roughness > SPECULAR_GI_FOR_DI_ROUGHNESS_THRESHOLD {
         var weight = 1.0;
@@ -203,11 +236,119 @@ fn shade_direct(pixel: vec2u, depth: f32, surface: ResolvedGPixel, wo: vec3f, sa
         if sample.mesh_pdf > 0.0 && surface.material.roughness <= DIFFUSE_GI_REUSE_ROUGHNESS_THRESHOLD {
             let normal = view_facing_normal(surface.world_normal, wo);
             let bsdf_pdf = specular_brdf_pdf(wo, sample.wi, normal, surface.material.roughness);
-            weight = power_heuristic(sample.mesh_pdf, bsdf_pdf * connection.a);
+            weight = power_heuristic(sample.mesh_pdf, bsdf_pdf * transmitted);
         }
         brdf += weight * evaluate_specular_brdf(wo, sample.wi, surface.world_normal, surface.material);
     }
-    return DirectShading(connection.rgb * brdf, connection.rgb);
+    return brdf;
+}
+
+// Largest relative error allowed from evaluating a light's BRDF at the light
+// centre instead of averaging it over the light. For a GGX lobe of width alpha
+// and a light of angular radius rho the error is at most rho^2 / (8 alpha^2):
+// 0.53% for the sun (rho = 0.00465 rad) at the smallest alpha of the direct
+// pass, 0.0225. A diffuse lobe counts as alpha = 1.
+const CENTRE_SHADING_ERROR = 0.01;
+
+// Light of all analytic lights at a camera pixel, each light through its own
+// shadow ray, for DIRECT_LIGHT_SPLIT.
+struct AnalyticShading {
+    // Light the pixel reflects towards the camera.
+    light: vec3f,
+    // The same light without shadows, each light evaluated at its centre.
+    unshadowed: vec3f,
+    // Exposed luminance for the light change measurement (change_luminance).
+    luminance: f32,
+    // Widest penumbra in metres behind a blocker of any light's shadow ray.
+    penumbra: f32,
+    // Some light was shaded in a sampled direction across it, and that
+    // direction changed its unshadowed light by more than 1% of its value at
+    // the light centre.
+    direction_noise: bool,
+}
+
+fn shade_analytic_lights(pixel: vec2u, depth: f32, surface: ResolvedGPixel, wo: vec3f, receiver: DirectReceiver,
+    count: u32, rng: ptr<function, u32>) -> AnalyticShading {
+    var result: AnalyticShading;
+    let glossy = surface.material.roughness > SPECULAR_GI_FOR_DI_ROUGHNESS_THRESHOLD;
+    let lobe = select(1.0, surface.material.roughness, glossy);
+    for (var i = 0u; i < count; i++) {
+        // Lights small against the BRDF lobe are shaded at their centre and
+        // only the shadow ray samples a direction across them, so the ratio
+        // of shaded to unshadowed light is the ray's transmission alone.
+        let radius = analytic_light_radius(i, surface.world_position);
+        let at_centre_only = radius * radius <= 8.0 * CENTRE_SHADING_ERROR * lobe * lobe;
+        let centre = analytic_light_centre(i, surface.world_position);
+        var at_centre = vec3f(0.0);
+        if any(centre.energy > vec3f(0.0)) {
+            at_centre = centre.energy * direct_response(surface, wo, centre, 1.0);
+            result.unshadowed += at_centre;
+        }
+        let sample = sample_analytic_light(i, surface.world_position, rng);
+        if !(light_target(receiver, sample.energy, sample.wi) > 0.0) {
+            result.direction_noise = result.direction_noise || any(at_centre > vec3f(0.0));
+            continue;
+        }
+        let connection = direct_connection(pixel, depth, surface, sample);
+        var light: vec3f;
+        if at_centre_only {
+            light = at_centre * select(vec3f(0.0), connection.energy.rgb / sample.energy, sample.energy > vec3f(0.0));
+        } else {
+            // An analytic light has no mesh MIS weight, so the response does
+            // not depend on the transmission.
+            let response = direct_response(surface, wo, sample, 1.0);
+            light = connection.energy.rgb * response;
+            let sampled = sample.energy * response;
+            result.direction_noise = result.direction_noise || any(abs(sampled - at_centre) > 0.01 * at_centre);
+        }
+        let direct = DirectShading(light, connection.energy.rgb, blocker_distance(connection));
+        result.light += light;
+        result.luminance += change_luminance(direct, surface, sample.wi);
+        if direct.blocker >= 0.0 {
+            result.penumbra = max(result.penumbra, analytic_penumbra_width(i, surface.world_position, direct.blocker));
+        }
+    }
+    return result;
+}
+
+// Every camera pixel of a scene lit by analytic lights, when DIRECT_LIGHT_SPLIT
+// is set. It stores, in exposed units, the unshadowed light of all analytic
+// lights evaluated at their centres, and per colour channel the ratio of the
+// shaded light to it. For lights shaded at their centre (CENTRE_SHADING_ERROR)
+// the ratio is the shadow rays' transmission weighted by each light's
+// unshadowed light. It also stores the widest penumbra width behind a blocker,
+// and in bit 0 of the last word whether a light shaded in a sampled direction
+// made the ratio vary for reasons other than shadows. direct_light.wesl filters
+// the ratio and multiplies it by the unshadowed light.
+@compute @workgroup_size(8, 8, 1)
+fn sample_direct_light(@builtin(global_invocation_id) id: vec3u) {
+    let pixel = id.xy;
+    let size = vec2u(view.main_pass_viewport.zw);
+    if any(pixel >= size) { return; }
+    let count = analytic_light_count();
+    let depth = textureLoad(depth_buffer, attachment_pixel(pixel), 0);
+    let packed = textureLoad(gbuffer, attachment_pixel(pixel), 0);
+    if count == 0u || depth == 0.0 || raster_hidden(pixel, lighting_constants.reset) || mirror_pixel(packed) {
+        textureStore(direct_light_samples, pixel, vec4u(0u));
+        return;
+    }
+    let surface = gpixel_resolve(packed, depth, pixel, view.main_pass_viewport.zw, view.world_from_clip);
+    if !needs_light_reservoir(surface.material) {
+        textureStore(direct_light_samples, pixel, vec4u(0u));
+        return;
+    }
+    let wo = camera_outgoing(surface.world_position, view.view_from_world, view.clip_from_view);
+    let receiver = direct_receiver(surface.world_position, surface.world_normal, surface.material, wo);
+    // light_gradients repeats this random sequence in the next frame.
+    let pixel_index = pixel.x + pixel.y * size.x;
+    var rng = pixel_index + lighting_constants.frame_index;
+    forest_set_seed(vec2u(pixel_index, lighting_constants.frame_index));
+    let shading = shade_analytic_lights(pixel, depth, surface, wo, receiver, count, &rng);
+    store_direct_luminance(pixel, shading.luminance);
+    let ratio = select(vec3f(0.0), min(shading.light / shading.unshadowed, vec3f(MAX_DIRECT_RATIO)),
+        shading.unshadowed > vec3f(0.0));
+    textureStore(direct_light_samples, pixel, vec4u(vec3_to_rgb9e5_(shading.unshadowed * view.exposure),
+        pack2x16float(ratio.rg), pack2x16float(vec2f(ratio.b, shading.penumbra)), u32(shading.direction_noise)));
 }
 
 // One thread per 3 x 3 pixel block (light_change.wesl). Of the block's pixels
@@ -260,9 +401,13 @@ fn reshaded_direct_luminance(pixel: vec2u, previous_pixel: vec2u) -> f32 {
     var sample: DirectSample;
     let count = analytic_light_count();
     if count != 0u {
-        // spatial_and_shade drew the previous sample from this random sequence.
+        // spatial_and_shade or sample_direct_light drew the previous sample
+        // from this random sequence.
         let previous_index = previous_pixel.x + previous_pixel.y * u32(view.main_pass_viewport.z);
         var rng = previous_index + lighting_constants.frame_index - FRAME_SEED_STEP;
+        if (lighting_constants.reset & DIRECT_LIGHT_SPLIT) != 0u {
+            return shade_analytic_lights(pixel, depth, surface, wo, receiver, count, &rng).luminance;
+        }
         sample = sample_analytic_lights(receiver, count, &rng);
     } else {
         var reservoir = load_reservoir_a(previous_pixel);
@@ -285,16 +430,19 @@ fn reservoir_sample(result: ReservoirMergeResult) -> DirectSample {
         result.selected_sample_radiance * result.merged_reservoir.unbiased_contribution_weight, result.mesh_pdf);
 }
 
-fn shade_direct_sample(sample: DirectSample, world_position: vec3<f32>, world_normal: vec3<f32>, raster_error: f32) -> vec4f {
+// Light of `sample` that reaches `world_position` through one shadow ray (rgb),
+// the fraction of the ray that passed (a), and the blocker distance.
+fn shade_direct_sample(sample: DirectSample, world_position: vec3<f32>, world_normal: vec3<f32>, raster_error: f32) -> ShadowTransmission {
 @if(RAY_MATERIAL_FOOTPRINTS) {
     let width = primary_ray_cone(view.clip_from_view, view.main_pass_viewport.zw, distance(view.world_position,world_position)).x;
-    let transmission = trace_light_footprint(offset_surface_ray(world_position,world_normal,view.world_position,raster_error), sample.endpoint, width).energy;
+    var shadow = trace_light_footprint(offset_surface_ray(world_position,world_normal,view.world_position,raster_error), sample.endpoint, width);
 }
 @if(!RAY_MATERIAL_FOOTPRINTS) {
-    let transmission = trace_light_transmission(offset_surface_ray(world_position, world_normal, view.world_position, raster_error),
+    var shadow = trace_light_transmission_with_support(offset_surface_ray(world_position, world_normal, view.world_position, raster_error),
         sample.endpoint);
 }
-    return vec4f(sample.energy * transmission.rgb, transmission.a);
+    shadow.energy = vec4f(sample.energy * shadow.energy.rgb, shadow.energy.a);
+    return shadow;
 }
 
 fn generate_initial_reservoir(receiver: DirectReceiver, workgroup_id: vec2<u32>, samples: u32, rng: ptr<function, u32>) -> Reservoir {

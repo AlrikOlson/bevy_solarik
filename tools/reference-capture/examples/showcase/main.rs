@@ -55,23 +55,28 @@ struct Options {
     frames: Option<u32>,
     /// Render one still image at this time in seconds instead of a video.
     at: Option<f32>,
+    /// Offset of the camera's random sample sequence. Two stills that differ
+    /// only in this value differ only by sampling noise.
+    seed: Option<u32>,
 }
 
 fn options() -> Result<Options> {
     let mut args = std::env::args().skip(1);
-    let usage = "usage: showcase <description.json> <asset directory> <output directory> [--width W] [--frames N] [--at SECONDS]";
+    let usage = "usage: showcase <description.json> <asset directory> <output directory> [--width W] [--frames N] [--at SECONDS] [--seed N]";
     let description = PathBuf::from(args.next().ok_or(usage)?);
     let assets = PathBuf::from(args.next().ok_or(usage)?).canonicalize()?;
     let output = PathBuf::from(args.next().ok_or(usage)?);
     let mut width = 1920;
     let mut frames = None;
     let mut at = None;
+    let mut seed = None;
     while let Some(flag) = args.next() {
         let value = args.next().ok_or(usage)?;
         match flag.as_str() {
             "--width" => width = value.parse()?,
             "--frames" => frames = Some(value.parse()?),
             "--at" => at = Some(value.parse()?),
+            "--seed" => seed = Some(value.parse()?),
             _ => return Err(usage.into()),
         }
     }
@@ -85,6 +90,7 @@ fn options() -> Result<Options> {
         width,
         frames,
         at,
+        seed,
     })
 }
 
@@ -179,6 +185,11 @@ fn main() -> Result<()> {
         CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING),
         SolarikCameraStatus::default(),
     ));
+    if let Some(seed) = options.seed {
+        app.world_mut()
+            .entity_mut(stage.camera)
+            .insert(bevy_solarik::SolarikSamplingSeed(seed));
+    }
     let world = app.world_mut();
     let instances = world.query::<&RaytracingMesh3d>().iter(world).count();
     eprintln!("Scene has {instances} ray-traced mesh instances");

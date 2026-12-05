@@ -60,6 +60,9 @@ mod caustic_bench_tests;
 #[cfg(test)]
 #[path = "shader_compile_tests.rs"]
 mod shader_compile_tests;
+#[cfg(test)]
+#[path = "shadow_edge_tests.rs"]
+mod shadow_edge_tests;
 
 #[cfg(test)]
 #[path = "denoising_tests.rs"]

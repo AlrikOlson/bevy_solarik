@@ -7,9 +7,11 @@ The linked files are 1280 × 720 WebM copies. Record a video again to get the 19
 | Video | Length | Median frame time | 99th percentile |
 | --- | --- | --- | --- |
 | [Marble bust](#marble-bust-and-candles) | 8 s | 11.36 ms | 19.77 ms |
-| [Sunlit glass](#sunlight-through-a-lens-wine-bottles-and-a-glass-ball) | 10 s | 43.99 ms | 50.66 ms |
-| [Chess focus pull](#chess-set-with-a-focus-pull) | 10 s | 22.21 ms | 23.90 ms |
+| [Sunlit glass](#sunlight-through-a-lens-wine-bottles-and-a-glass-ball) | 10 s | 44.81 ms | 52.68 ms |
+| [Chess focus pull](#chess-set-with-a-focus-pull) | 10 s | 24.37 ms | 25.97 ms |
 | [Smoke](#candles-and-a-moving-spotlight-in-smoke) | 10 s | 13.65 ms | 18.22 ms |
+
+The sunlit glass and the chess videos were recorded again after the [shadow edge](shadow-edges.md) change, which keeps the edges of their sun shadows as wide as the sun's disk makes them. Frame times differ between recording sessions: the chess video's median frame time before that change was 22.21 ms in the first recording session and 23.41 ms in a later one. In that later session it was 23.85 ms after the change.
 
 ## Marble bust and candles
 
@@ -27,9 +29,9 @@ The sun is 32° above the horizon, behind the objects, so the shadows fall towar
 
 ![Four wine bottles, a magnifying glass and a glass ball on a wooden table, with long shadows and patches of focused sunlight](images/showcase/sunlit-glass.jpg)
 
-[Watch the video (WebM, 0.9 MB)](videos/sunlit-glass-720p.webm)
+[Watch the video (WebM, 0.7 MB)](videos/sunlit-glass-720p.webm)
 
-This video also shows faults that are open in the plan. The light that passes through the steep outer part of the lens shows as separate radial streaks in the lens shadow, where the trace of the lens faces spreads it evenly. The bottle shadows are almost black, although the red and white wine pass part of the light. The frame time of 44 ms is 2.6 times the 16.7 ms that 60 frames per second allows.
+This video also shows faults that are open in the plan. The light that passes through the steep outer part of the lens shows as separate radial streaks in the lens shadow, where the trace of the lens faces spreads it evenly. The bottle shadows are almost black, although the red and white wine pass part of the light. The frame time of 45 ms is 2.7 times the 16.7 ms that 60 frames per second allows.
 
 Models: [Magnifying Glass 01](https://polyhaven.com/a/magnifying_glass_01) by Nazar Borodavka, [Wine Bottles 01](https://polyhaven.com/a/wine_bottles_01) by Rico Cilliers and Jurita Burger, and [Wooden Table 02](https://polyhaven.com/a/wooden_table_02) by Serhii Khromov, all CC0.
 
@@ -39,7 +41,7 @@ The sun is 20° above the horizon, behind the board. The camera lens has an f/2 
 
 ![A low view across a chess board in late sunlight, with the nearest white pieces in focus and the black pieces blurred behind them](images/showcase/chess-focus.jpg)
 
-[Watch the video (WebM, 1.3 MB)](videos/chess-focus-720p.webm)
+[Watch the video (WebM, 1.1 MB)](videos/chess-focus-720p.webm)
 
 Model: *A Beautiful Game* by Moeen and Mujtaba Sayed, © 2020 Academy Software Foundation. Ed Mackey made the glTF conversion. [Model and credits](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea/Models/ABeautifulGame/README.md) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The table is [Wooden Table 02](https://polyhaven.com/a/wooden_table_02) by Serhii Khromov, CC0. The video moves the camera, sets the pawn tops to glass with an index of refraction of 1.5 and adds the table and lighting.
 

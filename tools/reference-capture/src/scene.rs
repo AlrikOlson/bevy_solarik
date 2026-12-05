@@ -3,6 +3,7 @@ pub mod arcade;
 pub mod caustic_bench;
 pub mod kitchen;
 pub mod mirrors;
+pub mod shadow_edge;
 pub mod studio;
 pub mod subsurface;
 pub mod sun_fence;
@@ -43,6 +44,8 @@ pub enum Subject {
     SunFence,
     /// One case of `validation/caustic_cases.json`, by index.
     CausticBench(usize),
+    /// One case of `shadow_edge::CASES`, by index.
+    ShadowEdge(usize),
 }
 
 impl Subject {
@@ -63,6 +66,7 @@ impl Subject {
             Self::StudioOpaque => "studio-opaque",
             Self::SunFence => "sun-fence",
             Self::CausticBench(case) => &caustic_bench::SPEC.cases[case].name,
+            Self::ShadowEdge(case) => shadow_edge::CASES[case].name,
         }
     }
 
@@ -77,6 +81,7 @@ impl Subject {
             Self::Studio | Self::StudioOpaque => studio::camera(),
             Self::SunFence => sun_fence::camera(),
             Self::CausticBench(_) => caustic_bench::SPEC.camera(),
+            Self::ShadowEdge(case) => shadow_edge::camera(case),
             Self::Calibration => (Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO, 45.0),
             Self::Actor | Self::ActorBaked => actor::camera(),
             Self::Kitchen | Self::KitchenPanes | Self::KitchenCounter => kitchen::camera(0.0),
@@ -171,6 +176,7 @@ pub fn setup(world: &mut World, subject: Subject) -> Result<usize> {
         Subject::StudioOpaque => studio::setup(world, studio::Interior::Opaque)?,
         Subject::SunFence => sun_fence::setup(world)?,
         Subject::CausticBench(case) => caustic_bench::setup(world, case)?,
+        Subject::ShadowEdge(case) => shadow_edge::setup(world, case)?,
         Subject::Vanity => vanity::setup(world)?,
         Subject::Kitchen | Subject::KitchenPanes | Subject::KitchenCounter => {
             kitchen::setup(world, subject)?;

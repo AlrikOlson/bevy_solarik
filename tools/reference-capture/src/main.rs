@@ -105,6 +105,9 @@ impl Options {
                         "subsurface" => (0..scene::subsurface::SPEC.cases.len())
                             .map(Subject::Subsurface)
                             .collect(),
+                        "shadow-edge" => (0..scene::shadow_edge::CASES.len())
+                            .map(Subject::ShadowEdge)
+                            .collect(),
                         "all" => vec![
                             Subject::Calibration,
                             Subject::Desk,
