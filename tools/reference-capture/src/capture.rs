@@ -100,6 +100,34 @@ mod live_scene_tests;
 mod arcade_tests;
 
 #[cfg(test)]
+/// Pipeline-cache entries appended since the previous completed frame.
+fn new_pipelines(game: &Renderer, previous: usize) -> Vec<serde_json::Value> {
+    let cache = game
+        .app
+        .sub_app(RenderApp)
+        .world()
+        .resource::<PipelineCache>();
+    cache
+        .pipelines()
+        .skip(previous)
+        .map(|p| {
+            let label = match &p.descriptor {
+                PipelineDescriptor::RenderPipelineDescriptor(d) => &d.label,
+                PipelineDescriptor::ComputePipelineDescriptor(d) => &d.label,
+                PipelineDescriptor::MeshPipelineDescriptor(d) => &d.label,
+            };
+            let state = match &p.state {
+                CachedPipelineState::Ok(_) => "ready",
+                CachedPipelineState::Queued => "queued",
+                CachedPipelineState::Creating(_) => "creating",
+                CachedPipelineState::Err(_) => "error",
+            };
+            json!({"label":label.as_deref(), "state":state})
+        })
+        .collect()
+}
+
+#[cfg(test)]
 fn second_camera(renderer: &mut Renderer, first: &CameraRun, size: UVec2, seed: u32) -> CameraRun {
     let mut image = Image::new_target_texture(size.x, size.y, TextureFormat::Rgba8UnormSrgb, None);
     image.texture_descriptor.usage |= TextureUsages::COPY_SRC;

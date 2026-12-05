@@ -2,33 +2,6 @@
 use super::*;
 use crate::capture::volume_tests::smoke_texture;
 
-/// Pipeline-cache entries appended since the previous completed frame.
-pub(super) fn new_pipelines(game: &Renderer, previous: usize) -> Vec<serde_json::Value> {
-    let cache = game
-        .app
-        .sub_app(RenderApp)
-        .world()
-        .resource::<PipelineCache>();
-    cache
-        .pipelines()
-        .skip(previous)
-        .map(|p| {
-            let label = match &p.descriptor {
-                PipelineDescriptor::RenderPipelineDescriptor(d) => &d.label,
-                PipelineDescriptor::ComputePipelineDescriptor(d) => &d.label,
-                PipelineDescriptor::MeshPipelineDescriptor(d) => &d.label,
-            };
-            let state = match &p.state {
-                CachedPipelineState::Ok(_) => "ready",
-                CachedPipelineState::Queued => "queued",
-                CachedPipelineState::Creating(_) => "creating",
-                CachedPipelineState::Err(_) => "error",
-            };
-            json!({"label":label.as_deref(), "state":state})
-        })
-        .collect()
-}
-
 #[test]
 #[ignore = "offscreen GPU check for two cameras and late density textures"]
 fn fog_pipeline_residency() -> Result<()> {

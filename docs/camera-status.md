@@ -68,11 +68,11 @@ In the fitting room, the game loaded 5,001 unused materials, painted the head bl
 
 ### Frame time with two streamed views
 
-On Apple M5 Max Metal, the moving material replay finished faster in all 12 matched trials with two 1920 × 1080 cameras. **Frames over 16.67 ms fell from 1,194 to 86 out of 1,452.** The median of the 12 per-run p99s fell from 20.84 to 16.62 ms. Seven runs met the 16.67 ms p99 target. In the slowest pair, the previous renderer took 33.22 ms p99 and the current renderer took 31.23 ms.
+In the opaque-lighting compaction measurements on Apple M5 Max Metal, the moving material replay finished faster in all 12 matched trials with two 1920 × 1080 cameras. **Frames over 16.67 ms fell from 1,194 to 86 out of 1,452.** The median of the 12 per-run p99s fell from 20.84 to 16.62 ms. Seven runs met the 16.67 ms p99 target. In the slowest pair, the previous renderer took 33.22 ms p99 and the current renderer took 31.23 ms.
 
 The four comparison runs selected before tuning used both lighting seeds and both renderer orders. Their p99 fell from 19.74–20.20 ms to 15.73–16.61 ms. Opening the second camera and repainting the prop took 29.25–35.22 ms. All 120 subsequent frames in each of those four runs met the budget. Across all 12 trials, opening the second camera took up to 48.29 ms.
 
-| Median across the 12 runs, except peak memory | Previous renderer | Current renderer |
+| Median across the 12 runs, except peak memory | Before compaction | With compaction |
 | --- | ---: | ---: |
 | Two cameras, median completed frame | 17.86 ms | 13.61 ms |
 | Two cameras, p95 | 19.77 ms | 15.79 ms |
@@ -85,6 +85,14 @@ The camera builds a list of surfaces that need opaque lighting. Direct, indirect
 ![The same native-resolution mirror crop in the previous renderer, the current renderer and Blender Cycles. The reflected blue checker, woven cloth and cutout leaf are visible at the same exposure.](images/guides/streamed-reflected-materials.png)
 
 The three crops show the same frame at the same exposure. Against a 512-sample Cycles image, mean absolute error across the full 1080p frame was 0.00515 before and 0.00517 after, in scene-linear RGB. The reflected paint and dim leaf still show grain. At 320 × 180 the direct and reflected cutout silhouettes matched the previous renderer pixel for pixel at both measured poses. At 1080p the direct silhouette also matched exactly. Seventeen pixels changed in the reflection, where overlap with the independent Cycles silhouette moved from 98.79% to 98.72%.
+
+### Opening a second camera
+
+Two cameras of the same resolution can reuse the GPU storage that passes direct and indirect light samples between dispatches. Each camera keeps its own lighting history. Across twelve paired 1080p material replays on M5 Max Metal, the second camera added **465.70 MiB on entry**, down from 592.75 MiB. Peak allocation fell from **1,335.08 to 1,208.03 MiB**. The median opening frame fell from **34.02 to 30.86 ms**. [Resource lifetime](../src/realtime/prepare.rs).
+
+The median two-camera frame took 14.50 ms after the change, compared with 14.55 ms before. The median of the twelve per-run p99s went from 17.47 to 18.20 ms, including camera entry. Three runs in each build met the 16.67 ms p99 target. Across all 1,452 dual-camera frames per build, frames over budget fell from 269 to 190. Six native images kept mean absolute scene-linear error within 0.00001 of the previous renderer's error against Blender Cycles. [Material and camera replay](../tools/reference-capture/src/material_approach_tests.rs).
+
+Set `SOLARIK_MATERIAL_PROFILE=1` for a separate diagnostic replay. In `frames.json`, each row records the time spent editing, updating through submission and waiting for completion. Each camera has its own `view_stages_ms` row indexed by `stage_labels`, including the camera's first draw. The profiling pass changes command encoding, so use ordinary runs for frame-budget comparisons.
 
 To replay a single seed offscreen, set a fresh output directory. Each frame includes the game update and waits for GPU completion. Repeat with seed `17` to use the same camera path with a different lighting seed.
 

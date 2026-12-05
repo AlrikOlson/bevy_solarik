@@ -1,4 +1,5 @@
 use super::SolarikLighting;
+use alloc::sync::{Arc, Weak};
 #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
 use bevy_anti_alias::dlss::{
     Dlss, DlssRayReconstructionFeature, ViewDlssRayReconstructionTextures,
@@ -11,10 +12,11 @@ use bevy_ecs::{
     component::Component,
     entity::Entity,
     query::With,
-    system::{Commands, Query, Res},
+    system::{Commands, Local, Query, Res},
 };
 use bevy_image::ToExtents;
 use bevy_math::UVec2;
+use bevy_platform::collections::HashMap;
 #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
 use bevy_render::texture::CachedTexture;
 use bevy_render::{
@@ -65,17 +67,23 @@ pub(super) const SKY_REVISIONS_OFFSET: u64 = WORLD_CACHE_SIZE * (4 + 4 + 16 + 32
 // Two view revision words, padded to the shader struct's 16-byte alignment.
 pub(crate) const WORLD_CACHE_BYTES: u64 = SKY_REVISIONS_OFFSET + 16;
 
+/// Each temporal dispatch overwrites the samples consumed by its spatial dispatch
+/// in the same view pass. Matching views can reuse this storage in queue order.
+pub(super) struct SpatialReservoirs {
+    pub di: TextureView,
+    pub gi: Buffer,
+}
+
 /// Internal rendering resources used for Solarik lighting.
 #[derive(Component)]
 pub struct SolarikLightingResources {
     pub light_tile_samples: Buffer,
     pub light_tile_resolved_samples: TextureView,
     pub di_reservoirs_a: TextureView,
-    pub di_reservoirs_b: TextureView,
+    pub(super) spatial: Arc<SpatialReservoirs>,
     pub(super) previous_surface: TextureView,
     pub(super) camera_hits: super::camera_visibility::CameraHits,
     pub gi_reservoirs_a: Buffer,
-    pub gi_reservoirs_b: Buffer,
     pub world_cache: Buffer,
     pub(super) sky_history: super::sky::ViewSkyHistory,
     pub world_cache_b: Buffer,
@@ -90,7 +98,7 @@ pub struct SolarikLightingResources {
     pub(crate) history: crate::scene::history::ViewHistory,
 }
 
-pub fn prepare_solari_lighting_resources(
+pub(super) fn prepare_solari_lighting_resources(
     #[cfg(any(not(feature = "dlss"), feature = "force_disable_dlss"))] mut query: Query<
         (
             Entity,
@@ -114,8 +122,12 @@ pub fn prepare_solari_lighting_resources(
         With<SolarikLighting>,
     >,
     render_device: Res<RenderDevice>,
+    mut scratch: Local<HashMap<(UVec2, u64), Weak<SpatialReservoirs>>>,
     mut commands: Commands,
 ) {
+    if render_device.is_changed() {
+        scratch.clear();
+    }
     for query_item in &mut query {
         #[cfg(any(not(feature = "dlss"), feature = "force_disable_dlss"))]
         let (entity, camera, solarik_lighting_resources, resolution_override, seed) = query_item;
@@ -196,19 +208,31 @@ pub fn prepare_solari_lighting_resources(
                 .create_view(&TextureViewDescriptor::default())
         };
         let di_reservoirs_a = uint_history("solarik_lighting_di_reservoirs_a");
-        let di_reservoirs_b = uint_history("solarik_lighting_di_reservoirs_b");
         let previous_surface = uint_history("solarik_previous_surface");
 
+        let stride = gi_reservoir_size();
         let gi_reservoirs = |name| {
             render_device.create_buffer(&BufferDescriptor {
                 label: Some(name),
-                size: (view_size.x * view_size.y) as u64 * gi_reservoir_size(),
+                size: u64::from(view_size.x) * u64::from(view_size.y) * stride,
                 usage: BufferUsages::STORAGE,
                 mapped_at_creation: false,
             })
         };
         let gi_reservoirs_a = gi_reservoirs("solarik_lighting_gi_reservoirs_a");
-        let gi_reservoirs_b = gi_reservoirs("solarik_lighting_gi_reservoirs_b");
+        let key = (view_size, stride);
+        let spatial = scratch
+            .get(&key)
+            .and_then(Weak::upgrade)
+            .unwrap_or_else(|| {
+                scratch.retain(|_, storage| storage.strong_count() > 0);
+                let storage = Arc::new(SpatialReservoirs {
+                    di: uint_history("solarik_lighting_di_spatial_input"),
+                    gi: gi_reservoirs("solarik_lighting_gi_spatial_input"),
+                });
+                scratch.insert(key, Arc::downgrade(&storage));
+                storage
+            });
 
         // Byte lengths of the eight fixed arrays in WorldCacheStorage. All
         // boundaries are aligned because WORLD_CACHE_SIZE is a multiple of 16.
@@ -251,11 +275,10 @@ pub fn prepare_solari_lighting_resources(
             light_tile_samples,
             light_tile_resolved_samples,
             di_reservoirs_a,
-            di_reservoirs_b,
+            spatial,
             previous_surface,
             camera_hits: Default::default(),
             gi_reservoirs_a,
-            gi_reservoirs_b,
             world_cache,
             sky_history: Default::default(),
             world_cache_b,

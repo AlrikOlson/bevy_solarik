@@ -3,6 +3,12 @@ use crate::Result;
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use std::sync::mpsc;
 
+#[cfg(test)]
+pub fn lighting_stage_intervals() -> impl Iterator<Item = (&'static str, (u32, u32))> {
+    std::iter::once(("surface_total", (0, 1)))
+        .chain(bevy_solarik::SolarikLightingStageTrace::STAGES)
+}
+
 pub struct LightingGpuTimer {
     pub queries: wgpu::QuerySet,
     resolve: wgpu::Buffer,

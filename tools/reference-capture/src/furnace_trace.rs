@@ -33,8 +33,8 @@ impl FrameTrace {
                 Stages,
                 FogPassTimestamps(fog.queries.clone()),
             ));
-        let intervals = std::iter::once((0, 1))
-            .chain(Stages::STAGES.map(|(_, indices)| indices))
+        let intervals = crate::gpu_time::lighting_stage_intervals()
+            .map(|(_, pair)| pair)
             .collect();
         let fog_pairs = match scattering {
             FogScattering::Raymarched => 1,
@@ -50,8 +50,8 @@ impl FrameTrace {
     }
 
     pub(super) fn labels() -> Vec<&'static str> {
-        std::iter::once("surface_total")
-            .chain(Stages::STAGES.map(|(name, _)| name))
+        crate::gpu_time::lighting_stage_intervals()
+            .map(|(name, _)| name)
             .chain(["eye_march", "light_injection", "second_scattering"])
             .collect()
     }

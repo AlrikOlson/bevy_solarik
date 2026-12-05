@@ -1,5 +1,6 @@
 //! A fast approach to painted clay, a cutout leaf and a scanned-fabric swatch in a fitting-room mirror.
 use super::*;
+use crate::gpu_time::{LightingGpuTimer, lighting_stage_intervals};
 use bevy::{
     asset::RenderAssetUsages,
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
@@ -21,7 +22,26 @@ use bevy_solarik::{
     },
     surface_detail::{DetailCoordinates, SurfaceDetail},
 };
+use bevy_solarik::{SolarikLightingStageTrace, SolarikPassTimestamps};
 use std::{fs, path::Path};
+
+/// Extract the clock before the first draw, including a camera spawned during play.
+#[derive(Component)]
+struct MaterialViewClock(wgpu::QuerySet);
+
+fn extract_material_clocks(
+    mut commands: Commands,
+    cameras: bevy::render::Extract<
+        Query<(RenderEntity, &MaterialViewClock), Changed<MaterialViewClock>>,
+    >,
+) {
+    for (entity, clock) in &cameras {
+        commands.entity(entity).insert((
+            SolarikPassTimestamps(clock.0.clone()),
+            SolarikLightingStageTrace,
+        ));
+    }
+}
 
 fn image(size: u32, pixel: [u8; 4]) -> Image {
     Image::new_fill(
@@ -465,8 +485,9 @@ fn measure_material_approach() -> Result<()> {
         .map(|v| v.parse::<usize>())
         .transpose()?;
     let profile = std::env::var_os("SOLARIK_MATERIAL_PROFILE").is_some();
+    let wall_start = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
     let startup = Instant::now();
-    let mut game = Renderer::initialize(&[Mode::Realtime], profile)?;
+    let mut game = Renderer::with_pipeline_compilation(&[Mode::Realtime], profile, false, false)?;
     let init_ms = startup.elapsed().as_secs_f64() * 1000.0;
     let first = game.start(
         Subject::ActorBaked,
@@ -476,6 +497,28 @@ fn measure_material_approach() -> Result<()> {
         Coverage::Fixed,
     )?;
     let camera_ready_ms = startup.elapsed().as_secs_f64() * 1000.0;
+    let clocks = if profile {
+        game.app
+            .sub_app_mut(RenderApp)
+            .add_systems(bevy::render::ExtractSchedule, extract_material_clocks);
+        let clock = || {
+            LightingGpuTimer::with_pairs(
+                &game.device,
+                &game.queue,
+                SolarikLightingStageTrace::QUERY_COUNT / 2,
+            )
+            .ok_or("GPU timestamps unavailable")
+        };
+        let clocks = [clock()?, clock()?];
+        game.app
+            .world_mut()
+            .entity_mut(first.camera)
+            .insert(MaterialViewClock(clocks[0].queries.clone()));
+        Some(clocks)
+    } else {
+        None
+    };
+    let (labels, intervals): (Vec<_>, Vec<_>) = lighting_stage_intervals().unzip();
     let props = install(&mut game, managed)?;
     const BUDGET: usize = 65_536;
     game.app
@@ -493,12 +536,28 @@ fn measure_material_approach() -> Result<()> {
     let mut library = Vec::new();
     let mut second = None;
     let mut stages = Vec::new();
+    let mut pipeline_count = game
+        .app
+        .sub_app(RenderApp)
+        .world()
+        .resource::<PipelineCache>()
+        .pipelines()
+        .count();
+    let warm_gpu_bytes =
+        solarik_reference::device_allocation(game.device.wgpu_device()).map(|r| r.0);
     let mut frames = Vec::new();
     let mut previous_counts: Vec<u32> = Vec::new();
     for frame in 0..242 {
         let start = Instant::now();
         if frame == 121 {
-            second = Some(second_camera(&mut game, &first, size, seed));
+            let next = second_camera(&mut game, &first, size, seed);
+            if let Some(clocks) = &clocks {
+                game.app
+                    .world_mut()
+                    .entity_mut(next.camera)
+                    .insert(MaterialViewClock(clocks[1].queries.clone()));
+            }
+            second = Some(next);
         }
         let world = game.app.world_mut();
         for view in std::iter::once(&first).chain(second.iter()) {
@@ -529,7 +588,8 @@ fn measure_material_approach() -> Result<()> {
                 ));
             }
         }
-        game.frame()?;
+        let edits_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let (update_ms, wait_ms) = game.frame_with_wait()?;
         let ms = start.elapsed().as_secs_f64() * 1000.0;
         let render = game.app.sub_app(RenderApp).world();
         let mesh_instances = render.resource::<bevy::pbr::RenderMeshInstances>();
@@ -598,11 +658,20 @@ fn measure_material_approach() -> Result<()> {
             "unlit view at frame {frame}"
         );
         previous_counts.clone_from(&completed);
-        let lighting_ms = if profile && let Some(timer) = &game.timer {
-            timer.milliseconds(&game.device, &game.queue)?
-        } else {
-            None
-        };
+        let mut view_stages_ms = Vec::new();
+        if let Some(clocks) = &clocks {
+            for clock in clocks.iter().take(completed.len()) {
+                let times = clock.intervals(&game.device, &game.queue, &intervals)?;
+                assert!(
+                    times.iter().all(Option::is_some),
+                    "missing stage time on frame {frame}"
+                );
+                view_stages_ms.push(times);
+            }
+        }
+        let lighting_ms = view_stages_ms.first().and_then(|row| row[0]);
+        let added = new_pipelines(&game, pipeline_count);
+        pipeline_count += added.len();
         if let Some(batches) = game
             .app
             .world()
@@ -622,7 +691,28 @@ fn measure_material_approach() -> Result<()> {
             .world()
             .resource::<bevy::diagnostic::FrameCount>()
             .0;
-        frames.push(json!({"completed":completed,"render_frame":render_frame,"lighting_ms":lighting_ms,"frame":frame,"views":1+usize::from(second.is_some()),"ms":ms,"gpu_bytes":live,"uploaded":uploads.bytes,"streamed":uploads.streamed_bytes,"paint_width":paint_width,"textures":status.material_residency.textures,"atlases":status.material_residency.scan_atlases,"revision":status.scene_revision,"library":library.len()}));
+        frames.push(json!({
+            "frame": frame,
+            "start_ms": start.duration_since(startup).as_secs_f64() * 1000.0,
+            "render_frame": render_frame,
+            "views": completed.len(),
+            "completed": completed,
+            "ms": ms,
+            "edits_ms": edits_ms,
+            "before_submit_ms": update_ms - wait_ms,
+            "queue_wait_ms": wait_ms,
+            "lighting_ms": lighting_ms,
+            "view_stages_ms": view_stages_ms,
+            "new_pipelines": added,
+            "gpu_bytes": live,
+            "uploaded": uploads.bytes,
+            "streamed": uploads.streamed_bytes,
+            "paint_width": paint_width,
+            "textures": status.material_residency.textures,
+            "atlases": status.material_residency.scan_atlases,
+            "revision": status.scene_revision,
+            "library": library.len(),
+        }));
         if let Some(out) = out.as_deref()
             && ((width == 320 && [23, 24, 34, 55, 83, 120, 121, 143, 180, 241].contains(&frame))
                 || image_frame == Some(frame))
@@ -655,9 +745,22 @@ fn measure_material_approach() -> Result<()> {
     if let Some(out) = out {
         fs::write(
             out.join("frames.json"),
-            serde_json::to_vec(
-                &json!({"startup":{"device_init_ms":init_ms,"camera_ready_ms":camera_ready_ms,"scene_warmed_ms":warmed_ms},"managed":managed,"size":size.to_array(),"seed":seed,"adapter":game.adapter,"frames":frames,"stages":stages}),
-            )?,
+            serde_json::to_vec(&json!({
+                "startup": {
+                    "unix_ms": wall_start.as_secs_f64() * 1000.0,
+                    "device_init_ms": init_ms,
+                    "camera_ready_ms": camera_ready_ms,
+                    "scene_warmed_ms": warmed_ms,
+                    "gpu_bytes": warm_gpu_bytes,
+                },
+                "stage_labels": labels,
+                "managed": managed,
+                "size": size.to_array(),
+                "seed": seed,
+                "adapter": game.adapter,
+                "frames": frames,
+                "stages": stages,
+            }))?,
         )?;
     }
     Ok(())

@@ -8,7 +8,6 @@ mod light_tests;
 mod trace;
 
 use super::*;
-use admission::new_pipelines;
 use bevy::{
     camera::{Hdr, ScalingMode, ShadowLodOrigin},
     light::{
