@@ -27,6 +27,20 @@ impl From<wgpu::Device> for RenderDevice {
     }
 }
 
+/// Runtime checks for shader modules created without validation.
+///
+/// Bounds checks are off. Loop bounding is on: naga gives every loop an
+/// iteration counter that ends it after 2^64 iterations. Without it the Metal
+/// compiler may treat a loop that it cannot prove finite as unreachable and
+/// remove the code that depends on it. In Solarik's textured shader variant
+/// with solid glass this removed all analytic direct light on Apple GPUs.
+fn trusted_shader_checks() -> wgpu::ShaderRuntimeChecks {
+    wgpu::ShaderRuntimeChecks {
+        force_loop_bounding: true,
+        ..wgpu::ShaderRuntimeChecks::unchecked()
+    }
+}
+
 impl RenderDevice {
     pub fn new(device: wgpu::Device) -> Self {
         Self {
@@ -58,6 +72,8 @@ impl RenderDevice {
     /// perform operations which can lead to undefined behavior like indexing out of bounds,
     /// To avoid UB, ensure any unchecked shaders are sound!
     /// This method should never be called for user-supplied shaders.
+    ///
+    /// Bounds checks are off. Loop bounding stays on: see [`trusted_shader_checks`].
     #[inline]
     pub unsafe fn create_shader_module(
         &self,
@@ -89,14 +105,14 @@ impl RenderDevice {
             // No attempt is made to ensure that data is valid SPIR-V.
             _ => unsafe {
                 self.device
-                    .create_shader_module_trusted(desc, wgpu::ShaderRuntimeChecks::unchecked())
+                    .create_shader_module_trusted(desc, trusted_shader_checks())
             },
         }
         #[cfg(not(feature = "spirv_shader_passthrough"))]
         // SAFETY: the caller is responsible for upholding the safety requirements
         unsafe {
             self.device
-                .create_shader_module_trusted(desc, wgpu::ShaderRuntimeChecks::unchecked())
+                .create_shader_module_trusted(desc, trusted_shader_checks())
         }
     }
 

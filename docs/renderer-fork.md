@@ -87,6 +87,18 @@ In the regression the old lookup retained one of four visible meshes. The correc
 
 ![Crop of a blue scooter parked outside the Bistro with its body present beneath the headlamp](images/guides/bistro-scooter.png)
 
+## Bounded shader loops on Metal
+
+Upstream Bevy creates shader modules with all of wgpu's runtime checks off. The patched `RenderDevice::create_shader_module` leaves bounds checks off and turns loop bounding on. With loop bounding, naga adds a 64-bit iteration counter to every loop. In Metal an infinite loop is undefined behaviour, so without the counter the compiler may treat a loop that it cannot prove finite as unreachable and remove code that depends on it.
+
+On an Apple M5 Max this removed all direct light in Solarik's textured shader variant when the scene contained solid glass. In the kitchen with only its sun lit, adding a 1×1 white texture to the counter reduced the mean frame luminance to 29.0% of the untextured frame. With loop bounding the same edit gives 93.9%.
+
+```sh
+cargo test --release -p solarik-reference --bins shader_compile_tests -- --ignored
+```
+
+A 1080p recording of the marble bust measured 11.23 and 11.33 ms median frame time with loop bounding, and 11.17 ms without it.
+
 ## GPU preparation diagnostics
 
 The diagnostics recorder starts before `RenderSystems::ExtractCommands`. This keeps the atmosphere and environment-filter passes that run before the render graph begins. Timestamp spans for a lighting pass and the application frame measure different work.

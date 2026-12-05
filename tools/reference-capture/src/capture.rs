@@ -52,6 +52,10 @@ impl Mode {
 mod caustics_tests;
 
 #[cfg(test)]
+#[path = "shader_compile_tests.rs"]
+mod shader_compile_tests;
+
+#[cfg(test)]
 #[path = "denoising_tests.rs"]
 mod denoising_tests;
 
