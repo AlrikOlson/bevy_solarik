@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     gaussian::{GaussianDielectric, GaussianRayMaterials},
     lommel::LommelRayMaterials,
+    subsurface::{SubsurfaceRayMaterials, SubsurfaceScattering},
     surface_detail::{DetailCoordinates, DetailedRayMaterials, SurfaceDetail},
 };
 use bevy_asset::{Assets, Handle};
@@ -16,6 +17,7 @@ struct Fixture {
     detailed: DetailedRayMaterials,
     gaussian: GaussianRayMaterials,
     lommel: LommelRayMaterials,
+    subsurface: SubsurfaceRayMaterials,
 }
 impl Fixture {
     fn new() -> Self {
@@ -30,6 +32,7 @@ impl Fixture {
             detailed: DetailedRayMaterials::default(),
             gaussian: GaussianRayMaterials::default(),
             lommel: LommelRayMaterials::default(),
+            subsurface: SubsurfaceRayMaterials::default(),
         };
         fixture.observe();
         fixture
@@ -40,7 +43,12 @@ impl Fixture {
             &BlasManager::default(),
             &StandardMaterialAssets::extract_resource(&self.materials),
             &RenderAssets::default(),
-            (&self.detailed, &self.gaussian, &self.lommel),
+            (
+                &self.detailed,
+                &self.gaussian,
+                &self.lommel,
+                &self.subsurface,
+            ),
             [None; 2],
         )
     }
@@ -74,6 +82,9 @@ fn detail() -> SurfaceDetail {
         lommel: Vec4::ZERO,
     }
 }
+fn skin(red: f32) -> SubsurfaceScattering {
+    SubsurfaceScattering::new(bevy_math::Vec3::new(red, 0.95e-3, 0.67e-3), 0.0).unwrap()
+}
 fn water() -> GaussianDielectric {
     GaussianDielectric::new(1.333, 0.1, Handle::default()).unwrap()
 }
@@ -84,13 +95,16 @@ fn unused_material_registry_arrival_and_eviction_preserve_history() {
     f.detailed.0.insert(f.unused, detail());
     f.gaussian.0.insert(f.unused, water());
     f.lommel.0.insert(f.unused);
+    f.subsurface.0.insert(f.unused, skin(1.3e-3));
     f.unchanged();
+    f.subsurface.0.insert(f.unused, skin(2.0e-3));
     f.detailed.0.get_mut(&f.unused).unwrap().coordinates.phase[0].x = 0.5;
     f.gaussian.0.get_mut(&f.unused).unwrap().parameters.y = 0.7;
     f.unchanged();
     f.detailed.0.clear();
     f.gaussian.0.clear();
     f.lommel.0.clear();
+    f.subsurface.0.clear();
     f.unchanged();
 }
 
@@ -127,6 +141,12 @@ fn used_detail_water_and_disk_parameters_invalidate_only_their_material() {
     f.lommel.0.insert(f.used);
     f.local_change();
     f.lommel.0.remove(&f.used);
+    f.local_change();
+    f.subsurface.0.insert(f.used, skin(1.3e-3));
+    f.local_change();
+    f.subsurface.0.insert(f.used, skin(2.0e-3));
+    f.local_change();
+    f.subsurface.0.remove(&f.used);
     f.local_change();
     f.detailed.0.remove(&f.used);
     f.local_change();
@@ -170,7 +190,7 @@ fn only_resident_opaque_color_maps_can_keep_irradiance_points() {
             material,
             7,
             &RenderAssets::default(),
-            (&f.detailed, &f.gaussian, &f.lommel),
+            (&f.detailed, &f.gaussian, &f.lommel, &f.subsurface),
         )
     };
     let mut first = state(&paint);

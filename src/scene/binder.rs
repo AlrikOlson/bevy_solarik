@@ -129,6 +129,9 @@ pub struct RaytracingSceneBindings {
     pub(crate) has_foliage: bool,
     pub(crate) has_mirror_material: bool,
     pub(crate) has_sun_caustics: bool,
+    /// Whether this frame's TLAS contains a subsurface material
+    /// (`MATERIAL_FLAG_SUBSURFACE`). Selects the realtime subsurface pass.
+    pub(crate) has_subsurface: bool,
     pub(crate) has_canopy: bool,
     /// Region about the render origin untouched by this frame's geometry.
     /// Infinity means unchanged; zero means unknown or global lighting change.
@@ -473,11 +476,12 @@ pub(crate) fn prepare_raytracing_scene_bindings(
     mesh_allocator: Res<MeshAllocator>,
     mut blas_manager: ResMut<BlasManager>,
     material_assets: Res<StandardMaterialAssets>,
-    (collimated, detailed, gaussian, lommel): (
+    (collimated, detailed, gaussian, lommel, subsurface): (
         Res<CollimatedMaterials>,
         Res<DetailedRayMaterials>,
         Res<GaussianRayMaterials>,
         Res<crate::lommel::LommelRayMaterials>,
+        Res<crate::subsurface::SubsurfaceRayMaterials>,
     ),
     (texture_assets, fog_volumes, mut fog): (
         Res<RenderAssets<GpuImage>>,
@@ -647,7 +651,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
             &blas_manager,
             &material_assets,
             &texture_assets,
-            (&detailed, &gaussian, &lommel),
+            (&detailed, &gaussian, &lommel, &subsurface),
             [inputs.sky, inputs.weather],
         )
     };
@@ -1037,6 +1041,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         if !alpha_testing.0 && alpha.flags & MATERIAL_FLAG_SOLID_DIELECTRIC != 0 {
             alpha.flags = (alpha.flags & !MATERIAL_FLAG_SOLID_DIELECTRIC) | MATERIAL_FLAG_OPAQUE;
         }
+        let interior = InteriorMedium::new(material, alpha.flags, subsurface.0.get(asset_id));
         materials.get_mut().push(GpuMaterial {
             normal_map_texture_id,
             base_color_texture_id,
@@ -1048,11 +1053,12 @@ pub(crate) fn prepare_raytracing_scene_bindings(
             emissive: material.emissive.to_vec3(),
             metallic: material.metallic,
             alpha_cutoff: alpha.cutoff,
-            flags: alpha.flags | if lommel.0.contains(asset_id) { 32 } else { 0 },
+            flags: alpha.flags | if lommel.0.contains(asset_id) { 32 } else { 0 } | interior.flags,
             base_color_alpha: LinearRgba::from(material.base_color).alpha,
             reflectance: material.reflectance,
             gaussian: gaussian_parameters,
-            medium: optical_medium(material),
+            medium: interior.medium,
+            anisotropy: interior.anisotropy,
             emission_cone: collimated
                 .0
                 .get(asset_id)
@@ -1558,6 +1564,8 @@ pub(crate) fn prepare_raytracing_scene_bindings(
     raytracing_scene_bindings.has_sun_caustics =
         material_transport_flags & MATERIAL_FLAG_SOLID_DIELECTRIC != 0
             && !directional_lights.get().is_empty();
+    raytracing_scene_bindings.has_subsurface =
+        material_transport_flags & MATERIAL_FLAG_SUBSURFACE != 0;
     raytracing_scene_bindings.untextured_materials = untextured_materials;
     raytracing_scene_bindings.opaque_transport =
         material_transport_flags & COMPOSITED_MATERIALS == 0;
@@ -1709,6 +1717,7 @@ impl RaytracingSceneBindings {
             has_foliage: false,
             has_mirror_material: false,
             has_sun_caustics: false,
+            has_subsurface: false,
             has_canopy: false,
             history_stable_radius: 0.0,
             history_generation: 0,
@@ -1796,6 +1805,8 @@ struct GpuMaterial {
     emission_cone: Vec4,
     gaussian: Vec4,
     medium: Vec4,
+    // Henyey–Greenstein g of a subsurface medium.
+    anisotropy: f32,
 }
 
 /// `Material.flags` bits, mirrored in `raytracing_scene_bindings.wesl`.
@@ -1805,6 +1816,8 @@ const MATERIAL_FLAG_ALPHA_BLEND: u32 = 4;
 const MATERIAL_FLAG_DIFFUSE_BLEND: u32 = 16;
 const MATERIAL_FLAG_DOUBLE_SIDED: u32 = 8;
 const MATERIAL_FLAG_SOLID_DIELECTRIC: u32 = 64;
+/// Diffuse light enters this opaque closed mesh and scatters inside it.
+const MATERIAL_FLAG_SUBSURFACE: u32 = 256;
 impl GpuMaterial {
     fn mirror_candidate(&self, shadow_only: bool) -> bool {
         !shadow_only && self.metallic >= 254.5 / 255.0
@@ -1822,6 +1835,35 @@ fn instance_mask(flags: u32) -> u8 {
         2
     } else {
         1
+    }
+}
+
+/// What fills a closed mesh: a clear absorbing medium for glass and water, or
+/// a scattering medium for an opaque subsurface material.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct InteriorMedium {
+    flags: u32,
+    medium: Vec4,
+    anisotropy: f32,
+}
+impl InteriorMedium {
+    fn new(
+        material: &StandardMaterial,
+        alpha_flags: u32,
+        scattering: Option<&crate::subsurface::SubsurfaceScattering>,
+    ) -> Self {
+        match scattering.filter(|_| alpha_flags & MATERIAL_FLAG_OPAQUE != 0) {
+            Some(scattering) => Self {
+                flags: MATERIAL_FLAG_SUBSURFACE,
+                medium: scattering.medium(material.ior),
+                anisotropy: scattering.anisotropy(),
+            },
+            None => Self {
+                flags: 0,
+                medium: optical_medium(material),
+                anisotropy: 0.0,
+            },
+        }
     }
 }
 
@@ -2274,7 +2316,8 @@ mod tests {
             material.alpha_mode = mode;
             assert_eq!(material_alpha(&material).flags >> 16, 0);
         }
-        assert_eq!(GpuMaterial::min_size().get(), 112);
+        // 116 bytes of fields, padded to the 16-byte stride of the material array.
+        assert_eq!(GpuMaterial::min_size().get(), 128);
     }
 
     #[test]
@@ -2321,6 +2364,29 @@ mod tests {
         material.base_color = bevy_color::Color::WHITE;
         material.thickness = 0.0;
         assert_eq!(material_alpha(&material).flags, MATERIAL_FLAG_ALPHA_BLEND);
+    }
+
+    #[test]
+    fn an_opaque_subsurface_material_publishes_its_scattering_medium() {
+        let skin =
+            crate::subsurface::SubsurfaceScattering::new(Vec3::new(0.0013, 0.00095, 0.00067), 0.25)
+                .unwrap();
+        let material = StandardMaterial {
+            ior: 1.4,
+            ..Default::default()
+        };
+        let opaque = material_alpha(&material).flags;
+        let interior = InteriorMedium::new(&material, opaque, Some(&skin));
+        assert_eq!(interior.flags, MATERIAL_FLAG_SUBSURFACE);
+        assert_eq!(interior.medium, skin.medium(1.4));
+        assert_eq!(interior.anisotropy, 0.25);
+        let plain = InteriorMedium::new(&material, opaque, None);
+        assert_eq!(plain.flags, 0);
+        assert_eq!(plain.medium, optical_medium(&material));
+        // Masked and blended coverage cannot bound a scattering volume.
+        for flags in [MATERIAL_FLAG_ALPHA_MASK, MATERIAL_FLAG_ALPHA_BLEND] {
+            assert_eq!(InteriorMedium::new(&material, flags, Some(&skin)), plain);
+        }
     }
 
     #[test]

@@ -40,6 +40,8 @@ import bevy_solarik::scene::raytracing_scene_bindings::ray_max_distance;
 import bevy_solarik::scene::thin_glass::thin_glass_weights;
 import bevy_solarik::scene::thin_glass::sample_thin_glass;
 import bevy_solarik::scene::thin_glass::offset_thin_glass_ray;
+@if((SUBSURFACE_TRANSPORT)) import bevy_solarik::scene::subsurface::subsurface_walk;
+@if((SUBSURFACE_TRANSPORT)) import bevy_solarik::scene::brdf::{view_facing_normal, evaluate_subsurface_exit, sample_subsurface_exit, subsurface_exit_pdf};
 
 enable wgpu_ray_query;
 
@@ -237,15 +239,49 @@ fn trace_sample(pixel: vec2u, sample_index: u32) -> vec3f {
             }
 
             // Sample new ray direction from the material BRDF for next bounce and apply BRDF
-            let next_bounce = evaluate_and_sample_brdf(wo, ray_hit.world_normal, ray_hit.material, &rng);
+            var next_bounce = evaluate_and_sample_brdf(wo, ray_hit.world_normal, ray_hit.material, &rng);
+            var scatter_position = ray_hit.world_position;
+            var scatter_normal = ray_hit.geometric_world_normal;
+@if(SUBSURFACE_TRANSPORT) {
+            if next_bounce.subsurface {
+                // The diffuse share walks beneath the surface to its exit,
+                // which is lit through the exit lobe; the path continues there.
+                let facing = faceForward(ray_hit.triangle_world_normal, -wo, ray_hit.triangle_world_normal);
+                let exit = subsurface_walk(ray.triangle.slot, ray.triangle.primitive, ray_hit.world_position,
+                    view_facing_normal(ray_hit.world_normal, wo), facing, wo, ray_hit.material, &rng);
+                let carried = next_bounce.throughput * exit.throughput;
+                if all(carried <= vec3(0.0)) { break; }
+                let surface = exit.surface;
+@if(RAY_MATERIAL_FOOTPRINTS) {
+                let exit_sample = sample_light_footprint(surface.world_position,
+                    surface.world_normal, surface.geometric_world_normal, ray_hit.ray_cone.x, &rng);
+}
+@if(!RAY_MATERIAL_FOOTPRINTS) {
+                let exit_sample = sample_random_light_transmitted(surface.world_position,
+                    surface.world_normal, surface.geometric_world_normal, &rng);
+}
+                let exit_light = exit_sample.light;
+                var exit_mis = 1.0;
+                if exit_light.brdf_rays_can_hit {
+                    exit_mis = power_heuristic(exit_light.solid_angle_pdf,
+                        subsurface_exit_pdf(exit_light.wi, surface.world_normal) * exit_sample.continuation_probability);
+                }
+                radiance += exit_mis * throughput * carried * exit_light.radiance * exit_light.inverse_pdf
+                    * evaluate_subsurface_exit(exit_light.wi, surface.world_normal, surface.material);
+                next_bounce = sample_subsurface_exit(surface.world_normal, surface.material, &rng);
+                next_bounce.throughput *= carried;
+                scatter_position = surface.world_position;
+                scatter_normal = surface.geometric_world_normal;
+            }
+}
             if all(next_bounce.throughput <= vec3(0.0)) { break; }
 @if(RAY_MATERIAL_FOOTPRINTS) {
             cone = scatter_ray_cone(cone, ray_hit.normal_spread, next_bounce.sampled_roughness);
 }
             ray_direction = next_bounce.wi;
-            ray_origin = offset_thin_glass_ray(ray_hit.world_position, ray_hit.geometric_world_normal, ray_direction, RAY_T_MIN);
+            ray_origin = offset_thin_glass_ray(scatter_position, scatter_normal, ray_direction, RAY_T_MIN);
             ray_t_min = RAY_T_MIN;
-            previous_scatter_position = ray_hit.world_position;
+            previous_scatter_position = scatter_position;
             p_bounce = next_bounce.solid_angle_pdf;
             analytic_owned = next_bounce.is_delta;
             throughput *= next_bounce.throughput;

@@ -54,6 +54,7 @@ pub fn init_pathtracer_pipelines(
                 "BINDLESS_SURFACE_DETAIL".into(),
                 "FOLIAGE_TRANSMISSION".into(),
                 "RAY_MATERIAL_FOOTPRINTS".into(),
+                "SUBSURFACE_TRANSPORT".into(),
             ];
             if std::env::var("SOLARIK_PATHTRACER_DEBUG_SAMPLE_COUNT").is_ok() {
                 defs.push("PATHTRACER_DEBUG_SAMPLE_COUNT".into());

@@ -505,6 +505,7 @@ mod tests {
             emission_cone: Vec4::ZERO,
             gaussian: Vec4::ZERO,
             medium: Vec4::W,
+            anisotropy: 0.0,
         });
         cache
             .storage

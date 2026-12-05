@@ -10,6 +10,7 @@ mod node;
 mod pass_bindings;
 mod prepare;
 mod sky;
+mod subsurface_history;
 mod world_cache;
 pub(crate) use world_cache::{WORLD_CACHE_BYTES, WORLD_CACHE_SIZE};
 pub(crate) const CACHE_WORKGROUP_SIZE: u32 = prepare::LIGHT_TILE_SAMPLES_PER_BLOCK as u32;
@@ -96,6 +97,7 @@ impl Plugin for SolarikLightingPlugin {
         load_shader_library!(app, "caustics.wesl");
         embedded_asset!(app, "caustic_trace.wesl");
         embedded_asset!(app, "caustic_resolve.wesl");
+        embedded_asset!(app, "subsurface_light.wesl");
         load_shader_library!(app, "gbuffer_utils.wesl");
         load_shader_library!(app, "primary_light_trace.wesl");
         load_shader_library!(app, "realtime_bindings.wesl");

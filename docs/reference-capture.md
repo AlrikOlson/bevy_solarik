@@ -186,6 +186,17 @@ uv run --no-project --with numpy --with openexr --with pillow --with scipy pytho
 
 To profile Cycles on the same moving actor, run the geometry export and background trajectory command from the kitchen example with `--scene actor` and `scene-rest.json`. Keep the exported `actor-vertices.f32le` beside `trajectory.json`. For an isolated Metal build, refit and closest-hit measurement, run `cargo run --locked --release -p solarik-reference --example actor_blas -- metal target/actor-blas.json`. The example also accepts `vulkan` on a ray-query-capable Vulkan adapter. [Authoring and measurements](animated-meshes.md).
 
+## Subsurface studio and videos
+
+The `studio` scene moves a key light behind a bust, opens its jaw and edits the wax colour and marble scattering distance while it runs. `studio-opaque` is the same scene with ordinary opaque materials, for cost comparisons. `--video` encodes the first replay trajectory as `SCENE-MODE.mp4` (H.264) and `SCENE-MODE.webm` (VP9) at 60 frames per second. It needs `ffmpeg` and writes no window.
+
+```sh
+cargo run --locked --release -p solarik-reference -- --scene studio --replay --video \
+  --mode realtime --size 1920x1080 --seeds 17,811 --out target/studio
+```
+
+`--scene subsurface` renders the slab and wedge cases compared with Blender Cycles. [Commands, measurements and limits](subsurface.md).
+
 ## Drafting lamp
 
 The bulb on this 43-instance desk measured scene-linear RGB **(16, 9, 3)**. Its display PNG recorded **(255, 255, 255)**. Reduce exposure by four stops and the EXR still has an amber bulb. The clipped PNG has lost the channel ratios.

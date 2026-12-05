@@ -51,6 +51,7 @@ pub mod realtime;
 pub mod rings;
 pub mod scene;
 pub mod stellar_disks;
+pub mod subsurface;
 pub mod surface_detail;
 pub mod thin_volume;
 

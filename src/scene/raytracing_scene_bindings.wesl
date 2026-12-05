@@ -75,6 +75,7 @@ struct Material {
     emission_cone: vec4<f32>,
     gaussian: vec4<f32>,
     medium: vec4f, // extinction per metre (rgb), absolute IOR (w)
+    anisotropy: f32, // Henyey–Greenstein g of a subsurface medium
 }
 
 // Mirrored in binder.rs. Exactly one of OPAQUE / ALPHA_MASK / ALPHA_BLEND.
@@ -84,6 +85,13 @@ const MATERIAL_FLAG_ALPHA_BLEND = 4u;
 const MATERIAL_FLAG_DIFFUSE_BLEND = 16u;
 const MATERIAL_FLAG_DOUBLE_SIDED = 8u;
 const MATERIAL_FLAG_SOLID_DIELECTRIC = 64u;
+// Diffuse light enters this opaque closed mesh and scatters inside it.
+const MATERIAL_FLAG_SUBSURFACE = 256u;
+// The published scene holds at least one subsurface material. The realtime
+// subsurface pass is dispatched from the same published flags.
+fn scene_has_subsurface() -> bool {
+    return (sky_light.material_transport_flags & MATERIAL_FLAG_SUBSURFACE) != 0u;
+}
 
 const TEXTURE_MAP_NONE = 0xFFFFFFFFu;
 
@@ -493,6 +501,8 @@ struct ResolvedMaterial {
     emission_cone: vec4<f32>,
     gaussian_weight: f32,
     lommel: bool,
+    // The diffuse share enters the material and leaves from other points.
+    subsurface: bool,
 }
 
 fn emitted_radiance(material: ResolvedMaterial, outgoing: vec3<f32>) -> vec3<f32> {
@@ -549,6 +559,11 @@ fn resolve_material_filtered(material: Material, uv: vec2f, uv_width: vec2f) -> 
 
     m.reflectance = material.reflectance;
     m.lommel = (material.flags & 32u) != 0u;
+    // Only estimators that run the walk drop the entry point's diffuse lobe.
+    // Every other estimator shades a subsurface material as Standard diffuse.
+@if(SUBSURFACE_TRANSPORT) {
+    m.subsurface = (material.flags & MATERIAL_FLAG_SUBSURFACE) != 0u;
+}
     // Realtime estimators opt in only once both hemispheres are supported.
 @if(FOLIAGE_TRANSMISSION) {
     m.diffuse_transmission = f32(material.flags >> 16u) / 65535.0;

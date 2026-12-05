@@ -4,7 +4,7 @@ use bevy::{mesh::VertexAttributeValues, prelude::*};
 use serde_json::{Value, json};
 use solarik_reference::{
     device_allocation,
-    scene::{Subject, actor, kitchen, mirrors},
+    scene::{Subject, actor, kitchen, mirrors, studio},
 };
 use std::{
     fs,
@@ -33,6 +33,8 @@ fn poses(subject: Subject) -> &'static [(&'static str, u32); 4] {
         ]
     } else if subject == Subject::Kitchen {
         &KITCHEN_POSES
+    } else if matches!(subject, Subject::Studio | Subject::StudioOpaque) {
+        &studio::POSES
     } else {
         &ACTOR_POSES
     }
@@ -144,6 +146,11 @@ pub(crate) fn export_poses(subject: Subject, size: UVec2, out: &Path) -> Result<
 }
 
 fn apply_pose(world: &mut World, subject: Subject, frame: u32) -> Result<Transform> {
+    if matches!(subject, Subject::Studio | Subject::StudioOpaque) {
+        studio::animate(world, frame)?;
+        let (eye, target, _) = studio::camera();
+        return Ok(Transform::from_translation(eye).looking_at(target, Vec3::Y));
+    }
     if subject == Subject::Mirrors {
         mirrors::animate(world, frame);
         let (eye, target, _) = mirrors::camera(frame, false);
@@ -159,6 +166,28 @@ fn apply_pose(world: &mut World, subject: Subject, frame: u32) -> Result<Transfo
     Ok(Transform::from_translation(eye).looking_at(look, Vec3::Y))
 }
 
+/// What one `--replay` run records.
+#[derive(Clone, Copy)]
+pub(crate) struct ReplayRequest<'a> {
+    pub size: UVec2,
+    pub seeds: &'a [u32],
+    pub budget: SamplingBudget,
+    pub reference_spp: std::num::NonZeroU32,
+    /// Also encode the first trajectory as MP4 and WebM.
+    pub video: bool,
+}
+
+/// One pass over the replay frames.
+struct Trajectory<'a> {
+    seed: u32,
+    /// Reference samples per frame; 1 for the realtime renderer.
+    spp: u32,
+    /// Empty for the first trajectory, otherwise `-{seed}`.
+    suffix: String,
+    /// Directory for each frame's display image when encoding video.
+    video_frames: Option<&'a Path>,
+}
+
 impl Renderer {
     fn replay_pose(&mut self, run: &CameraRun, frame: u32) -> Result<Transform> {
         let world = self.app.world_mut();
@@ -170,12 +199,12 @@ impl Renderer {
     fn trajectory(
         &mut self,
         run: &CameraRun,
-        seed: u32,
-        spp: u32,
-        suffix: &str,
+        pass: &Trajectory<'_>,
         out: &Path,
         captures: &mut Vec<(String, Film)>,
     ) -> Result<Value> {
+        let (seed, spp, suffix, video_frames) =
+            (pass.seed, pass.spp, pass.suffix.as_str(), pass.video_frames);
         let mut frames = Vec::new();
         let mut times = Vec::new();
         let mut peak_bytes = 0;
@@ -278,6 +307,20 @@ impl Renderer {
                     }
                 }
             }
+            if let Some(directory) = video_frames {
+                let size = self
+                    .app
+                    .world()
+                    .get::<Camera>(run.camera)
+                    .and_then(Camera::physical_target_size)
+                    .ok_or("camera lost its target size")?;
+                output::write_png(
+                    &directory.join(format!("frame-{frame:03}.png")),
+                    size,
+                    png::ColorType::Rgba,
+                    &self.display_frame(run)?,
+                )?;
+            }
             frames.push(record);
             times.push(ms);
             if let Some(&(name, _)) = poses(run.subject).iter().find(|(_, index)| *index == frame) {
@@ -314,12 +357,16 @@ impl Renderer {
     pub(crate) fn replay(
         &mut self,
         run: &CameraRun,
-        size: UVec2,
-        seeds: &[u32],
-        budget: SamplingBudget,
-        reference_spp: std::num::NonZeroU32,
+        request: ReplayRequest<'_>,
         out: &Path,
     ) -> Result<()> {
+        let ReplayRequest {
+            size,
+            seeds,
+            budget,
+            reference_spp,
+            video,
+        } = request;
         use bevy_solarik::pathtracer::PathtracerSamplesPerFrame;
         let spp = if run.mode == Mode::Reference {
             self.app
@@ -331,21 +378,36 @@ impl Renderer {
             1
         };
         let mut trajectories = Vec::new();
+        let stem = format!("{}-{}", run.subject.name(), run.mode.name());
+        let video_frames = out.join(format!("{stem}-video-frames"));
+        if video {
+            fs::create_dir(&video_frames)?;
+        }
         // Complete the independent pair before image encoding. Long custom
         // seed lists can reuse the same eight-image working set.
         for pair in seeds.chunks(2) {
             let mut captures = Vec::new();
             for &seed in pair {
-                let suffix = if trajectories.is_empty() {
-                    String::new()
-                } else {
-                    format!("-{seed}")
+                let first = trajectories.is_empty();
+                let pass = Trajectory {
+                    seed,
+                    spp,
+                    suffix: if first {
+                        String::new()
+                    } else {
+                        format!("-{seed}")
+                    },
+                    video_frames: (video && first).then_some(video_frames.as_path()),
                 };
-                trajectories.push(self.trajectory(run, seed, spp, &suffix, out, &mut captures)?);
+                trajectories.push(self.trajectory(run, &pass, out, &mut captures)?);
             }
             for (stem, film) in captures {
                 output::save(out, &stem, size, &film)?;
             }
+        }
+        if video {
+            output::encode_video(&video_frames, 60, &out.join(&stem))?;
+            fs::remove_dir_all(&video_frames)?;
         }
         if run.mode == Mode::Reference {
             let mut world_camera = self.app.world_mut().entity_mut(run.camera);

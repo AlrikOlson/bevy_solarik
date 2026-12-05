@@ -79,6 +79,9 @@ pub struct SolarikLightingResources {
     pub di_reservoirs_a: TextureView,
     pub(super) scratch: Arc<ViewLightingScratch>,
     pub(super) previous_surface: TextureView,
+    /// Walk estimates and histories of the subsurface passes. Created the
+    /// first time this view renders a scene with a subsurface material.
+    pub(super) subsurface: std::sync::OnceLock<super::subsurface_history::SubsurfaceTargets>,
     #[cfg(feature = "graphics_debug")]
     pub(super) optical_shading: super::camera_visibility::OpticalShading,
     pub gi_reservoirs_a: Buffer,
@@ -296,6 +299,7 @@ pub(super) fn prepare_solari_lighting_resources(
             di_reservoirs_a,
             scratch: view_scratch,
             previous_surface,
+            subsurface: Default::default(),
             #[cfg(feature = "graphics_debug")]
             optical_shading: Default::default(),
             gi_reservoirs_a,

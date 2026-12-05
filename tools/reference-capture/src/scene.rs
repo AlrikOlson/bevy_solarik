@@ -2,6 +2,8 @@ pub mod actor;
 pub mod arcade;
 pub mod kitchen;
 pub mod mirrors;
+pub mod studio;
+pub mod subsurface;
 mod vanity;
 
 use super::Result;
@@ -29,6 +31,12 @@ pub enum Subject {
     Actor,
     ActorBaked,
     Mirrors,
+    /// One case of `validation/subsurface_cases.json`, by index.
+    Subsurface(usize),
+    /// Bust, candle and marble block under a moving light.
+    Studio,
+    /// The studio with opaque materials in place of subsurface scattering.
+    StudioOpaque,
 }
 
 impl Subject {
@@ -44,6 +52,9 @@ impl Subject {
             Self::Mirrors => "mirrors",
             Self::Actor => "actor",
             Self::ActorBaked => "actor-baked",
+            Self::Subsurface(case) => &subsurface::SPEC.cases[case].name,
+            Self::Studio => "studio",
+            Self::StudioOpaque => "studio-opaque",
         }
     }
 
@@ -54,6 +65,8 @@ impl Subject {
                 (pose.translation, pose.translation + *pose.forward(), 54.0)
             }
             Self::Mirrors => mirrors::camera(0, false),
+            Self::Subsurface(case) => subsurface::SPEC.camera(case),
+            Self::Studio | Self::StudioOpaque => studio::camera(),
             Self::Calibration => (Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO, 45.0),
             Self::Actor | Self::ActorBaked => actor::camera(),
             Self::Kitchen | Self::KitchenPanes | Self::KitchenCounter => kitchen::camera(0.0),
@@ -143,6 +156,9 @@ pub fn setup(world: &mut World, subject: Subject) -> Result<usize> {
             actor::setup(world, (subject == Subject::ActorBaked).then_some(120))?
         }
         Subject::Mirrors => mirrors::setup(world)?,
+        Subject::Subsurface(case) => subsurface::setup(world, case)?,
+        Subject::Studio => studio::setup(world, studio::Interior::Subsurface)?,
+        Subject::StudioOpaque => studio::setup(world, studio::Interior::Opaque)?,
         Subject::Vanity => vanity::setup(world)?,
         Subject::Kitchen | Subject::KitchenPanes | Subject::KitchenCounter => {
             kitchen::setup(world, subject)?;

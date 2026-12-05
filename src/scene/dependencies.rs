@@ -96,6 +96,7 @@ type Extensions<'a> = (
     &'a crate::surface_detail::DetailedRayMaterials,
     &'a crate::gaussian::GaussianRayMaterials,
     &'a crate::lommel::LommelRayMaterials,
+    &'a crate::subsurface::SubsurfaceRayMaterials,
 );
 
 fn extended_material_state(
@@ -103,7 +104,7 @@ fn extended_material_state(
     material: &StandardMaterial,
     fingerprint: u64,
     images: &RenderAssets<GpuImage>,
-    (detailed, gaussian, lommel): Extensions<'_>,
+    (detailed, gaussian, lommel, subsurface): Extensions<'_>,
 ) -> MaterialState {
     let detail = detailed.0.get(&id);
     let water = gaussian.0.get(&id);
@@ -114,6 +115,7 @@ fn extended_material_state(
     format!("{detail:?}").hash(&mut hash);
     format!("{water:?}").hash(&mut hash);
     lommel.0.contains(&id).hash(&mut hash);
+    format!("{:?}", subsurface.0.get(&id)).hash(&mut hash);
     let uses = super::material_residency::MaterialImages::new(
         material,
         detail,

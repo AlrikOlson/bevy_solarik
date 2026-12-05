@@ -56,6 +56,9 @@ pub struct SolarikLightingPipelines {
     visibility_layout: BindGroupLayoutDescriptor,
     visibility: DeferredPipeline,
     caustic_receiver: (BindGroupLayoutDescriptor, DeferredPipeline),
+    /// `subsurface_light` (walk estimates) and `subsurface_resolve` (filter,
+    /// history and output), which share one layout.
+    subsurface: (BindGroupLayoutDescriptor, [DeferredPipeline; 2]),
     shading_map: (BindGroupLayoutDescriptor, DeferredPipeline),
     shading_dispatch: DeferredPipeline,
     shading_copy: (BindGroupLayoutDescriptor, DeferredPipeline),
@@ -195,6 +198,11 @@ pub fn prepare_primary_glass(
             && cache
                 .get_compute_pipeline(p.caustic_receiver.1.id(&cache))
                 .is_none())
+        || (scene.has_subsurface
+            && p.subsurface
+                .1
+                .iter()
+                .any(|pass| cache.get_compute_pipeline(pass.id(&cache)).is_none()))
         || view_uniforms.uniforms.binding().is_none()
         || previous_uniforms.uniforms.binding().is_none()
     {
@@ -422,6 +430,23 @@ pub fn solarik_lighting<const PRIMARY: bool>(
             return;
         };
         Some(resolve)
+    } else {
+        None
+    };
+    // Subsurface pixels lose their diffuse light in the direct and indirect
+    // passes, so the frame waits for the pass that restores it.
+    let subsurface = if scene_bindings.has_subsurface && !PRIMARY {
+        let mut state = report.as_deref_mut().and_then(|s| s.realtime_mut());
+        let [Some(light), Some(resolve)] = pipelines.subsurface.1.each_ref().map(|pass| {
+            crate::camera_status::pipeline(
+                &pipeline_cache,
+                pass.id(&pipeline_cache),
+                state.as_deref_mut(),
+            )
+        }) else {
+            return;
+        };
+        Some([light, resolve])
     } else {
         None
     };
@@ -1292,6 +1317,59 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         pass.dispatch_workgroups(dx, dy, 1);
     }
 
+    // Every subsurface pixel runs one walk. Its estimate waits in the
+    // subsurface targets until the resolve pass after the opaque denoiser.
+    let subsurface = subsurface.map(|passes| {
+        let targets = s.subsurface.get_or_init(|| {
+            super::subsurface_history::SubsurfaceTargets::new(&render_device, s.view_size)
+        });
+        let frame = targets.frame(frame_count.0);
+        let textures = BindGroupEntries::with_indices((
+            (41, &targets.samples),
+            (42, frame.previous),
+            (43, frame.current),
+        ));
+        let group = pass_group(
+            &render_device,
+            &pipeline_cache,
+            &pipelines.subsurface.0,
+            entries.iter().chain(textures.iter()),
+        );
+        let flags = shading_flags
+            | if filtering.is_some() {
+                super::subsurface_history::SUBSURFACE_FILTERED
+            } else {
+                0
+            }
+            | if frame.consecutive && !solarik_lighting.reset {
+                super::subsurface_history::SUBSURFACE_HISTORY
+            } else {
+                0
+            }
+            | if reset_flags != 0 {
+                super::subsurface_history::SUBSURFACE_LIGHTING_CHANGED
+            } else {
+                0
+            };
+        (passes, targets, frame, group, flags)
+    });
+    let subsurface_offsets = [
+        view_uniform_offset.offset,
+        previous_view_uniform_offset.offset,
+    ];
+    if let Some(([light, _], _, _, group, flags)) = &subsurface {
+        let span = diagnostics.time_span(&mut pass, "solarik_lighting/subsurface");
+        pass.set_pipeline(light);
+        pass.set_bind_group(0, scene_bind_group, &[]);
+        pass.set_bind_group(1, group, &subsurface_offsets);
+        pass.set_immediates(
+            0,
+            bytemuck::cast_slice(&[frame_index, *flags, render_frame, 0]),
+        );
+        pass.dispatch_workgroups(dx, dy, 1);
+        span.end(&mut pass);
+    }
+
     if let (Some((history, selected)), Some(current)) = (denoiser, next.as_deref()) {
         let span = diagnostics.time_span(&mut pass, "solarik_lighting/denoise");
         pipelines.denoising.encode(
@@ -1330,6 +1408,24 @@ pub fn solarik_lighting<const PRIMARY: bool>(
             },
         );
         span.end(&mut pass);
+    }
+
+    // Subsurface light joins the HDR target after the opaque denoiser, which
+    // would otherwise widen its scattering profile.
+    if let Some(([_, resolve], targets, frame, group, flags)) = &subsurface {
+        let span = diagnostics.time_span(&mut pass, "solarik_lighting/subsurface_resolve");
+        pass.set_pipeline(resolve);
+        pass.set_bind_group(0, scene_bind_group, &[]);
+        pass.set_bind_group(1, group, &subsurface_offsets);
+        pass.set_immediates(
+            0,
+            bytemuck::cast_slice(&[frame_index, *flags, render_frame, 0]),
+        );
+        pass.dispatch_workgroups(dx, dy, 1);
+        span.end(&mut pass);
+        if flags & super::subsurface_history::SUBSURFACE_FILTERED != 0 {
+            targets.finish(frame);
+        }
     }
 
     if let Some(resolve) = caustic_receiver {
@@ -1480,11 +1576,27 @@ pub fn init_solari_lighting_pipelines(
             ),
         ),
     )
-    .extend_with_indices(((40, storage_buffer_read_only_sized(false, None)),));
+    .extend_with_indices((
+        (40, storage_buffer_read_only_sized(false, None)),
+        (
+            41,
+            texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::ReadWrite),
+        ),
+        (42, texture_2d(TextureSampleType::Uint)),
+        (
+            43,
+            texture_storage_2d(TextureFormat::Rgba32Uint, StorageTextureAccess::WriteOnly),
+        ),
+    ));
     let receiver_layout = pass_layout(
         "solarik_caustic_receivers",
         &entries[..],
         super::pass_bindings::CAUSTIC_RECEIVER_BINDINGS,
+    );
+    let subsurface_layout = pass_layout(
+        "solarik_subsurface",
+        &entries[..],
+        super::pass_bindings::SUBSURFACE_BINDINGS,
     );
     let emitter_layout = BindGroupLayoutDescriptor::new(
         "solarik_caustic_emission",
@@ -1890,6 +2002,23 @@ pub fn init_solari_lighting_pipelines(
                 None,
                 vec![],
             ),
+        ),
+        subsurface: (
+            subsurface_layout.clone(),
+            [
+                ("solarik_subsurface_light", "subsurface_light"),
+                ("solarik_subsurface_resolve", "subsurface_resolve"),
+            ]
+            .map(|(label, entry)| {
+                deferred_pipeline(
+                    &subsurface_layout,
+                    label,
+                    entry,
+                    load_embedded_asset!(asset_server.as_ref(), "subsurface_light.wesl"),
+                    None,
+                    vec![],
+                )
+            }),
         ),
         denoising: super::denoise::Pipelines::new(&asset_server),
         optics: super::optical_reconstruction::Pipelines::new(|entry, scratch| {

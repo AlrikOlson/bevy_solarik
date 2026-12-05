@@ -29,6 +29,9 @@ struct BrdfSample {
     solid_angle_pdf: f32,
     sampled_roughness: f32,
     is_delta: bool,
+    // The diffuse share entered a subsurface material: `wi` is unused, and the
+    // caller continues the path from the end of a walk beneath the surface.
+    subsurface: bool,
 }
 
 // A surface point seen from `wo` faces `wo`. Interpolated and mapped shading
@@ -90,6 +93,11 @@ fn sample_brdf_lobes(wo: vec3f, shading_normal: vec3f, material: ResolvedMateria
         diffuse_selected = draw < diffuse_probability || diffuse_probability == 1.0;
     }
 
+    if diffuse_selected && material.subsurface {
+        let weight = subsurface_entry_weight(NdotV, material) / diffuse_probability;
+        return BrdfSample(vec3f(0.0), vec3f(weight), 0.0, 1.0, false, true);
+    }
+
     var wi: vec3f;
     if diffuse_selected {
         var side = normal;
@@ -99,7 +107,7 @@ fn sample_brdf_lobes(wo: vec3f, shading_normal: vec3f, material: ResolvedMateria
         wi = sample_cosine_hemisphere(side, rng);
     } else if material.roughness <= MIRROR_ROUGHNESS_THRESHOLD {
         let weight = material_fresnel(material, saturate(NdotV)) / (1.0 - diffuse_probability);
-        return BrdfSample(reflect(-wo, normal), weight, 0.0, 0.0, true);
+        return BrdfSample(reflect(-wo, normal), weight, 0.0, 0.0, true, false);
     } else {
         let basis = orthonormalize(normal);
         let outgoing = transpose(basis) * wo;
@@ -110,14 +118,14 @@ fn sample_brdf_lobes(wo: vec3f, shading_normal: vec3f, material: ResolvedMateria
             let pdf = ggx_vndf_pdf(outgoing, incoming, material.roughness);
             if pdf <= 0.0 { return BrdfSample(); }
             let weight = evaluate_specular_brdf(wo, wi, normal, material) / pdf;
-            return BrdfSample(wi, weight, pdf, material.roughness, false);
+            return BrdfSample(wi, weight, pdf, material.roughness, false, false);
         }
     }
 
     let pdf = evaluate_brdf_pdf(wo, wi, normal, material);
     if pdf <= 0.0 { return BrdfSample(); }
     let weight = evaluate_brdf(wo, wi, normal, material) / pdf;
-    return BrdfSample(wi, weight, pdf, select(material.roughness, 1.0, diffuse_selected), false);
+    return BrdfSample(wi, weight, pdf, select(material.roughness, 1.0, diffuse_selected), false, false);
 }
 
 // Directional evaluation returns the continuous scattering times the incident cosine.
@@ -137,6 +145,8 @@ fn evaluate_diffuse_brdf(wo: vec3<f32>, wi: vec3<f32>, shading_normal: vec3<f32>
     let NdotL = dot(world_normal, wi);
     let NdotV = dot(world_normal, wo);
     if material.lommel { return lommel_scattering(material.base_color, NdotL, NdotV); }
+    // A subsurface material's diffuse light leaves from other points; see `sample_brdf_lobes`.
+    if material.subsurface { return vec3(0.0); }
     if abs(NdotL) < 0.0001 || NdotV < 0.0001 { return vec3(0.0); }
     if material.metallic == 1.0 { return vec3(0.0); }
     // Normalize the reciprocal diffuse lobe by its hemispherical escape probability.
@@ -197,10 +207,45 @@ fn evaluate_brdf_pdf(wo: vec3<f32>, wi: vec3<f32>, shading_normal: vec3<f32>, ma
     let NdotL = dot(world_normal, wi);
     let diffuse_weight = diffuse_sampling_probability(NdotV, material);
     let side_weight = select(1.0 - material.diffuse_transmission, material.diffuse_transmission, NdotL < 0.0);
-    let diffuse_pdf = diffuse_weight * side_weight * abs(NdotL) / PI;
+    // A subsurface walk never leaves from the entry point, so it adds no density here.
+    let diffuse_pdf = select(diffuse_weight * side_weight * abs(NdotL) / PI, 0.0, material.subsurface);
     // GGX has support only on the reflection hemisphere.
     if diffuse_weight == 1.0 { return diffuse_pdf; }
     return diffuse_pdf + (1.0 - diffuse_weight) * specular_brdf_pdf(wo, wi, world_normal, material.roughness);
+}
+
+// Share of the light arriving from `wo` that passes the coating into a
+// subsurface material. The walk supplies the colour, so this is the diffuse
+// layering's view-side factor without it. Cycles subtracts the same specular
+// albedo before its walk.
+fn subsurface_entry_weight(NdotV: f32, material: ResolvedMaterial) -> f32 {
+    let coating = coating_sample(NdotV, material.perceptual_roughness, material.reflectance);
+    return (1.0 - coating.x) * (1.0 - material.metallic);
+}
+
+// Radiance leaving a subsurface material's exit point towards `wi`, per unit
+// of light that reached the exit, times the cosine. The coating transmits
+// 1 − E(cos θ) and the division by 1 − E_avg makes the lobe integrate to 1, as
+// Cycles' Lambertian exit does. With E = 0 this is cos θ / π.
+fn evaluate_subsurface_exit(wi: vec3f, normal: vec3f, material: ResolvedMaterial) -> f32 {
+    let NdotL = dot(normal, wi);
+    if NdotL < 0.0001 { return 0.0; }
+    let coating = coating_sample(NdotL, material.perceptual_roughness, material.reflectance);
+    return (1.0 - coating.x) / max(1.0 - coating.y, 1e-6) * NdotL / PI;
+}
+
+// Density of `sample_subsurface_exit` per steradian.
+fn subsurface_exit_pdf(wi: vec3f, normal: vec3f) -> f32 {
+    return max(dot(normal, wi), 0.0) / PI;
+}
+
+// Cosine-distributed continuation from a subsurface exit point.
+fn sample_subsurface_exit(normal: vec3f, material: ResolvedMaterial, rng: ptr<function, u32>) -> BrdfSample {
+    let wi = sample_cosine_hemisphere(normal, rng);
+    let pdf = dot(normal, wi) / PI;
+    let exit = evaluate_subsurface_exit(wi, normal, material);
+    if exit <= 0.0 { return BrdfSample(); }
+    return BrdfSample(wi, vec3f(exit / pdf), pdf, 1.0, false, false);
 }
 
 // Conditional density when only the reflection lobe has a continuation ray.

@@ -4,7 +4,8 @@ import bevy_render::utils::octahedral_decode;
 import bevy_render::view::View;
 import bevy_solarik::realtime::realtime_bindings::{previous_surface, previous_view, view};
 import bevy_render::view::depth_ndc_to_view_z;
-import bevy_solarik::scene::raytracing_scene_bindings::ResolvedMaterial;
+import bevy_solarik::scene::raytracing_scene_bindings::{ResolvedMaterial, scene_has_subsurface};
+import bevy_solarik::subsurface_gbuffer::subsurface_gpixel;
 
 
 
@@ -33,7 +34,10 @@ fn gpixel_resolve(gpixel: vec4<u32>, depth: f32, pixel_id: vec2<u32>, view_size:
     let emissive = rgb9e5_to_vec3_(gpixel.g);
     let gaussian_weight = select(0.0, props.a, (gpixel.a & 0x08000000u) != 0u);
     let transmission=select(0.0,props.a,(gpixel.a&0x20000000u)!=0u);
-    let material = ResolvedMaterial(base_color, emissive, reflectance, perceptual_roughness, roughness, metallic, transmission, vec4(0.0), gaussian_weight, (gpixel.a & 0x10000000u) != 0u);
+    // The subsurface pass replaces the diffuse light of a marked pixel. Until
+    // the ray scene publishes a subsurface material, the pixel stays diffuse.
+    let subsurface = subsurface_gpixel(gpixel) && scene_has_subsurface();
+    let material = ResolvedMaterial(base_color, emissive, reflectance, perceptual_roughness, roughness, metallic, transmission, vec4(0.0), gaussian_weight, (gpixel.a & 0x10000000u) != 0u, subsurface);
 
     return ResolvedGPixel(world_position, world_normal, material);
 }

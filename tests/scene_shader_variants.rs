@@ -14,6 +14,7 @@ fn scene_consumers_compose_across_production_feature_variants() {
         "realtime::world_cache_update",
         "realtime::specular_gi",
         "realtime::surface_path",
+        "realtime::subsurface_light",
         "pathtracer::pathtracer",
         "filtered_canopy_prepass",
     ];
@@ -53,6 +54,11 @@ fn scene_consumers_compose_across_production_feature_variants() {
                 stage_definitions.push("WORLD_CACHE_FIRST_BOUNCE_LIGHT_LEAK_PREVENTION".into());
             }
             graph.validate(&module, &stage_definitions);
+            if consumer == "pathtracer::pathtracer" {
+                let mut subsurface_definitions = stage_definitions.clone();
+                subsurface_definitions.push("SUBSURFACE_TRANSPORT".into());
+                graph.validate(&module, &subsurface_definitions);
+            }
             if consumer == "realtime::primary_glass" {
                 let mut triangle_definitions = stage_definitions.clone();
                 triangle_definitions.push("FULL_COVERAGE_TRIANGLES".into());

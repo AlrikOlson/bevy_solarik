@@ -80,6 +80,7 @@ impl Plugin for RaytracingScenePlugin {
         }
         app.add_plugins(crate::gaussian::GaussianDielectricPlugin);
         app.add_plugins(crate::lommel::LommelSeeligerPlugin);
+        app.add_plugins(crate::subsurface::SubsurfacePlugin);
         app.add_plugins(crate::material::MaterialRegistrationPlugin);
         app.add_plugins(crate::publication::PublicationPlugin);
         app.add_plugins(paging::GeometryPagingPlugin);
@@ -97,6 +98,7 @@ impl Plugin for RaytracingScenePlugin {
         load_shader_library!(app, "thin_glass.wesl");
         load_shader_library!(app, "dielectric.wesl");
         load_shader_library!(app, "solid_boundary.wesl");
+        load_shader_library!(app, "subsurface.wesl");
         load_shader_library!(app, "scene_hit.wesl");
         load_shader_library!(app, "raytracing_scene_bindings.wesl");
         load_shader_library!(app, "sampling.wesl");

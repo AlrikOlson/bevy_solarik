@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "description": "Slab and wedge cases for comparing subsurface transport with Blender Cycles Random Walk. Read by the capture tool (scene/subsurface.rs) and by subsurface_cycles.py. Lengths are metres, angles degrees, colours linear Rec.709.",
+  "dimensions": [384, 192],
+  "vertical_fov_degrees": 8.0,
+  "camera_distance_m": 0.45,
+  "sun_illuminance_lux": 10.0,
+  "material": {
+    "base_color": [0.75, 0.48, 0.36],
+    "mean_free_path_m": [0.0036, 0.0014, 0.0007],
+    "anisotropy": 0.0,
+    "ior": 1.4,
+    "perceptual_roughness": 0.5
+  },
+  "slab": { "width_m": 0.2, "depth_m": 0.2, "thickness_m": 0.005 },
+  "wedge": { "width_m": 0.08, "depth_m": 0.06, "thin_end_m": 0.0005, "thick_end_m": 0.01 },
+  "edge_light": { "angle_from_normal_degrees": 0.0, "occluder_height_m": 0.6, "occluder_thickness_m": 0.002 },
+  "back_light": { "angle_from_normal_degrees": 20.0 },
+  "cases": [
+    { "name": "slab-above", "body": "slab", "view": "above", "specular": false },
+    { "name": "slab-below", "body": "slab", "view": "below", "specular": false },
+    { "name": "wedge-above", "body": "wedge", "view": "above", "specular": false },
+    { "name": "slab-above-specular", "body": "slab", "view": "above", "specular": true },
+    { "name": "slab-below-specular", "body": "slab", "view": "below", "specular": true },
+    { "name": "wedge-above-specular", "body": "wedge", "view": "above", "specular": true }
+  ]
+}

@@ -68,11 +68,15 @@ pub fn camera() -> (Vec3, Vec3, f32) {
     )
 }
 
-fn face() -> Mesh {
+/// Ellipsoid head with one morph target that opens the jaw. `scale` multiplies
+/// every length: 1.0 gives the actor's 0.438 m wide head.
+pub(super) fn face(scale: f32) -> Mesh {
     let mut mesh = Sphere::new(1.0)
         .mesh()
         .uv(48, 32)
-        .transformed_by(Transform::from_scale(Vec3::new(0.219, 0.276, 0.197)));
+        .transformed_by(Transform::from_scale(
+            Vec3::new(0.219, 0.276, 0.197) * scale,
+        ));
     let Some(VertexAttributeValues::Float32x3(positions)) =
         mesh.attribute(Mesh::ATTRIBUTE_POSITION)
     else {
@@ -87,17 +91,18 @@ fn face() -> Mesh {
         .zip(normals)
         .map(|(&p, &n)| {
             let p = Vec3::from(p);
-            let lower = ((0.025 - p.y) / 0.30).clamp(0.0, 1.0);
-            let delta = Vec3::new(0.23 * p.x, -0.115, 0.062) * lower;
+            let lower = ((0.025 * scale - p.y) / (0.30 * scale)).clamp(0.0, 1.0);
+            let drop = Vec3::new(0.23 * p.x, -0.115 * scale, 0.062 * scale);
+            let delta = drop * lower;
             // Differentiate the chin displacement to keep the surface normal aligned.
             let slope = if (0.0..1.0).contains(&lower) {
-                -1.0 / 0.30
+                -1.0 / (0.30 * scale)
             } else {
                 0.0
             };
             let gradient = Mat3::from_cols(
                 Vec3::X * (1.0 + 0.23 * lower),
-                Vec3::Y + Vec3::new(0.23 * p.x, -0.115, 0.062) * slope,
+                Vec3::Y + drop * slope,
                 Vec3::Z,
             );
             let normal = Vec3::from(n);
@@ -264,7 +269,7 @@ pub(super) fn setup(world: &mut World, bake_through: Option<u32>) -> Result<()> 
         &fill,
         ellipsoid(1.55, 2.12, 1.18, 0.72, 0.76, 0.025),
     );
-    let head_source = ray_mesh(world, face())?;
+    let head_source = ray_mesh(world, face(1.0))?;
     let head = prop(
         world,
         "Face",

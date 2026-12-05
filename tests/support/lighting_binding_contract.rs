@@ -19,6 +19,7 @@ fn every_lighting_entry_point_fits_its_view_layout() {
         ("sky_update", &[][..]),
         ("caustic_trace", &[0][..]),
         ("caustic_resolve", super::CAUSTIC_RECEIVER_BINDINGS),
+        ("subsurface_light", super::SUBSURFACE_BINDINGS),
         ("presample_light_tiles", super::PROPOSAL_BINDINGS),
         ("world_cache_compact", CACHE_BINDINGS),
         ("world_cache_priority", CACHE_BINDINGS),

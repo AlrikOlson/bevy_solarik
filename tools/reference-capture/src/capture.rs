@@ -29,7 +29,7 @@ use bevy_solarik::{
     realtime::{SolarikLighting, graphics_debug::completed_frames},
     scene::RaytracingSceneBindings,
 };
-pub(crate) use replay::export_poses;
+pub(crate) use replay::{ReplayRequest, export_poses};
 use serde_json::{Value, json};
 use std::{sync::mpsc, time::Instant};
 
@@ -673,6 +673,9 @@ impl Renderer {
         world.despawn(run.camera);
         if matches!(run.subject, Subject::Actor | Subject::ActorBaked) {
             scene::actor::release(world);
+        }
+        if matches!(run.subject, Subject::Studio | Subject::StudioOpaque) {
+            scene::studio::release(world);
         }
         let objects: Vec<_> = world
             .query_filtered::<Entity, With<SceneObject>>()

@@ -23,9 +23,9 @@ use std::{
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const USAGE: &str = concat!(
-    "solarik-reference --out DIRECTORY [--scene calibration|desk|arcade|vanity|kitchen|kitchen-panes|kitchen-counter|actor|actor-baked|mirrors|all] ",
+    "solarik-reference --out DIRECTORY [--scene calibration|desk|arcade|vanity|kitchen|kitchen-panes|kitchen-counter|actor|actor-baked|mirrors|subsurface|studio|studio-opaque|all] ",
     "[--mode reference|realtime|both|geometry] [--coverage fixed|grid|taa|spatial] [--size WIDTHxHEIGHT] [--samples N | --gpu-ms N | --frame-ms N] ",
-    "[--seeds 17,811,...] [--replay] [--motion-reference-spp N] [--denoising raw|spatiotemporal]\nDefaults: calibration and desk, both renderers, 256x160, ",
+    "[--seeds 17,811,...] [--replay] [--video] [--motion-reference-spp N] [--denoising raw|spatiotemporal]\n--video also encodes the first replay trajectory as MP4 and WebM (needs ffmpeg).\nDefaults: calibration and desk, both renderers, 256x160, ",
     "16 samples, two seeds (17,811). Output must be a new directory."
 );
 
@@ -40,6 +40,7 @@ struct Options {
     out: PathBuf,
     scenes: Vec<Subject>,
     replay: bool,
+    video: bool,
     motion_reference_spp: std::num::NonZeroU32,
     denoising: SolarikDenoising,
     modes: Vec<Mode>,
@@ -53,6 +54,7 @@ impl Options {
         let mut args = env::args().skip(1);
         let mut out = None;
         let mut replay = false;
+        let mut video = false;
         let mut denoising = SolarikDenoising::default();
         let mut motion_reference_spp = std::num::NonZeroU32::MIN;
         let mut scenes = vec![Subject::Calibration, Subject::Desk];
@@ -70,6 +72,10 @@ impl Options {
                 replay = true;
                 continue;
             }
+            if key == "--video" {
+                video = true;
+                continue;
+            }
             let value = args
                 .next()
                 .ok_or_else(|| format!("missing value for {key}\n{USAGE}"))?;
@@ -84,9 +90,14 @@ impl Options {
                         "actor" => vec![Subject::Actor],
                         "mirrors" => vec![Subject::Mirrors],
                         "actor-baked" => vec![Subject::ActorBaked],
+                        "studio" => vec![Subject::Studio],
+                        "studio-opaque" => vec![Subject::StudioOpaque],
                         "kitchen" => vec![Subject::Kitchen],
                         "kitchen-panes" => vec![Subject::KitchenPanes],
                         "kitchen-counter" => vec![Subject::KitchenCounter],
+                        "subsurface" => (0..scene::subsurface::SPEC.cases.len())
+                            .map(Subject::Subsurface)
+                            .collect(),
                         "all" => vec![
                             Subject::Calibration,
                             Subject::Desk,
@@ -170,18 +181,27 @@ impl Options {
             && (replay || modes.is_empty())
             && !matches!(
                 scenes.as_slice(),
-                [Subject::Kitchen | Subject::Actor | Subject::ActorBaked | Subject::Mirrors]
+                [Subject::Kitchen
+                    | Subject::Actor
+                    | Subject::ActorBaked
+                    | Subject::Mirrors
+                    | Subject::Studio
+                    | Subject::StudioOpaque]
             )
         {
             return Err(
-                "replay supports kitchen, actor, actor-baked and mirrors. Geometry export also supports arcade".into(),
+                "replay supports kitchen, actor, actor-baked, mirrors, studio and studio-opaque. Geometry export also supports arcade".into(),
             );
+        }
+        if video && !replay {
+            return Err("--video applies to replays".into());
         }
         if motion_reference_spp.get() > 1 && (!replay || !modes.contains(&Mode::Reference)) {
             return Err("--motion-reference-spp applies to reference replays".into());
         }
         Ok(Some(Self {
             replay,
+            video,
             motion_reference_spp,
             denoising,
             out,
@@ -246,10 +266,13 @@ fn main() -> Result<()> {
             if options.replay {
                 renderer.replay(
                     &run,
-                    options.size,
-                    &options.seeds,
-                    options.budget,
-                    options.motion_reference_spp,
+                    capture::ReplayRequest {
+                        size: options.size,
+                        seeds: &options.seeds,
+                        budget: options.budget,
+                        reference_spp: options.motion_reference_spp,
+                        video: options.video,
+                    },
                     staging.path(),
                 )?;
                 renderer.finish(run)?;

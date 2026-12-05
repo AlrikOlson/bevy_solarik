@@ -182,6 +182,7 @@ If a prop is missing from a reflection, pass its mesh to `prepare_raytracing_mes
 | A window, leaf or lamp needs to transmit or cast light | [Lights and materials](docs/lighting.md) · [Glass](docs/glass.md) · [Foliage](docs/foliage.md) |
 | A sky or planet needs to light the landscape | [Atmosphere setup](docs/atmosphere.md#application-setup) · [Sky sampling](docs/sky-sampling.md) |
 | A character changes expression or bends a limb in a mirror | [Animated meshes](docs/animated-meshes.md) |
+| Skin, wax or stone needs light under its surface | [Subsurface scattering](docs/subsurface.md) |
 | Highlights break up in a moving mirror | [Reflection antialiasing](docs/reflection-antialiasing.md) · [Facing mirrors](docs/glossy-cache.md) |
 | A room stays bright after sunset | [Lighting history](docs/temporal-response.md) · [Reference convergence](docs/pathtracer-convergence.md) |
 | A surface has a directional or measured finish | [Gaussian dielectric](docs/gaussian-dielectrics.md) · [Dusty terrain](docs/lommel-seeliger.md) · [Scanned detail](docs/surface-detail.md) · [Directional emission](docs/collimated-emission.md) |

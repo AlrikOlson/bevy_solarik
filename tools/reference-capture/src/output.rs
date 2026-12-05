@@ -57,6 +57,56 @@ pub(super) fn write_linear(path: &Path, size: UVec2, pixels: &[[f32; 4]]) -> Res
     Ok(())
 }
 
+/// Encode `frame-000.png`, `frame-001.png`, ... in `frames` at `fps` frames per
+/// second into `stem.mp4` (H.264, CRF 16) and `stem.webm` (VP9, CRF 24), both
+/// 4:2:0. Requires `ffmpeg` on the PATH; it runs without a window.
+pub fn encode_video(frames: &Path, fps: u32, stem: &Path) -> Result<()> {
+    let pattern = frames.join("frame-%03d.png");
+    let codecs: [(&str, &[&str]); 2] = [
+        (
+            "mp4",
+            &[
+                "-c:v",
+                "libx264",
+                "-preset",
+                "slow",
+                "-crf",
+                "16",
+                "-movflags",
+                "+faststart",
+            ],
+        ),
+        (
+            "webm",
+            &[
+                "-c:v",
+                "libvpx-vp9",
+                "-crf",
+                "24",
+                "-b:v",
+                "0",
+                "-row-mt",
+                "1",
+            ],
+        ),
+    ];
+    for (extension, codec) in codecs {
+        let status = std::process::Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"])
+            .args(["-framerate", &fps.to_string(), "-i"])
+            .arg(&pattern)
+            .args(codec)
+            .args(["-pix_fmt", "yuv420p"])
+            .arg(stem.with_extension(extension))
+            .status()
+            .map_err(|e| format!("could not run ffmpeg: {e}"))?;
+        if !status.success() {
+            return Err(format!("ffmpeg failed to encode {extension}: {status}").into());
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn write_png(
     path: &Path,
     size: UVec2,

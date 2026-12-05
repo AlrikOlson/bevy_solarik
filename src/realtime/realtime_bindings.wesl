@@ -67,6 +67,14 @@ fn sky_changed() -> bool { return world_cache.sky_revisions.x != world_cache.sky
 
 @group(1) @binding(23) var<storage, read_write> world_cache_active_cells_count: u32;
 
+// Subsurface passes (`subsurface_light.wesl`). Walk estimates of this frame:
+// light in exposed units divided by base colour (rgb), shortest mean free path in metres (a).
+@group(1) @binding(41) var subsurface_samples: texture_storage_2d<rgba16float, read_write>;
+// Subsurface history of the previous frame and of this frame: half-float red and
+// green; half-float blue and frame count; raster depth; G-buffer word with the packed normal.
+@group(1) @binding(42) var previous_subsurface_history: texture_2d<u32>;
+@group(1) @binding(43) var subsurface_history: texture_storage_2d<rgba32uint, write>;
+
 @if((DLSS_RR_GUIDE_BUFFERS))
 @group(2) @binding(0) var diffuse_albedo: texture_storage_2d<rgba8unorm, write>;
 @if((DLSS_RR_GUIDE_BUFFERS))

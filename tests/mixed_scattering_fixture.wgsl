@@ -3,7 +3,7 @@ alias SceneHit = Intersection;
 // at z=2. A clear pane at z=1 checks ownership through straight transmission.
 struct View { viewport: vec4f, world_from_clip: mat4x4f, world_position: vec3f, exposure: f32 }
 struct Patch { metallic: f32, lighting: u32, padding: vec2u }
-struct ResolvedMaterial { base_color: vec3f, emissive: vec3f, roughness: f32, perceptual_roughness: f32, metallic: f32, reflectance: f32, diffuse_transmission: f32, gaussian_weight: f32, lommel: bool }
+struct ResolvedMaterial { base_color: vec3f, emissive: vec3f, roughness: f32, perceptual_roughness: f32, metallic: f32, reflectance: f32, diffuse_transmission: f32, gaussian_weight: f32, lommel: bool, subsurface: bool }
 struct ResolvedRayHitFull { world_position: vec3f, world_normal: vec3f, geometric_world_normal: vec3f, material: ResolvedMaterial, uv: vec2f }
 struct RawMaterial { flags: u32 }
 struct ResolvedGPixel { world_position: vec3f, world_normal: vec3f, material: ResolvedMaterial }
