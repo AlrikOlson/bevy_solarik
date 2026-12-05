@@ -36,6 +36,52 @@ cargo run --release --locked -p solarik-reference -- --scene kitchen --replay --
 
 The kitchen uses smooth glass and water. The camera reconstructs noisy lighting on rough opaque surfaces and traces the changing direction through each smooth optical interface. On an M5 Max, the 1080p kitchen dives measured 12.04–13.71 ms p99 across both seeds and both run orders, with 1,276 MiB of peak Metal allocation. An earlier run on the shared GPU exceeded the 16.67 ms target. The native image comparison shows the grain remaining on the spoon. Rough refraction and focused sunlight have separate visual targets. [Independent reference and motion checks](reference-capture.md#kitchen-waterline) · [Per-camera reconstruction measurements](reference-capture.md#per-camera-reconstruction).
 
+## Focus sunlight through the glass
+
+Add a `DirectionalLight` with a `SunDisk` to a scene that has a solid glass or water mesh. Each frame, Solarik traces 65,536 paths from the sun disk through the solid boundaries. It adds the power that each path carries to the first opaque, non-metallic surface it reaches after a refraction. This light does not depend on the camera. In the counter view below, the glass is outside the frame and the counter still receives the focused light.
+
+![The kitchen frame without and with focused sunlight, and the counter beside the glass compared with an independent mesh trace](images/guides/kitchen-caustics.png)
+
+The top row shows the 1080p kitchen frame. The left panel has the focused light disabled and the right panel has it enabled. The bottom row shows the counter next to the glass, with the glass outside the camera frame. Solarik is on the left. Mitsuba 3.9.1 traced 4,194,304 rays through the same exported triangles for the right panel.
+
+```rust
+use bevy::{light::SunDisk, prelude::*};
+
+fn add_sun(mut commands: Commands) {
+    commands.spawn((
+        DirectionalLight {
+            illuminance: 7.0,
+            ..default()
+        },
+        // Full angle of the sun disk in radians. Power stays the same at any size.
+        SunDisk {
+            angular_size: 0.025,
+            ..default()
+        },
+        Transform::from_xyz(-0.82, 0.55, -0.12).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+}
+```
+
+The total power of the light does not change with the disk size. In the kitchen example, **B** moves an opaque shutter into the sunlight, **S** switches the disk between 0.025 and 0.18 radians and **C** switches to the fixed counter camera.
+
+| Measurement, seeds 17 and 811 | Largest difference from Mitsuba |
+| --- | ---: |
+| Power on the counter, per RGB channel, eight lit shots | 1.3% |
+| Centre of the patch | 0.86 mm |
+| RMS width of the patch along either counter axis | 1.8 mm |
+| Mean luminance of a white counter in the 1080p camera image | −1.3% |
+| Per-pixel luminance L1 of that image | 9.8% |
+
+The game applies these edits in order and each edit stays in place for the later shots. The eight lit shots are: the first pose; the glass moved 1.8 cm along the counter with a 12.7% taller water column; the shutter closed and opened again; the 0.18 rad disk; a green counter; a white counter with roughness 1 and zero specular reflectance; glass and water with an IOR of 1 and no absorption; and a sun disk of zero width. With the shutter closed, this path adds zero light to every pixel. On an Apple M5 Max at 1080p the complete kitchen frame measured 12.18 ms median and 14.83 ms p99 with focused light and 9.11 ms median without it. The light field uses 2,228,240 bytes of GPU memory. Blender Cycles 5.3.0 Beta took 161 ms for one sample per pixel of the same 1080p frame on the same GPU. [Capture and comparison commands](reference-capture.md#focused-sunlight).
+
+### Limits
+
+- Only directional lights send paths through the glass. Point and spot lights do not produce a focused patch.
+- The 65,536 paths start on a plane that covers the bounding box of all solid glass and water in the scene. Two glasses far apart share the same paths, so each receives fewer.
+- The reconstruction radius is 1/64 of the diagonal of that bounding box near the glass and up to three times larger farther away. A feature smaller than that radius is spread out.
+- A fully metallic surface does not receive this light, and a path ends there, so a mirror does not reflect the focused light onward. Light that passes only through thin panes is not focused.
+
 ## Put a tinted window in a scene
 
 Use one face for a thin pane. Give it full specular transmission and choose its tint in linear RGB. A wall seen through this pane will lose more red light than blue.

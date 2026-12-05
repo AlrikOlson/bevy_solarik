@@ -382,6 +382,11 @@ fn local_light_attenuation(sample: ResolvedLightSample, wi: vec3<f32>, light_dis
 // Only an estimator excluded from NEE may collect these hits. Ordinary NEE
 // keeps full weight; straight panes retain ownership until a scattering event.
 fn analytic_light_radiance(origin: vec3<f32>, wi: vec3<f32>, limit: f32, owned: bool, scatter_position: vec3<f32>, extinction: vec3f) -> vec3<f32> {
+    return analytic_light_radiance_with_sun(origin, wi, limit, owned, scatter_position, extinction, vec3f(1.0));
+}
+
+fn analytic_light_radiance_with_sun(origin: vec3f, wi: vec3f, limit: f32, owned: bool,
+    scatter_position: vec3f, extinction: vec3f, sun_weight: vec3f) -> vec3f {
     if !owned || limit <= RAY_T_MIN { return vec3(0.0); }
     var radiance = vec3(0.0);
     for (var i = 0u; i < sky_light.local_light_count; i += 1u) {
@@ -409,7 +414,7 @@ fn analytic_light_radiance(origin: vec3<f32>, wi: vec3<f32>, limit: f32, owned: 
         for (var i = 0u; i < sky_light.directional_light_count; i += 1u) {
             let light = directional_lights[i];
             if light.cos_theta_max < 1.0 && dot(wi, light.direction_to_light) >= light.cos_theta_max {
-                radiance += fog_transmission(origin, wi, limit) * exp(-extinction * limit) * light.luminance;
+                radiance += fog_transmission(origin, wi, limit) * exp(-extinction * limit) * light.luminance * sun_weight;
             }
         }
     }

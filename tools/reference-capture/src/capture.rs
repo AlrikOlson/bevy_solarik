@@ -48,6 +48,10 @@ impl Mode {
 }
 
 #[cfg(test)]
+#[path = "caustics_tests.rs"]
+mod caustics_tests;
+
+#[cfg(test)]
 #[path = "denoising_tests.rs"]
 mod denoising_tests;
 

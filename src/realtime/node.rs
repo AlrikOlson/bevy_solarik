@@ -20,11 +20,12 @@ use bevy_render::{
     diagnostic::RecordDiagnostics as _,
     render_resource::{
         BindGroupEntries, BindGroupEntry, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
-        CachedComputePipelineId, ComputePassDescriptor, ComputePipelineDescriptor, LoadOp,
-        PipelineCache, RenderPassDescriptor, ShaderStages, StorageTextureAccess, TextureFormat,
-        TextureSampleType,
+        CachedComputePipelineId, ComputePassDescriptor, ComputePipelineDescriptor,
+        DynamicBindGroupLayoutEntries, LoadOp, PipelineCache, RenderPassDescriptor, ShaderStages,
+        StorageTextureAccess, TextureFormat, TextureSampleType,
         binding_types::{
-            storage_buffer_sized, texture_2d, texture_depth_2d, texture_storage_2d, uniform_buffer,
+            storage_buffer_read_only_sized, storage_buffer_sized, texture_2d, texture_depth_2d,
+            texture_storage_2d, uniform_buffer,
         },
     },
     renderer::{RenderAdapter, RenderContext, RenderDevice, ViewQuery},
@@ -54,6 +55,7 @@ pub struct SolarikLightingPipelines {
     primary_layout: BindGroupLayoutDescriptor,
     visibility_layout: BindGroupLayoutDescriptor,
     visibility: DeferredPipeline,
+    caustic_receiver: (BindGroupLayoutDescriptor, DeferredPipeline),
     shading_map: (BindGroupLayoutDescriptor, DeferredPipeline),
     shading_dispatch: DeferredPipeline,
     shading_copy: (BindGroupLayoutDescriptor, DeferredPipeline),
@@ -171,7 +173,10 @@ pub fn prepare_primary_glass(
     pipelines: Option<Res<SolarikLightingPipelines>>,
     cache: Res<PipelineCache>,
     scene: Res<RaytracingSceneBindings>,
-    sky: Res<super::sky::SkyDistribution>,
+    (sky, caustics): (
+        Res<super::sky::SkyDistribution>,
+        Res<super::caustics::Caustics>,
+    ),
     view_uniforms: Res<ViewUniforms>,
     previous_uniforms: Res<PreviousViewUniforms>,
     mut phases: ResMut<ViewSortedRenderPhases<Transparent3d>>,
@@ -185,6 +190,11 @@ pub fn prepare_primary_glass(
     if scene.bind_group.is_none()
         || (scene.environment.is_some() && sky.pending(&cache).is_some())
         || scene.glass_entities.is_empty()
+        || caustics.pending(&scene, &cache).is_some()
+        || (scene.has_sun_caustics
+            && cache
+                .get_compute_pipeline(p.caustic_receiver.1.id(&cache))
+                .is_none())
         || view_uniforms.uniforms.binding().is_none()
         || previous_uniforms.uniforms.binding().is_none()
     {
@@ -304,7 +314,10 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         &crate::SolarikPassTimestamps,
         Has<crate::SolarikLightingStageTrace>,
     )>,
-    sky: Res<super::sky::SkyDistribution>,
+    (sky, caustics): (
+        Res<super::sky::SkyDistribution>,
+        Res<super::caustics::Caustics>,
+    ),
     mut denoise_histories: Query<&mut super::denoise::History>,
     cameras: super::world_cache::SourceViews,
     spatial_reflections: Query<
@@ -391,6 +404,26 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     }
     let Some(pipelines) = solarik_pipelines else {
         return;
+    };
+    let caustic_receiver = if scene_bindings.has_sun_caustics && !PRIMARY {
+        if let Some(id) = caustics.pending(&scene_bindings, &pipeline_cache) {
+            crate::camera_status::pipeline(
+                &pipeline_cache,
+                id,
+                report.as_deref_mut().and_then(|s| s.realtime_mut()),
+            );
+            return;
+        }
+        let Some(resolve) = crate::camera_status::pipeline(
+            &pipeline_cache,
+            pipelines.caustic_receiver.1.id(&pipeline_cache),
+            report.as_deref_mut().and_then(|s| s.realtime_mut()),
+        ) else {
+            return;
+        };
+        Some(resolve)
+    } else {
+        None
     };
 
     #[cfg(any(not(feature = "dlss"), feature = "force_disable_dlss"))]
@@ -662,6 +695,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         (37, work_blocks),
         (38, work_dispatch.as_entire_binding()),
         (39, &s.light_tile_resolved_samples),
+        (40, caustics.map.as_entire_binding()),
     ));
     let group = |layout| pass_group(&render_device, &pipeline_cache, layout, &entries[..]);
     let bind_group = group(if PRIMARY {
@@ -1298,6 +1332,18 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         span.end(&mut pass);
     }
 
+    if let Some(resolve) = caustic_receiver {
+        let receivers = group(&pipelines.caustic_receiver.0);
+        pass.set_pipeline(resolve);
+        pass.set_bind_group(0, scene_bind_group, &[]);
+        pass.set_bind_group(1, &receivers, &[view_uniform_offset.offset]);
+        pass.set_immediates(
+            0,
+            bytemuck::cast_slice(&[frame_index, shading_flags, render_frame, 0]),
+        );
+        let size = solarik_lighting_resources.view_size;
+        pass.dispatch_workgroups(size.x.div_ceil(14), size.y.div_ceil(14), 1);
+    }
     drop(pass);
     s.world_cache.sample(
         ctx.command_encoder(),
@@ -1364,7 +1410,7 @@ pub fn init_solari_lighting_pipelines(
         raster_subpixel_bits,
         "Solarik raster reconstruction precision"
     );
-    let entries = BindGroupLayoutEntries::with_indices(
+    let entries = DynamicBindGroupLayoutEntries::new_with_indices(
         ShaderStages::COMPUTE,
         (
             (
@@ -1433,6 +1479,16 @@ pub fn init_solari_lighting_pipelines(
                 texture_storage_2d(TextureFormat::Rgba32Uint, StorageTextureAccess::WriteOnly),
             ),
         ),
+    )
+    .extend_with_indices(((40, storage_buffer_read_only_sized(false, None)),));
+    let receiver_layout = pass_layout(
+        "solarik_caustic_receivers",
+        &entries[..],
+        super::pass_bindings::CAUSTIC_RECEIVER_BINDINGS,
+    );
+    let emitter_layout = BindGroupLayoutDescriptor::new(
+        "solarik_caustic_emission",
+        &BindGroupLayoutEntries::single(ShaderStages::COMPUTE, storage_buffer_sized(false, None)),
     );
     let proposal_layout = pass_layout("solarik_light_proposals", &entries[..], PROPOSAL_BINDINGS);
     let direct_layout = pass_layout("solarik_direct", &entries[..], DIRECT_BINDINGS);
@@ -1584,6 +1640,19 @@ pub fn init_solari_lighting_pipelines(
         ))
     };
 
+    commands.insert_resource(super::caustics::Caustics::new(
+        &device,
+        &pipeline_cache,
+        &emitter_layout,
+        super::view_pipelines::ScenePipelines::new(deferred_pipeline(
+            &emitter_layout,
+            "solarik_caustic_light_paths",
+            "emit_photons",
+            load_embedded_asset!(asset_server.as_ref(), "caustic_trace.wesl"),
+            None,
+            vec![],
+        )),
+    ));
     commands.insert_resource(super::sky::SkyDistribution::new(
         &device,
         &pipeline_cache,
@@ -1811,6 +1880,17 @@ pub fn init_solari_lighting_pipelines(
                 vec![],
             ),
         ),
+        caustic_receiver: (
+            receiver_layout.clone(),
+            deferred_pipeline(
+                &receiver_layout,
+                "solarik_caustic_receivers",
+                "resolve_caustics",
+                load_embedded_asset!(asset_server.as_ref(), "caustic_resolve.wesl"),
+                None,
+                vec![],
+            ),
+        ),
         denoising: super::denoise::Pipelines::new(&asset_server),
         optics: super::optical_reconstruction::Pipelines::new(|entry, scratch| {
             pipeline_descriptor(
@@ -1820,6 +1900,7 @@ pub fn init_solari_lighting_pipelines(
                 load_embedded_asset!(asset_server.as_ref(), "optical_reconstruction.wesl"),
                 Some(scratch),
                 vec![
+                    "FOCUSED_SURFACES".into(),
                     "FOLIAGE_TRANSMISSION".into(),
                     "DEFER_OPTICAL_LIGHTING".into(),
                 ],
@@ -1833,7 +1914,7 @@ pub fn init_solari_lighting_pipelines(
                     "primary_foliage",
                     load_embedded_asset!(asset_server.as_ref(), "primary_foliage.wesl"),
                     None,
-                    vec!["FOLIAGE_TRANSMISSION".into()],
+                    vec!["FOCUSED_SURFACES".into(), "FOLIAGE_TRANSMISSION".into()],
                 ),
                 glass: super::view_pipelines::ScenePipelines::new(deferred_pipeline(
                     &primary_layout,
@@ -1841,7 +1922,7 @@ pub fn init_solari_lighting_pipelines(
                     "primary_glass",
                     load_embedded_asset!(asset_server.as_ref(), "primary_glass.wesl"),
                     None,
-                    vec!["FOLIAGE_TRANSMISSION".into()],
+                    vec!["FOCUSED_SURFACES".into(), "FOLIAGE_TRANSMISSION".into()],
                 )),
                 specular: super::view_pipelines::ScenePipelines::new(deferred_pipeline(
                     &specular_layout,
@@ -1850,6 +1931,7 @@ pub fn init_solari_lighting_pipelines(
                     load_embedded_asset!(asset_server.as_ref(), "specular_gi.wesl"),
                     None,
                     vec![
+                        "FOCUSED_SURFACES".into(),
                         "FOLIAGE_TRANSMISSION".into(),
                         "NATIVE_MIRROR_SAMPLING".into(),
                         "VIEW_LIGHT_PROPOSALS".into(),
@@ -1866,6 +1948,7 @@ pub fn init_solari_lighting_pipelines(
                     load_embedded_asset!(asset_server.as_ref(), "primary_foliage.wesl"),
                     Some(&bind_group_layout_resolve_dlss_rr_textures),
                     vec![
+                        "FOCUSED_SURFACES".into(),
                         "FOLIAGE_TRANSMISSION".into(),
                         "DLSS_RR_GUIDE_BUFFERS".into(),
                     ],
@@ -1877,6 +1960,7 @@ pub fn init_solari_lighting_pipelines(
                     load_embedded_asset!(asset_server.as_ref(), "primary_glass.wesl"),
                     Some(&bind_group_layout_resolve_dlss_rr_textures),
                     vec![
+                        "FOCUSED_SURFACES".into(),
                         "FOLIAGE_TRANSMISSION".into(),
                         "DLSS_RR_GUIDE_BUFFERS".into(),
                     ],
@@ -1888,6 +1972,7 @@ pub fn init_solari_lighting_pipelines(
                     load_embedded_asset!(asset_server.as_ref(), "specular_gi.wesl"),
                     Some(&bind_group_layout_resolve_dlss_rr_textures),
                     vec![
+                        "FOCUSED_SURFACES".into(),
                         "FOLIAGE_TRANSMISSION".into(),
                         "DLSS_RR_GUIDE_BUFFERS".into(),
                     ],

@@ -1,4 +1,5 @@
 mod camera_visibility;
+mod caustics;
 mod denoise;
 mod optical_reconstruction;
 pub use denoise::SolarikDenoising;
@@ -92,6 +93,9 @@ fn configure_game_cameras(
 impl Plugin for SolarikLightingPlugin {
     fn build(&self, app: &mut App) {
         load_shader_library!(app, "camera_visibility.wesl");
+        load_shader_library!(app, "caustics.wesl");
+        embedded_asset!(app, "caustic_trace.wesl");
+        embedded_asset!(app, "caustic_resolve.wesl");
         load_shader_library!(app, "gbuffer_utils.wesl");
         load_shader_library!(app, "primary_light_trace.wesl");
         load_shader_library!(app, "realtime_bindings.wesl");
@@ -162,7 +166,8 @@ impl Plugin for SolarikLightingPlugin {
             .add_systems(RenderStartup, init_solari_lighting_pipelines)
             .add_systems(
                 bevy_render::renderer::RenderGraph,
-                sky::update.in_set(bevy_render::renderer::RenderGraphSystems::Begin),
+                (sky::update, caustics::update)
+                    .in_set(bevy_render::renderer::RenderGraphSystems::Begin),
             )
             .add_systems(ExtractSchedule, extract_solari_lighting)
             .add_systems(

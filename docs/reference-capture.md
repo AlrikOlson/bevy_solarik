@@ -95,6 +95,28 @@ done
 
 For the opaque lighting control, use `--scene kitchen-counter` in a static Solarik capture and `--no-media` with the Cycles front pose. Keep exposure, seed count, samples, and patch coordinates fixed across both renderers.
 
+### Focused sunlight
+
+The ignored game test adds the public sun and shutter to the kitchen and renders ten shots offscreen. It moves the glass, closes and opens the shutter, widens the sun disk and edits the counter and the two dielectrics. Each shot times eight frames and saves the light field, the exported triangles, the light and each camera frame. `SOLARIK_CAUSTIC_EMPTY_FIELD=1` renders the same frames with the focused light removed. The checker traces the exported meshes in Mitsuba with its own launch plane and Fresnel sampling. For every shot it compares power, patch centre and RMS width on the counter. `--verify` fails at 3% power per channel, 2 mm centre distance or 3 mm width difference, and requires the light stored in the first frame after each edit to match the eighth frame. For the white-counter shot it also compares the camera image, minus the empty-field image, against the reference at frames 1 and 8 and at the last frame that each series completed within `--frame-budget-ms`. That comparison fails at 5% mean luminance error.
+
+```sh
+SOLARIK_CAUSTIC_CAPTURE="$PWD/target/focused-sun/final" SOLARIK_CAUSTIC_WIDTH=1920 SOLARIK_CAUSTIC_ALL_FRAMES=1 \
+  cargo test --release --locked -p solarik-reference --bin solarik-reference \
+  sunlight_follows_the_water_glass -- --ignored --nocapture
+SOLARIK_CAUSTIC_CAPTURE="$PWD/target/focused-sun/empty" SOLARIK_CAUSTIC_WIDTH=1920 SOLARIK_CAUSTIC_ALL_FRAMES=1 SOLARIK_CAUSTIC_EMPTY_FIELD=1 \
+  cargo test --release --locked -p solarik-reference --bin solarik-reference \
+  sunlight_follows_the_water_glass -- --ignored --nocapture
+for seed in 17 811
+do
+  uv run --no-project --with mitsuba --with numpy --with openexr python \
+    tools/reference-capture/validation/caustic_flux.py target/focused-sun/final target/focused-sun/compared \
+    --verify --frame-budget-ms 16.67 --empty target/focused-sun/empty --seed "$seed" \
+    --shots open moved blocked unblocked wide colored diffuse neutral hard_sun
+done
+```
+
+[Measured results and limits](glass.md#focus-sunlight-through-the-glass).
+
 ### Original kitchen capture
 
 ![Converged Cycles beside the exact progressive and realtime game frames as the glass slides, returns and the eye enters the water](images/guides/kitchen-motion.png)

@@ -128,6 +128,7 @@ pub struct RaytracingSceneBindings {
     /// Whether this frame's TLAS contains explicitly transmissive foliage.
     pub(crate) has_foliage: bool,
     pub(crate) has_mirror_material: bool,
+    pub(crate) has_sun_caustics: bool,
     pub(crate) has_canopy: bool,
     /// Region about the render origin untouched by this frame's geometry.
     /// Infinity means unchanged; zero means unknown or global lighting change.
@@ -1554,6 +1555,9 @@ pub(crate) fn prepare_raytracing_scene_bindings(
             &fallback_texture.cube.texture_view,
             &fallback_texture.cube.sampler,
         ));
+    raytracing_scene_bindings.has_sun_caustics =
+        material_transport_flags & MATERIAL_FLAG_SOLID_DIELECTRIC != 0
+            && !directional_lights.get().is_empty();
     raytracing_scene_bindings.untextured_materials = untextured_materials;
     raytracing_scene_bindings.opaque_transport =
         material_transport_flags & COMPOSITED_MATERIALS == 0;
@@ -1704,6 +1708,7 @@ impl RaytracingSceneBindings {
             opaque_transport: false,
             has_foliage: false,
             has_mirror_material: false,
+            has_sun_caustics: false,
             has_canopy: false,
             history_stable_radius: 0.0,
             history_generation: 0,
@@ -2019,14 +2024,17 @@ impl GpuDirectionalLight {
     fn new(directional_light: &ExtractedDirectionalLight) -> Self {
         let cos_theta_max = cos(directional_light.sun_disk_angular_size / 2.0);
         let solid_angle = TAU * (1.0 - cos_theta_max);
+        // Once the disk collapses to a direction, sample its full intensity
+        // with unit probability. Its cosine still excludes finite-disk hits.
+        let inverse_pdf = if solid_angle > 0.0 { solid_angle } else { 1.0 };
         let luminance =
-            (directional_light.color.to_vec3() * directional_light.illuminance) / solid_angle;
+            (directional_light.color.to_vec3() * directional_light.illuminance) / inverse_pdf;
 
         Self {
             direction_to_light: directional_light.transform.back().into(),
             cos_theta_max,
             luminance,
-            inverse_pdf: solid_angle,
+            inverse_pdf,
         }
     }
 }

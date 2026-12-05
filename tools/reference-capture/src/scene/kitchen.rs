@@ -1,5 +1,5 @@
 //! A drinking glass with a shared glass–water wall, in metres.
-use super::{Result, Subject, emissive, material, place, ray_mesh};
+use super::{Result, SceneObject, Subject, emissive, material, place, ray_mesh};
 use bevy::{
     asset::RenderAssetUsages,
     mesh::{Indices, PrimitiveTopology},
@@ -35,6 +35,11 @@ pub fn camera(t: f32) -> (Vec3, Vec3, f32) {
     )
 }
 
+/// A stationary view of both the refracted spoon and the light on the counter.
+pub fn counter_camera() -> Transform {
+    Transform::from_xyz(0.11, 0.25, 0.31).looking_at(Vec3::new(0.05, 0.035, 0.0), Vec3::Y)
+}
+
 /// One transform edit each for the glass, the fill level and the spoon.
 pub fn set_pose(world: &mut World, t: f32) {
     for (part, mut transform) in world.query::<(&Movable, &mut Transform)>().iter_mut(world) {
@@ -53,6 +58,75 @@ pub fn set_pose(world: &mut World, t: f32) {
                 ),
         };
     }
+}
+
+/// The public Bevy light and a movable opaque shutter used by the kitchen replay.
+#[derive(Resource, Clone, Copy)]
+pub struct KitchenSun {
+    pub light: Entity,
+    shutter: Entity,
+    closed_position: Vec3,
+}
+
+impl KitchenSun {
+    pub fn set_blocked(self, world: &mut World, blocked: bool) {
+        let offset = if blocked { Vec3::ZERO } else { Vec3::Z * 0.55 };
+        world
+            .get_mut::<Transform>(self.shutter)
+            .expect("authored kitchen shutter")
+            .translation = self.closed_position + offset;
+    }
+
+    pub fn set_wide(self, world: &mut World, wide: bool) {
+        world
+            .get_mut::<bevy::light::SunDisk>(self.light)
+            .expect("authored kitchen sun disk")
+            .angular_size = if wide { 0.18 } else { 0.025 };
+    }
+}
+
+pub fn add_sun(world: &mut World) -> Result<KitchenSun> {
+    let pose = Transform::from_xyz(-0.82, 0.55, -0.12).looking_at(Vec3::ZERO, Vec3::Y);
+    let light = world
+        .spawn((
+            SceneObject,
+            Name::new("Kitchen sun"),
+            DirectionalLight {
+                illuminance: 7.0,
+                ..default()
+            },
+            bevy::light::SunDisk {
+                angular_size: 0.025,
+                ..default()
+            },
+            pose,
+        ))
+        .id();
+    let mesh = ray_mesh(world, Mesh::from(Cuboid::from_size(Vec3::ONE)))?;
+    let matte = world
+        .resource_mut::<Assets<StandardMaterial>>()
+        .add(StandardMaterial {
+            base_color: Color::BLACK,
+            reflectance: 0.0,
+            ..default()
+        });
+    let closed_position = Vec3::new(0.0, 0.065, 0.0) + pose.back().as_vec3() * 0.28;
+    let shutter = place(
+        world,
+        &mesh,
+        &matte,
+        Transform {
+            translation: closed_position + Vec3::Z * 0.55,
+            rotation: pose.rotation,
+            scale: Vec3::new(0.32, 0.32, 0.002),
+        },
+    );
+    world.entity_mut(shutter).insert(Name::new("Sun shutter"));
+    Ok(KitchenSun {
+        light,
+        shutter,
+        closed_position,
+    })
 }
 
 /// Switch only the two dielectric materials for a straight-through pane control.

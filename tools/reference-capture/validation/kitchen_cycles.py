@@ -419,6 +419,8 @@ def main():
     parser.add_argument("pose", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--samples", type=int, default=512)
+    parser.add_argument("--sun", type=Path, help="Finite-sun settings exported by the focused-light replay")
+    parser.add_argument("--budget-trials", type=int, default=0, help="Time completed, warmed stills without file I/O")
     parser.add_argument("--seed", type=int, default=17)
     parser.add_argument("--trajectory", type=Path, help="Replay the exported game transforms and time each completed image")
     parser.add_argument("--live-edits", action="store_true", help="Time the two-camera fitting-room edit replay")
@@ -447,6 +449,19 @@ def main():
         if args.actor_edit == "hidden":
             data["objects"] = [obj for obj in data["objects"] if obj["name"] != "Face"]
     build(data, args.no_media)
+    if args.sun:
+        settings = json.loads(args.sun.read_text())
+        light = bpy.data.lights.new("Kitchen sun", "SUN")
+        light.energy = settings["illuminance"]
+        light.color = settings.get("color_rgb", [1., 1., 1.])
+        light.angle = settings["angular_diameter"]
+        light.cycles.is_caustics_light = True
+        sun = bpy.data.objects.new("Kitchen sun", light)
+        bpy.context.collection.objects.link(sun)
+        sun.rotation_euler = Vector(settings["direction_to_light"]).to_track_quat("Z", "Y").to_euler()
+        for obj in bpy.context.scene.objects:
+            obj.cycles.is_caustics_caster = obj.name in ("Tumbler interfaces", "Water surface")
+            obj.cycles.is_caustics_receiver = obj.name == "Stone counter"
     if args.painted_prop or args.material_replay:
         painted_prop(data, args.pose, args.omit_leaf, args.leaf_guide)
     if args.actor_edit:
@@ -494,6 +509,23 @@ def main():
     scene.render.image_settings.color_depth = "32"
     scene.render.image_settings.color_mode = "RGB"
     scene.view_settings.view_transform = "Standard"
+    if args.budget_trials:
+        scene.render.use_persistent_data = True
+        bpy.ops.render.render(write_still=False)
+        times = []
+        for index in range(args.budget_trials):
+            scene.cycles.seed = args.seed + index
+            start = time.perf_counter()
+            bpy.ops.render.render(write_still=False)
+            times.append(1000 * (time.perf_counter() - start))
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        bpy.data.images["Render Result"].save_render(str(args.output.resolve()))
+        args.output.with_suffix(".json").write_text(json.dumps({
+            "renderer": "Blender Cycles", "version": bpy.app.version_string, "devices": devices,
+            "samples": args.samples, "dimensions": [scene.render.resolution_x, scene.render.resolution_y],
+            "frame_ms": times, "timing": "Complete warm image with persistent data. EXR writing excluded."
+        }, indent=2))
+        return
     if args.material_replay:
         material_replay(args, scene, data, devices)
         return

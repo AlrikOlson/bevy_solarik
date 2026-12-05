@@ -17,6 +17,8 @@ fn every_lighting_entry_point_fits_its_view_layout() {
     let stages = &[
         ("sky_sampling", &[24][..]),
         ("sky_update", &[][..]),
+        ("caustic_trace", &[0][..]),
+        ("caustic_resolve", super::CAUSTIC_RECEIVER_BINDINGS),
         ("presample_light_tiles", super::PROPOSAL_BINDINGS),
         ("world_cache_compact", CACHE_BINDINGS),
         ("world_cache_priority", CACHE_BINDINGS),
@@ -63,6 +65,12 @@ fn every_lighting_entry_point_fits_its_view_layout() {
             }
             if matches!(stage, "restir_gi" | "specular_gi") {
                 defs.push("VIEW_LIGHT_PROPOSALS".into());
+            }
+            if matches!(
+                stage,
+                "optical_reconstruction" | "primary_glass" | "primary_foliage" | "specular_gi"
+            ) {
+                defs.push("FOCUSED_SURFACES".into());
             }
             if stage == "specular_gi" && !extended {
                 defs.extend(

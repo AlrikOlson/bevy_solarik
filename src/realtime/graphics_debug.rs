@@ -3,6 +3,17 @@ use alloc::vec::Vec;
 use bevy_ecs::world::World;
 use bevy_render::render_resource::Buffer;
 
+/// Reference ablation that empties the light-side estimate in an otherwise identical game frame.
+#[derive(bevy_ecs::resource::Resource)]
+pub struct EmptyCausticField;
+
+/// The published light-side spatial index and power packets for reference captures.
+pub fn caustic_photons(world: &World) -> Option<&Buffer> {
+    world
+        .get_resource::<super::caustics::Caustics>()
+        .map(|field| &field.map)
+}
+
 /// Number of base lighting passes recorded since this render-world view was prepared.
 pub fn completed_frames(world: &World, view: bevy_ecs::entity::Entity) -> Option<u32> {
     let resources = world.get::<super::prepare::SolarikLightingResources>(view)?;

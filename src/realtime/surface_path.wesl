@@ -22,7 +22,9 @@ import bevy_solarik::scene::path_roulette::apply_russian_roulette;
 import bevy_solarik::scene::brdf::evaluate_brdf;
 import bevy_solarik::scene::brdf::evaluate_and_sample_brdf;
 import bevy_solarik::scene::brdf::evaluate_brdf_pdf;
-import bevy_solarik::scene::sampling::analytic_light_radiance;
+import bevy_solarik::scene::sampling::analytic_light_radiance_with_sun;
+@if(FOCUSED_SURFACES && !OPAQUE_TRANSPORT) import bevy_solarik::realtime::caustics::{focused_sunlight, has_focused_sunlight};
+@if(FOCUSED_SURFACES && !OPAQUE_TRANSPORT) import bevy_solarik::scene::brdf::evaluate_specular_brdf;
 import bevy_solarik::scene::sampling::random_emissive_light_solid_angle_pdf;
 import bevy_solarik::scene::sampling::power_heuristic;
 import bevy_solarik::scene::raytracing_scene_bindings::emitted_radiance;
@@ -77,6 +79,12 @@ fn scatter_in_medium(initial: ResolvedRayHitFull, initial_wo: vec3f, incident_me
 @if(!OPAQUE_TRANSPORT) { var medium = incident_medium; }
     var throughput = vec3(1.0);
     var radiance = vec3(0.0);
+@if(FOCUSED_SURFACES && !OPAQUE_TRANSPORT) {
+    let focused_receiver = has_focused_sunlight() && initial.material.metallic < 1.0;
+    if focused_receiver {
+        radiance += focused_sunlight(initial.world_position, initial.world_normal, initial_wo, initial.material);
+    }
+}
 @if(PRIMARY_CANOPY_DIRECT_ONLY) {
     // Incomplete lighting ablation, enabled only on the debug primary consumer.
     let vertex_count = 1u;
@@ -130,6 +138,17 @@ fn scatter_in_medium(initial: ResolvedRayHitFull, initial_wo: vec3f, incident_me
         var delta = next.is_delta;
         var origin = offset_thin_glass_ray(hit.world_position, hit.geometric_world_normal, wi, RAY_T_MIN);
         var minimum = RAY_T_MIN;
+        var sun_weight = vec3f(1.0);
+@if(FOCUSED_SURFACES && !OPAQUE_TRANSPORT) {
+        var connects_to_field = focused_receiver && bounce == 0u && !next.is_delta;
+        var directional_specular = vec3f(1.0);
+        if connects_to_field {
+            // The field owns diffuse sunlight after a solid transmission; the
+            // same backward sample still owns its glossy lobe and local emitters.
+            let specular = evaluate_specular_brdf(wo, wi, hit.world_normal, hit.material);
+            directional_specular = saturate(specular / max(next.throughput * next.solid_angle_pdf, vec3f(1e-12)));
+        }
+}
         for (var panes = 0u; panes <= 32u; panes += 1u) {
 @if(RAY_MATERIAL_FOOTPRINTS) {
             let ray = trace_glass_ray_filtered(origin, wi, minimum, ray_max_distance(), cone);
@@ -138,8 +157,8 @@ fn scatter_in_medium(initial: ResolvedRayHitFull, initial_wo: vec3f, incident_me
             let ray = trace_glass_ray(origin, wi, minimum, ray_max_distance());
 }
             minimum = RAY_T_MIN;
-            radiance += throughput * analytic_light_radiance(origin, wi,
-                select(ray.t, ray_max_distance(), scene_hit_is_miss(ray)), delta, previous_position, medium.xyz);
+            radiance += throughput * analytic_light_radiance_with_sun(origin, wi,
+                select(ray.t, ray_max_distance(), scene_hit_is_miss(ray)), delta, previous_position, medium.xyz, sun_weight);
             if scene_hit_is_miss(ray) {
                 return radiance + throughput * sky_through_segment(medium, origin, wi);
             }
@@ -153,6 +172,9 @@ fn scatter_in_medium(initial: ResolvedRayHitFull, initial_wo: vec3f, incident_me
                 if panes == 32u { return radiance; }
                 let position = origin + wi * ray.t;
                 let branch = sample_solid(ray, position, wi, medium, rand_f(rng));
+@if(FOCUSED_SURFACES) {
+                if connects_to_field && branch.transmitted { sun_weight = directional_specular; }
+}
                 throughput *= branch.weight;
                 medium = branch.medium;
                 wi = branch.direction;
@@ -205,7 +227,13 @@ fn scatter_in_medium(initial: ResolvedRayHitFull, initial_wo: vec3f, incident_me
                 if all(throughput <= vec3(0.0)) { return radiance; }
                 if !branch.reflected { path_pdf *= 1.0 - weights.a; }
                 delta = delta || branch.reflected;
-                if branch.reflected { previous_position = candidate.world_position; }
+                if branch.reflected {
+                    previous_position = candidate.world_position;
+@if(FOCUSED_SURFACES) {
+                    connects_to_field = false;
+                    sun_weight = vec3f(1.0);
+}
+                }
 @if(RAY_MATERIAL_FOOTPRINTS) {
                 if branch.reflected { cone = scatter_ray_cone(cone, candidate.normal_spread, 0.0); }
 }

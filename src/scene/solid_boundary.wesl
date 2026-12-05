@@ -157,11 +157,12 @@ struct SolidSample {
     medium: vec4f,
     weight: f32,
     origin: vec3f,
+    transmitted: bool,
 }
 fn sample_solid(ray: SceneHit, position: vec3f, wi: vec3f, medium: vec4f, u: f32) -> SolidSample {
     let boundary = solid_boundary(ray, position, wi, medium);
     let reflected = u < boundary.optics.fresnel || boundary.optics.fresnel == 1.0;
     let outgoing = select(boundary.optics.transmitted, reflect(wi, boundary.normal), reflected);
     return SolidSample(outgoing, select(boundary.destination, medium, reflected),
-        select(boundary.optics.radiance_scale, 1.0, reflected), boundary_offset(position, boundary.normal, outgoing));
+        select(boundary.optics.radiance_scale, 1.0, reflected), boundary_offset(position, boundary.normal, outgoing), !reflected);
 }
