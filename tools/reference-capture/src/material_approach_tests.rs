@@ -477,14 +477,14 @@ fn approach(frame: usize) -> Transform {
 }
 
 // A rapid reveal of a 48 m gallery with several hundred curved diffuse receivers.
-fn install_cache_gallery(world: &mut World) -> Result<()> {
+fn install_cache_gallery(world: &mut World, polished: bool) -> Result<()> {
     let origin = Vec3::new(128.0, 0.0, 0.0);
     let cube = scene::ray_mesh(world, Cuboid::from_size(Vec3::ONE).into())?;
     let sphere = scene::ray_mesh(world, Sphere::new(1.0).mesh().uv(12, 8))?;
     let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
     let stone = materials.add(StandardMaterial {
         base_color: Color::linear_rgb(0.47, 0.46, 0.42),
-        perceptual_roughness: 0.74,
+        perceptual_roughness: if polished { 0.1 } else { 0.74 },
         ..default()
     });
     let lamp = materials.add(StandardMaterial {
@@ -592,9 +592,9 @@ fn measure_material_approach() -> Result<()> {
     };
     let (labels, intervals): (Vec<_>, Vec<_>) = lighting_stage_intervals().unzip();
     let mut props = install(&mut game, managed)?;
-    let gallery = std::env::var_os("SOLARIK_MATERIAL_CACHE_GALLERY").is_some();
-    if gallery {
-        install_cache_gallery(game.app.world_mut())?;
+    let gallery = std::env::var("SOLARIK_MATERIAL_CACHE_GALLERY").ok();
+    if let Some(finish) = &gallery {
+        install_cache_gallery(game.app.world_mut(), finish == "polished")?;
     }
     let resident_paint = std::env::var_os("SOLARIK_MATERIAL_RESIDENT_PAINT").is_some();
     let second_frame: usize = std::env::var("SOLARIK_MATERIAL_SECOND_FRAME")
@@ -677,7 +677,7 @@ fn measure_material_approach() -> Result<()> {
             second = Some(next);
         }
         let world = game.app.world_mut();
-        let primary_pose = if gallery && (64..192).contains(&frame) {
+        let primary_pose = if gallery.is_some() && (64..192).contains(&frame) {
             let t = (frame - 64) as f32 * 0.018;
             let origin = Vec3::new(128., 0., 0.);
             Transform::from_translation(origin + Vec3::new(16. * t.sin(), 5.6, 16. * t.cos()))
@@ -686,7 +686,7 @@ fn measure_material_approach() -> Result<()> {
             approach(frame)
         };
         world.entity_mut(first.camera).insert(primary_pose);
-        if gallery && frame == 224 {
+        if gallery.is_some() && frame == 224 {
             for view in std::iter::once(&first).chain(second.iter()) {
                 world
                     .get_mut::<bevy_solarik::prelude::SolarikLighting>(view.camera)
@@ -948,7 +948,9 @@ fn measure_material_approach() -> Result<()> {
             fs::write(out.join(format!("mask-{frame:03}.rgba")), masks)?;
             if [23, 55, 180].contains(&frame) || image_frame == Some(frame) {
                 export_approach(&mut game, &props, out, size, frame, primary_pose)?;
-                if gallery && let Some(run) = &second {
+                if gallery.is_some()
+                    && let Some(run) = &second
+                {
                     let pose = *game.app.world().get::<Transform>(run.camera).unwrap();
                     replay::export_scene(
                         game.app.world_mut(),

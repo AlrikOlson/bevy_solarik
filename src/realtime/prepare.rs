@@ -62,11 +62,13 @@ pub(super) fn light_tile_count(size: UVec2) -> u32 {
     pixels.div_ceil(32_768).clamp(16, 128) as u32
 }
 
-/// Each temporal dispatch overwrites the samples consumed by its spatial dispatch
-/// in the same view pass. Matching views can reuse this storage in queue order.
-pub(super) struct SpatialReservoirs {
-    pub di: TextureView,
-    pub gi: Buffer,
+/// Bevy records the base and primary lighting passes of each camera in order.
+/// These intermediate results can be reused by the next matching viewport.
+pub(super) struct ViewLightingScratch {
+    // Direct spatial reuse finishes before indirect temporal reuse overwrites
+    // its inputs. Both passes address this allocation at native pixel coordinates.
+    pub records: Buffer,
+    pub camera_hits: super::camera_visibility::CameraHits,
 }
 
 /// Internal rendering resources used for Solarik lighting.
@@ -75,9 +77,10 @@ pub struct SolarikLightingResources {
     pub light_tile_samples: Buffer,
     pub light_tile_resolved_samples: TextureView,
     pub di_reservoirs_a: TextureView,
-    pub(super) spatial: Arc<SpatialReservoirs>,
+    pub(super) scratch: Arc<ViewLightingScratch>,
     pub(super) previous_surface: TextureView,
-    pub(super) camera_hits: super::camera_visibility::CameraHits,
+    #[cfg(feature = "graphics_debug")]
+    pub(super) optical_shading: super::camera_visibility::OpticalShading,
     pub gi_reservoirs_a: Buffer,
     pub(super) world_cache: ViewWorldCache,
     pub(super) sky_history: super::sky::ViewSkyHistory,
@@ -121,7 +124,7 @@ pub(super) fn prepare_solari_lighting_resources(
     render_device: Res<RenderDevice>,
     adapter: Res<RenderAdapter>,
     render_queue: Res<RenderQueue>,
-    mut scratch: Local<HashMap<(UVec2, u64), Weak<SpatialReservoirs>>>,
+    mut scratch: Local<HashMap<(UVec2, u64), Weak<ViewLightingScratch>>>,
     mut commands: Commands,
 ) {
     if render_device.is_changed() {
@@ -241,14 +244,14 @@ pub(super) fn prepare_solari_lighting_resources(
         };
         let gi_reservoirs_a = gi_reservoirs("solarik_lighting_gi_reservoirs_a");
         let key = (view_size, stride);
-        let spatial = scratch
+        let view_scratch = scratch
             .get(&key)
             .and_then(Weak::upgrade)
             .unwrap_or_else(|| {
                 scratch.retain(|_, storage| storage.strong_count() > 0);
-                let storage = Arc::new(SpatialReservoirs {
-                    di: uint_history("solarik_lighting_di_spatial_input"),
-                    gi: gi_reservoirs("solarik_lighting_gi_spatial_input"),
+                let storage = Arc::new(ViewLightingScratch {
+                    records: gi_reservoirs("solarik_lighting_spatial_input"),
+                    camera_hits: Default::default(),
                 });
                 scratch.insert(key, Arc::downgrade(&storage));
                 storage
@@ -291,9 +294,10 @@ pub(super) fn prepare_solari_lighting_resources(
             light_tile_samples,
             light_tile_resolved_samples,
             di_reservoirs_a,
-            spatial,
+            scratch: view_scratch,
             previous_surface,
-            camera_hits: Default::default(),
+            #[cfg(feature = "graphics_debug")]
+            optical_shading: Default::default(),
             gi_reservoirs_a,
             world_cache,
             sky_history: Default::default(),

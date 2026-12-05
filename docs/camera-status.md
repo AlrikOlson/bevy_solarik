@@ -135,6 +135,10 @@ On the next 24 matched pairs the demand-sized cache reduced peak live allocation
 
 Set `SOLARIK_MATERIAL_CACHE_COUNTS=1` in the headless material replay to record resident capacity, occupied records, pending addresses and exhausted hash probes. The same capture counts the 8×8 shading blocks submitted by the last view sharing the target dimensions. With `SOLARIK_MATERIAL_CACHE_GALLERY=1`, the replay reveals 289 curved objects, returns to the fitting room and resets both cameras. [Reference replay](../tools/reference-capture/src/material_approach_tests.rs).
 
+Direct and indirect lighting can now use the same intermediate buffer because their spatial passes run in sequence. Matching viewports also share the optical visibility image for the duration of each camera's base and composite passes. Each camera retains its own full-resolution temporal samples, including when every visible surface needs native shading. [Lighting resources](../src/realtime/prepare.rs) · [Optical visibility ownership](../src/realtime/camera_visibility.rs).
+
+In 16 paired 1080p replays on M5 Max Metal, peak allocation went from **900.75 to 868.62 MiB**. The median two-camera frame went from 13.27 to 13.15 ms. Median cold opening went from 19.46 to 19.87 ms and reopening went from 19.35 to 19.24 ms. All 32 admissions exceeded 16.67 ms in each build. Set `SOLARIK_MATERIAL_CACHE_GALLERY=polished` to exercise a sudden change to full native shading. [Two-camera replay](../tools/reference-capture/src/material_approach_tests.rs).
+
 ## Follow a shader edit
 
 **1. Find the source of the error.** In this desk scene we switched the camera to progressive rendering and edited its shader. The desk was still visible. The camera reported `PipelineFailed` with the name `pathtracer_pipeline` and a compiler message pointing at the unfinished expression in `pathtracer.wesl`.

@@ -85,7 +85,7 @@ impl SkyPassTimer {
 pub fn optical_shading(world: &World, view: bevy_ecs::entity::Entity) -> Option<(u32, bool)> {
     let resources = world.get::<super::prepare::SolarikLightingResources>(view)?;
     resources
-        .camera_hits
+        .optical_shading
         .shading(world.get_resource::<bevy_diagnostic::FrameCount>()?.0)
 }
 

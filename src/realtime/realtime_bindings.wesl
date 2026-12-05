@@ -10,7 +10,7 @@ enable wgpu_ray_query;
 @group(1) @binding(1) var<storage, read_write> light_tile_samples: array<LightSample>;
 @group(1) @binding(2) var light_tile_resolved_samples: texture_2d<u32>;
 @group(1) @binding(3) var di_reservoirs_a: texture_storage_2d<rgba32uint, read_write>;
-@group(1) @binding(4) var di_reservoirs_b: texture_storage_2d<rgba32uint, read_write>;
+@group(1) @binding(4) var<storage, read_write> di_reservoirs_b: array<vec4u>;
 @group(1) @binding(5) var<storage, read_write> gi_reservoirs_a: array<PackedReservoir>;
 @group(1) @binding(6) var<storage, read_write> gi_reservoirs_b: array<PackedReservoir>;
 @group(1) @binding(7) var gbuffer: texture_2d<u32>;

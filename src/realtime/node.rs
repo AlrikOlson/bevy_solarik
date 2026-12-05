@@ -315,9 +315,10 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     >,
     mut ctx: RenderContext,
 ) {
-    let mut camera_history = denoise_histories.get_mut(view.entity()).ok();
-    let mut report = reports.get_mut(view.entity()).ok();
-    let reflection_samples = if spatial_reflections.contains(view.entity()) {
+    let entity = view.entity();
+    let mut camera_history = denoise_histories.get_mut(entity).ok();
+    let mut report = reports.get_mut(entity).ok();
+    let reflection_samples = if spatial_reflections.contains(entity) {
         4u32
     } else {
         1u32
@@ -325,7 +326,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     #[cfg(feature = "graphics_debug")]
     use crate::SolarikLightingStageTrace as Trace;
     #[cfg(feature = "graphics_debug")]
-    let clocks = timestamps.get(view.entity()).ok();
+    let clocks = timestamps.get(entity).ok();
     #[cfg(feature = "graphics_debug")]
     let stage_clock = clocks
         .filter(|(timer, requested)| {
@@ -550,15 +551,15 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     let record = (can_record && !PRIMARY)
         .then(|| pipeline_cache.get_compute_pipeline(pipelines.visibility.id(&pipeline_cache)))
         .flatten();
-    let has_hits =
-        record.is_some() || (PRIMARY && can_record && s.camera_hits.published(frame_count.0));
+    let has_hits = record.is_some()
+        || (PRIMARY && can_record && s.scratch.camera_hits.published(entity, frame_count.0));
     let visibility_flags = if has_hits {
         super::camera_visibility::HAS_CAMERA_HITS
     } else {
         0
     };
     let hits = if has_hits {
-        s.camera_hits.image(&render_device, s.view_size)
+        s.scratch.camera_hits.image(&render_device, s.view_size)
     } else {
         &pipelines.empty_visibility
     };
@@ -594,7 +595,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         };
     let rate_map = sampling.map_or(&pipelines.empty_visibility, |(_, work)| &work.map);
     let eye = if has_hits {
-        s.camera_hits.medium(&render_device)
+        s.scratch.camera_hits.medium(&render_device)
     } else {
         &pipelines.empty_visibility
     };
@@ -631,9 +632,9 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         (1, s.light_tile_samples.as_entire_binding()),
         (2, &s.light_tile_resolved_samples),
         (3, &s.di_reservoirs_a),
-        (4, &s.spatial.di),
+        (4, s.scratch.records.as_entire_binding()),
         (5, s.gi_reservoirs_a.as_entire_binding()),
-        (6, s.spatial.gi.as_entire_binding()),
+        (6, s.scratch.records.as_entire_binding()),
         (7, gbuffer),
         (8, depth_buffer),
         (9, motion_vectors),
@@ -830,7 +831,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
                     constants,
                 );
                 #[cfg(feature = "graphics_debug")]
-                s.camera_hits
+                s.optical_shading
                     .record_shading(frame_count.0, sampling.lighting, true);
                 return;
             }
@@ -846,7 +847,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
             };
             pass.dispatch_workgroups(x, y, 1);
             #[cfg(feature = "graphics_debug")]
-            s.camera_hits
+            s.optical_shading
                 .record_shading(frame_count.0, cell_width, false);
         }
         return;
@@ -1003,7 +1004,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
             bytemuck::cast_slice(&[frame_index, u32::from(guides), render_frame, 0]),
         );
         pass.dispatch_workgroups(dx, dy, 1);
-        s.camera_hits.publish(frame_count.0);
+        s.scratch.camera_hits.publish(entity, frame_count.0);
         span.end(&mut pass);
     }
     let local_motion = !solarik_lighting.reset
@@ -1321,10 +1322,7 @@ pub fn init_solari_lighting_pipelines(
                 3,
                 texture_storage_2d(TextureFormat::Rgba32Uint, StorageTextureAccess::ReadWrite),
             ),
-            (
-                4,
-                texture_storage_2d(TextureFormat::Rgba32Uint, StorageTextureAccess::ReadWrite),
-            ),
+            (4, storage_buffer_sized(false, None)),
             (5, storage_buffer_sized(false, None)),
             (6, storage_buffer_sized(false, None)),
             (7, texture_2d(TextureSampleType::Uint)),

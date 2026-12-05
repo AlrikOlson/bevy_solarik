@@ -341,7 +341,7 @@ fn store_reservoir_a(pixel: vec2<u32>, reservoir: Reservoir) {
 }
 
 fn store_reservoir_b(pixel: vec2<u32>, reservoir: Reservoir) {
-    textureStore(di_reservoirs_b, pixel, pack_reservoir(reservoir));
+    di_reservoirs_b[pixel.x + pixel.y * u32(view.main_pass_viewport.z)] = pack_reservoir(reservoir);
 }
 
 fn unpack_reservoir(packed: vec4<u32>) -> Reservoir {
@@ -354,7 +354,7 @@ fn load_reservoir_a(pixel: vec2<u32>) -> Reservoir {
 }
 
 fn load_reservoir_b(pixel: vec2<u32>) -> Reservoir {
-    return unpack_reservoir(textureLoad(di_reservoirs_b, pixel));
+    return unpack_reservoir(di_reservoirs_b[pixel.x + pixel.y * u32(view.main_pass_viewport.z)]);
 }
 
 struct ReservoirMergeResult {

@@ -372,6 +372,14 @@ fn reconstructed_glass_uses_local_cells_at_an_odd_viewport_offset() -> Result<()
         },
         None,
     )?;
+    // The preceding camera must publish a different set of optical hits while
+    // the last camera keeps the pose used for its independent reference.
+    renderer
+        .app
+        .world_mut()
+        .get_mut::<Transform>(run.camera)
+        .unwrap()
+        .rotate_local_y(0.13);
     let offset = UVec2::new(265, 155);
     let layout = Layout {
         name: "optical-offset",
