@@ -25,6 +25,8 @@ import bevy_solarik::scene::sampling::analytic_light_radiance;
 import bevy_solarik::scene::sampling::sample_random_light_transmitted;
 import bevy_solarik::scene::sampling::random_emissive_light_solid_angle_pdf;
 import bevy_solarik::scene::sampling::power_heuristic;
+import bevy_solarik::scene::sky_light::sample_sky_light;
+import bevy_solarik::scene::sky_table::sky_table_pdf;
 import bevy_solarik::scene::raytracing_scene_bindings::emitted_radiance;
 import bevy_solarik::scene::raytracing_scene_bindings::trace_glass_ray;
 import bevy_solarik::scene::raytracing_scene_bindings::materials;
@@ -175,6 +177,12 @@ fn trace_sample(pixel: vec2u, sample_index: u32) -> vec3f {
             light_cosine / PI * probe_light.continuation_probability);
     }
     radiance = light_weight * probe_light.light.radiance * probe_light.light.inverse_pdf * light_cosine;
+    let probe_sky = sample_sky_light(probe.position, probe.direction, 0.0, &rng);
+    if probe_sky.light.inverse_pdf > 0.0 {
+        let sky_cosine = saturate(dot(probe.direction, probe_sky.light.wi));
+        radiance += power_heuristic(probe_sky.light.solid_angle_pdf, sky_cosine / PI * probe_sky.continuation_probability)
+            * probe_sky.light.radiance * probe_sky.light.inverse_pdf * sky_cosine;
+    }
     ray_direction = sample_cosine_hemisphere(probe.direction, &rng);
     p_bounce = saturate(dot(probe.direction, ray_direction)) / PI;
     throughput = vec3(PI);
@@ -294,6 +302,22 @@ fn trace_sample(pixel: vec2u, sample_index: u32) -> vec3f {
 
                 let direct_lighting_brdf = evaluate_brdf(wo, direct_lighting.wi, ray_hit.world_normal, ray_hit.material);
                 radiance += mis_weight * throughput * direct_lighting.radiance * direct_lighting.inverse_pdf * direct_lighting_brdf;
+
+                // The sky is no entry of the light list: one direction drawn
+                // by the sky's brightness, weighted against the BRDF-sampled
+                // ray that can leave the scene in the same direction.
+@if(RAY_MATERIAL_FOOTPRINTS) {
+                let sky_light = sample_sky_light(ray_hit.world_position, ray_hit.geometric_world_normal, ray_hit.ray_cone.x, &rng);
+}
+@if(!RAY_MATERIAL_FOOTPRINTS) {
+                let sky_light = sample_sky_light(ray_hit.world_position, ray_hit.geometric_world_normal, 0.0, &rng);
+}
+                if sky_light.light.inverse_pdf > 0.0 {
+                    let sky_bounce_pdf = evaluate_brdf_pdf(wo, sky_light.light.wi, ray_hit.world_normal, ray_hit.material);
+                    radiance += power_heuristic(sky_light.light.solid_angle_pdf, sky_bounce_pdf * sky_light.continuation_probability)
+                        * throughput * sky_light.light.radiance * sky_light.light.inverse_pdf
+                        * evaluate_brdf(wo, sky_light.light.wi, ray_hit.world_normal, ray_hit.material);
+                }
             }
 
             // Sample new ray direction from the material BRDF for next bounce and apply BRDF
@@ -326,6 +350,18 @@ fn trace_sample(pixel: vec2u, sample_index: u32) -> vec3f {
                 }
                 radiance += exit_mis * throughput * carried * exit_light.radiance * exit_light.inverse_pdf
                     * evaluate_subsurface_exit(exit_light.wi, surface.world_normal, surface.material);
+@if(RAY_MATERIAL_FOOTPRINTS) {
+                let exit_sky = sample_sky_light(surface.world_position, surface.geometric_world_normal, ray_hit.ray_cone.x, &rng);
+}
+@if(!RAY_MATERIAL_FOOTPRINTS) {
+                let exit_sky = sample_sky_light(surface.world_position, surface.geometric_world_normal, 0.0, &rng);
+}
+                if exit_sky.light.inverse_pdf > 0.0 {
+                    radiance += power_heuristic(exit_sky.light.solid_angle_pdf,
+                            subsurface_exit_pdf(exit_sky.light.wi, surface.world_normal) * exit_sky.continuation_probability)
+                        * throughput * carried * exit_sky.light.radiance * exit_sky.light.inverse_pdf
+                        * evaluate_subsurface_exit(exit_sky.light.wi, surface.world_normal, surface.material);
+                }
                 next_bounce = sample_subsurface_exit(surface.world_normal, surface.material, &rng);
                 next_bounce.throughput *= carried;
                 scatter_position = surface.world_position;
@@ -354,10 +390,15 @@ fn trace_sample(pixel: vec2u, sample_index: u32) -> vec3f {
             }
             if !apply_russian_roulette(&throughput, scattering_bounces, survival_draw) { break; }
         } else {
-            // The ray left the scene: it sees the sky. The sky is not in the
-            // light list, so BRDF sampling is the only way to it and the
-            // contribution is taken whole (the camera ray draws the sky).
-            radiance += throughput * segment_transmission(medium, ray_origin, ray_direction, ray_max_distance()) * sample_sky(ray_direction);
+            // The ray left the scene: it sees the sky. A ray whose direction
+            // was sampled from a continuous lobe competes with the sky sample
+            // of the vertex that it left (`sample_sky_light`). A camera ray
+            // and a ray after a mirror reflection or a pass through solid
+            // glass have no such sample (`p_bounce` is 0) and take the sky
+            // whole.
+            var sky_weight = 1.0;
+            if p_bounce != 0.0 { sky_weight = power_heuristic(p_bounce, sky_table_pdf(ray_direction)); }
+            radiance += sky_weight * throughput * segment_transmission(medium, ray_origin, ray_direction, ray_max_distance()) * sample_sky(ray_direction);
             break;
         }
     }

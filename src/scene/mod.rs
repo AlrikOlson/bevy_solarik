@@ -35,6 +35,7 @@ pub use mesh::{MeshPreparationError, prepare_raytracing_mesh};
 #[cfg(feature = "graphics_debug")]
 mod memory_profile;
 mod ray_settings;
+mod sky_table;
 mod tlas;
 mod types;
 
@@ -44,12 +45,13 @@ pub(crate) use binder::{
 };
 pub use binder::{RaytracingSceneBindings, SolarikAlphaTesting, SolarikSkyLight};
 pub use ray_settings::SolarikRaySettings;
+pub(crate) use sky_table::SkyTable;
 pub use types::{RaytracingMesh3d, RaytracingShadowOnly};
 
 use bevy_app::{App, Plugin};
 use bevy_ecs::schedule::IntoScheduleConfigs;
 use bevy_render::{
-    ExtractSchedule, GpuResourceAppExt, Render, RenderApp, RenderSystems,
+    ExtractSchedule, GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems,
     extract_resource::ExtractResourcePlugin,
     mesh::{
         RenderMesh,
@@ -104,6 +106,8 @@ impl Plugin for RaytracingScenePlugin {
         load_shader_library!(app, "scene_hit.wesl");
         load_shader_library!(app, "raytracing_scene_bindings.wesl");
         load_shader_library!(app, "sampling.wesl");
+        load_shader_library!(app, "sky_table.wesl");
+        load_shader_library!(app, "sky_light.wesl");
 
         // The sky is optional; the resource exists so the binder can read it
         // (no image = no sky, upstream behaviour).
@@ -174,6 +178,7 @@ impl Plugin for RaytracingScenePlugin {
             .init_gpu_resource::<BlasManager>()
             .init_gpu_resource::<StandardMaterialAssets>()
             .insert_resource(RaytracingSceneBindings::new())
+            .add_systems(RenderStartup, sky_table::init)
             .add_systems(
                 ExtractSchedule,
                 (

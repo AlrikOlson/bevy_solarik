@@ -6,6 +6,7 @@ pub mod emitter_sides;
 pub mod kitchen;
 pub mod mirrors;
 pub mod shadow_edge;
+pub mod sky_disc;
 pub mod studio;
 pub mod subsurface;
 pub mod sun_fence;
@@ -70,6 +71,8 @@ pub enum Subject {
     LowBoard,
     /// One case of `emitter_sides::CASES`, by index.
     EmitterSides(usize),
+    /// One case of `sky_disc::CASES`, by index.
+    SkyDisc(usize),
 }
 
 /// A camera pose with its vertical field of view and near plane.
@@ -88,6 +91,7 @@ impl Subject {
             Self::PanelPair(_) => "panel-pair",
             Self::LowBoard => "low-board",
             Self::EmitterSides(case) => emitter_sides::CASES[case].name,
+            Self::SkyDisc(case) => sky_disc::CASES[case].name,
             Self::Arcade => "arcade",
             Self::Desk => "desk",
             Self::Vanity => "vanity",
@@ -159,6 +163,7 @@ impl Subject {
             ),
             Self::LowBoard => (Vec3::new(0.0, 0.9, 4.0), Vec3::new(0.0, 0.0, -0.1), 40.0),
             Self::EmitterSides(case) => emitter_sides::camera(case),
+            Self::SkyDisc(case) => sky_disc::camera(case),
             Self::Actor | Self::ActorBaked => actor::camera(),
             Self::Kitchen | Self::KitchenPanes | Self::KitchenCounter => kitchen::camera(0.0),
             Self::Desk => (Vec3::new(1.85, 1.55, 3.25), Vec3::new(0.0, 0.74, 0.0), 35.0),
@@ -303,6 +308,7 @@ pub fn setup(world: &mut World, subject: Subject) -> Result<usize> {
         Subject::PanelPair(index) => panel_pair(world, &PANEL_PAIR_CASES[index])?,
         Subject::LowBoard => low_board(world)?,
         Subject::EmitterSides(case) => emitter_sides::setup(world, case)?,
+        Subject::SkyDisc(case) => sky_disc::setup(world, case)?,
         Subject::Arcade => arcade::setup(world)?,
         Subject::Actor | Subject::ActorBaked => {
             actor::setup(world, (subject == Subject::ActorBaked).then_some(120))?

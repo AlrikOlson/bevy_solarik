@@ -1,5 +1,5 @@
 use super::prepare::PathtracerHistory;
-use crate::scene::RaytracingSceneBindings;
+use crate::scene::{RaytracingSceneBindings, SkyTable};
 use bevy_asset::{AssetServer, load_embedded_asset};
 use bevy_ecs::{prelude::*, resource::Resource, system::Commands};
 use bevy_render::{
@@ -10,7 +10,7 @@ use bevy_render::{
         ShaderStages, StorageTextureAccess, TextureFormat,
         binding_types::{texture_storage_2d, uniform_buffer},
     },
-    renderer::{RenderContext, RenderDevice, ViewQuery},
+    renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
     view::{ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms},
 };
 use bevy_utils::default;
@@ -54,9 +54,19 @@ pub fn init_pathtracer_pipelines(
         uniform_buffer::<ViewUniform>(true),
         uniform_buffer::<bevy_math::UVec4>(false),
     );
+    // The film, and the sampling table of the sky image (`sky_table.wesl`).
     let bind_group_layout = BindGroupLayoutDescriptor::new(
         "pathtracer_bind_group_layout",
-        &BindGroupLayoutEntries::sequential(ShaderStages::COMPUTE, film),
+        &BindGroupLayoutEntries::with_indices(
+            ShaderStages::COMPUTE,
+            (
+                (0, film.0),
+                (1, film.1),
+                (2, film.2),
+                (3, film.3),
+                (SkyTable::BINDING, SkyTable::layout_entry()),
+            ),
+        ),
     );
 
     let descriptor = ComputePipelineDescriptor {
@@ -85,16 +95,20 @@ pub fn init_pathtracer_pipelines(
         &descriptor,
         BindGroupLayoutDescriptor::new(
             "pathtracer_probe_bind_group_layout",
-            &BindGroupLayoutEntries::sequential(
+            &BindGroupLayoutEntries::with_indices(
                 ShaderStages::COMPUTE,
                 (
-                    film.0,
-                    film.1,
-                    film.2,
-                    film.3,
-                    bevy_render::render_resource::binding_types::storage_buffer_read_only_sized(
-                        false, None,
+                    (0, film.0),
+                    (1, film.1),
+                    (2, film.2),
+                    (3, film.3),
+                    (
+                        4,
+                        bevy_render::render_resource::binding_types::storage_buffer_read_only_sized(
+                            false, None,
+                        ),
                     ),
+                    (SkyTable::BINDING, SkyTable::layout_entry()),
                 ),
             ),
         ),
@@ -115,6 +129,8 @@ pub fn pathtracer(
     scene_bindings: Res<RaytracingSceneBindings>,
     view_uniforms: Res<ViewUniforms>,
     render_device: Res<RenderDevice>,
+    render_queue: Res<RenderQueue>,
+    mut sky_table: ResMut<SkyTable>,
     mut reports: Query<&mut crate::camera_status::ExtractedCameraStatus>,
     mut reset_stats: Local<(u32, u32)>,
     #[cfg(feature = "graphics_debug")] timestamps: Query<&crate::SolarikPassTimestamps>,
@@ -150,6 +166,18 @@ pub fn pathtracer(
 
     history.reset_pending |= history.fog_revision != scene_bindings.fog_revision;
     history.fog_revision = scene_bindings.fog_revision;
+    // A new estimate starts with a table of the present sky. Without the
+    // table this frame traces nothing.
+    if !sky_table.update(
+        &render_device,
+        &render_queue,
+        &pipeline_cache,
+        &scene_bindings,
+        ctx.command_encoder(),
+        history.reset_pending,
+    ) {
+        return;
+    }
     let film_layout = pipeline_cache.get_bind_group_layout(film_layout);
     let target = view_target.get_unsampled_color_attachment().view;
     let sampling = history.sampling_uniform().as_entire_binding();
@@ -157,18 +185,25 @@ pub fn pathtracer(
         Some(probes) => render_device.create_bind_group(
             "pathtracer_probe_bind_group",
             &film_layout,
-            &BindGroupEntries::sequential((
-                &history.view,
-                target,
-                view_uniforms_binding,
-                sampling,
-                probes.as_entire_binding(),
+            &BindGroupEntries::with_indices((
+                (0, &history.view),
+                (1, target),
+                (2, view_uniforms_binding),
+                (3, sampling),
+                (4, probes.as_entire_binding()),
+                (SkyTable::BINDING, sky_table.buffer().as_entire_binding()),
             )),
         ),
         None => render_device.create_bind_group(
             "pathtracer_bind_group",
             &film_layout,
-            &BindGroupEntries::sequential((&history.view, target, view_uniforms_binding, sampling)),
+            &BindGroupEntries::with_indices((
+                (0, &history.view),
+                (1, target),
+                (2, view_uniforms_binding),
+                (3, sampling),
+                (SkyTable::BINDING, sky_table.buffer().as_entire_binding()),
+            )),
         ),
     };
 

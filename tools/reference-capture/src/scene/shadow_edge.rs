@@ -72,6 +72,27 @@ pub fn camera(case: usize) -> (Vec3, Vec3, f32) {
 }
 
 pub fn setup(world: &mut World, case: usize) -> Result<()> {
+    floor_and_plate(world)?;
+    world.spawn((
+        SceneObject,
+        DirectionalLight {
+            color: Color::WHITE,
+            illuminance: SUN_LUX,
+            ..default()
+        },
+        SunDisk {
+            angular_size: CASES[case].sun_disk_rad,
+            ..default()
+        },
+        // Straight down; Z is perpendicular to the light direction.
+        Transform::IDENTITY.looking_to(-Vec3::Y, Vec3::Z),
+    ));
+    Ok(())
+}
+
+/// The floor, 2 m x 2 m with its top at y = 0, and the black plate, 1.5 m x
+/// 2 m at y = `PLATE_HEIGHT_M`, which covers x from -1.5 m to 0.
+pub(super) fn floor_and_plate(world: &mut World) -> Result<()> {
     let floor = ray_mesh(world, Cuboid::new(2.0, 0.01, 2.0).into())?;
     let floor_material = world
         .resource_mut::<Assets<StandardMaterial>>()
@@ -105,20 +126,6 @@ pub fn setup(world: &mut World, case: usize) -> Result<()> {
         RaytracingMesh3d(plate),
         MeshMaterial3d(black),
         Transform::from_xyz(-0.75, PLATE_HEIGHT_M, 0.0),
-    ));
-    world.spawn((
-        SceneObject,
-        DirectionalLight {
-            color: Color::WHITE,
-            illuminance: SUN_LUX,
-            ..default()
-        },
-        SunDisk {
-            angular_size: CASES[case].sun_disk_rad,
-            ..default()
-        },
-        // Straight down; Z is perpendicular to the light direction.
-        Transform::IDENTITY.looking_to(-Vec3::Y, Vec3::Z),
     ));
     Ok(())
 }

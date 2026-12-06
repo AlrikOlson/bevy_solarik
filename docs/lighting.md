@@ -49,6 +49,8 @@ fn set_sky(commands: &mut Commands, cubemap: Handle<Image>) {
 
 Edits to the cubemap reach each realtime camera on its next render. The cameras share the sky’s sampling table and keep their own lighting histories. [Two-camera sky edit](sky-sampling.md#edit-the-light-while-two-cameras-are-running).
 
+A cubemap of 16-bit floats holds radiance up to 65,504. The sun in a photographed sky can be brighter: the brightest pixel of the `house` benchmark map has 174,123. Divide such an image by its largest value / 65,504 and set `intensity` to the same factor. The sky lookup multiplies the image by `intensity`, so the renderers read the original radiance. The benchmark importer does this. [Radiance above 65,504](sky-sampling.md#sample-the-sky-in-the-reference-path-tracer).
+
 For an outdoor scene with a moving sun, the optional atmosphere can generate this cubemap. Its visible sun disk and the direct light are supplied separately. [Atmosphere setup](atmosphere.md#application-setup) · [Sky importance sampling](sky-sampling.md).
 
 ## Choose what a ray sees
@@ -72,7 +74,7 @@ Other renderers, read from their source code on 2026-12-06: pbrt-v4 and Mitsuba 
 
 By default a realtime camera with a perspective projection shares lighting rays in square cells 1 to 4 pixels wide: in each frame one pixel of a cell traces lighting rays and the other pixels of the cell copy the lighting of the nearest traced pixel. A cell is 4 pixels wide at 1920 × 1080 with a vertical field of view of up to 49.3°. `SolarikLightingRate::EveryPixel` on the camera traces lighting rays for every pixel. [Cell widths, images and frame times](showcase.md#lighting-rays-per-pixel).
 
-The first realtime indirect bounce mixes a sky direction with a cosine-weighted surface direction. Sampling a direction below the surface counts as a zero. The world cache and specular paths read the sky after a miss. [Sky sampling measurements](sky-sampling.md).
+The first realtime indirect bounce mixes a sky direction with a cosine-weighted surface direction. Sampling a direction below the surface counts as a zero. The world cache and specular paths read the sky after a miss. The reference path tracer draws a sky direction by the sky's brightness at every point where a path scatters. [Sky sampling measurements](sky-sampling.md).
 
 The world cache stores the indirect diffuse light of the realtime renderer in cells of 0.15 m and more. Before each update a cell moves its stored point to the surface point of one of the lookups that reached it, so the update samples light on a surface inside the cell. A GPU test compares the stored irradiance of the cells with irradiance that the reference path tracer measures at the same points, in seven benchmark scenes. On 2026-12-06 the cells of the six interiors hold 0.898 to 0.998 of the path-traced light, where they held 0.756 to 1.023 before that rule, and the test names four causes of the remaining difference. [World cache audit](world-cache-audit.md).
 

@@ -706,10 +706,25 @@ fn latlong(width: usize, height: usize, pixels: &[Vec3], direction: Vec3) -> Vec
         .lerp(at(x0, y0 + 1.0).lerp(at(x0 + 1.0, y0 + 1.0), fx), fy)
 }
 
-/// The sky light of `environment`, and the number of map pixels with a
-/// channel above 65,504, which the cube texture stores as 65,504.
-fn environment(world: &mut World, environment: &Environment) -> Result<usize> {
-    let mut clamped = 0;
+/// The factor by which an environment map is divided before it is stored in
+/// a cube image of 16-bit floats, whose largest value is 65,504: the map's
+/// largest finite channel divided by 65,504, and 1 when no channel is above
+/// 65,504. The sky light's intensity is multiplied by the same factor, so the
+/// renderer's sky lookup returns the map's own values.
+fn storage_divisor(pixels: &[Vec3]) -> f32 {
+    let largest = pixels
+        .iter()
+        .map(|pixel| pixel.max_element())
+        .filter(|channel| channel.is_finite())
+        .fold(0.0, f32::max);
+    (largest / half::f16::MAX.to_f32()).max(1.0)
+}
+
+/// Inserts the sky light of `environment`. Returns the factor by which the
+/// map was divided for storage (`storage_divisor`), which is 1 for a map
+/// without a channel above 65,504 and for a constant environment.
+fn environment(world: &mut World, environment: &Environment) -> Result<f32> {
+    let mut divisor = 1.0;
     let (image, intensity) = match environment {
         Environment::Constant(radiance) => (cubemap(4, |_| *radiance), 1.0),
         Environment::Map {
@@ -718,17 +733,14 @@ fn environment(world: &mut World, environment: &Environment) -> Result<usize> {
             scale,
         } => {
             let (width, height, pixels) = read_environment(path)?;
-            clamped = pixels
-                .iter()
-                .filter(|pixel| pixel.max_element() > half::f16::MAX.to_f32())
-                .count();
+            divisor = storage_divisor(&pixels);
             let to_local = Mat3::from_mat4(*to_world).inverse();
             let size = (width / 4).clamp(64, 1024) as u32;
             (
                 cubemap(size, |direction| {
-                    latlong(width, height, &pixels, (to_local * direction).normalize())
+                    latlong(width, height, &pixels, (to_local * direction).normalize()) / divisor
                 }),
-                *scale,
+                *scale * divisor,
             )
         }
     };
@@ -737,7 +749,7 @@ fn environment(world: &mut World, environment: &Environment) -> Result<usize> {
         image: Some(image),
         intensity,
     });
-    Ok(clamped)
+    Ok(divisor)
 }
 
 /// Whether `SOLARIK_BENCHMARK_DIFFUSE` is set. Then every material without
@@ -809,10 +821,11 @@ pub fn setup(world: &mut World, index: usize) -> Result<Vec<String>> {
         ));
     }
     if let Some(sky) = &scene.environment {
-        let clamped = environment(loader.world, sky)?;
-        if clamped > 0 {
+        let divisor = environment(loader.world, sky)?;
+        if divisor > 1.0 {
             loader.note(format!(
-                "{clamped} environment map pixels above 65,504 are stored as 65,504"
+                "the environment map's largest value is {:.0}, above the 65,504 of a 16-bit float: the sky cube stores the map divided by {divisor:.3} and the sky light's intensity is multiplied by {divisor:.3}",
+                divisor * half::f16::MAX.to_f32()
             ));
         }
     }
@@ -838,6 +851,32 @@ mod tests {
             );
         }
         assert_eq!(index("glass-of-water"), Some(0));
+    }
+
+    #[test]
+    fn an_environment_map_above_the_half_float_range_is_divided_for_storage() {
+        // The largest value of the `house` map.
+        let pixels = [Vec3::new(174_122.0, 1.0, 0.0), Vec3::splat(0.25)];
+        let divisor = storage_divisor(&pixels);
+        assert!((divisor - 174_122.0 / 65_504.0).abs() < 1e-6, "{divisor}");
+        // The stored value times the divisor is the map's value within the
+        // precision of a 16-bit float, 1 part in 2,048.
+        for pixel in pixels {
+            let cube = cubemap(1, |_| pixel / divisor);
+            let bytes = cube.data.as_ref().expect("the cube image holds data");
+            for (channel, expected) in pixel.to_array().into_iter().enumerate() {
+                let stored =
+                    half::f16::from_le_bytes([bytes[2 * channel], bytes[2 * channel + 1]]).to_f32();
+                assert!(
+                    (stored * divisor - expected).abs() <= expected / 2048.0,
+                    "channel {channel}: {stored} x {divisor} is not {expected}"
+                );
+            }
+        }
+        // A map inside the range is stored as it is; a channel that is not
+        // finite does not set the divisor.
+        assert_eq!(storage_divisor(&[Vec3::new(65_504.0, 2.0, 0.5)]), 1.0);
+        assert_eq!(storage_divisor(&[Vec3::new(f32::INFINITY, 2.0, 0.5)]), 1.0);
     }
 
     #[test]

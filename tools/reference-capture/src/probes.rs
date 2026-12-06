@@ -17,7 +17,10 @@
 //!   cells of the emitter, and 0 behind the emitter's face that does not emit;
 //! - under a sky of radiance 1 in every direction, pi;
 //! - under a sun of 10 lux straight above, 10 in the sun and 0 in the shadow
-//!   of a black plate.
+//!   of a black plate;
+//! - under a sky image that holds one disc, the sum of radiance x cos(angle at
+//!   the probe) x solid angle over the image's texels, and 0 where the plate
+//!   hides a disc of 1.5 degrees half-angle on a black background.
 use super::*;
 use bevy::math::DVec3;
 use bevy_solarik::pathtracer::{PathtracerProbes, PathtracerSamplesPerFrame, Probe, film_probes};
@@ -301,6 +304,67 @@ fn irradiance_probes_measure_the_sun() -> Result<()> {
             shadowed.max_element() == 0.0,
             "{name}: the probe under the plate measures {shadowed}"
         );
+    }
+    Ok(())
+}
+
+/// Under a sky image that holds one disc, an irradiance probe that faces up
+/// measures the sum over the image's texels within 2%, as the mean of 64
+/// probes of 4,096 paths.
+///
+/// Case 0 is a disc of 1.5 degrees half-angle on a black background, which a
+/// cosine-distributed ray meets with a probability of 0.05%. Each single
+/// probe of 4,096 paths must be within 10% of the sum, and a floor point from
+/// which the plate hides the disc must measure 0. Case 1 is a cap of 25
+/// degrees half-angle on a background of radiance 0.25, which
+/// cosine-distributed rays alone measure within the same limits.
+#[test]
+#[ignore = "needs a GPU with ray queries; traces 4,096 paths at up to 128 probes per case"]
+fn irradiance_probes_measure_a_disc_in_a_sky_image() -> Result<()> {
+    use scene::sky_disc::{ABOVE, CASES, LIT, SHADOWED};
+    for (index, case) in CASES.iter().enumerate() {
+        let mut game = Renderer::new(&[Mode::Reference])?;
+        let run = game.start_probes(Subject::SkyDisc(index))?;
+        let expected = case.irradiance(DVec3::Y);
+        // On a black background the plate changes nothing at the lit floor
+        // point. With a background the probe stands above the plate.
+        let point = if case.background == 0.0 { LIT } else { ABOVE };
+        let mut probes = vec![Probe::irradiance(point, Vec3::Y); COPIES];
+        if case.background == 0.0 {
+            probes.extend(vec![Probe::irradiance(SHADOWED, Vec3::Y); COPIES]);
+        }
+        let values = game.probe(&run, &probes, PATHS)?;
+        let lit = mean(&values[..COPIES]);
+        let (lowest, highest) = values[..COPIES]
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(low, high), value| {
+                (low.min(value.min_element()), high.max(value.max_element()))
+            });
+        eprintln!(
+            "{}: sum over the texels {expected:.5}, mean of {COPIES} probes {lit:.5}, single probes {lowest:.5} to {highest:.5}",
+            case.name
+        );
+        for channel in lit.to_array() {
+            assert!(
+                (channel / expected - 1.0).abs() < 0.02,
+                "{}: the probes measure {channel}; the texels sum to {expected}",
+                case.name
+            );
+        }
+        assert!(
+            f64::from(lowest) > 0.9 * expected && f64::from(highest) < 1.1 * expected,
+            "{}: single probes measure {lowest} to {highest}; the texels sum to {expected}",
+            case.name
+        );
+        if case.background == 0.0 {
+            let shadowed = mean(&values[COPIES..]);
+            eprintln!("{}: probes under the plate {shadowed:.5}", case.name);
+            assert!(
+                shadowed.max_element() == 0.0,
+                "{}: the probes under the plate measure {shadowed}",
+                case.name
+            );
+        }
     }
     Ok(())
 }
