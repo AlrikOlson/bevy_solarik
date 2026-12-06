@@ -740,6 +740,16 @@ fn environment(world: &mut World, environment: &Environment) -> Result<usize> {
     Ok(clamped)
 }
 
+/// Whether `SOLARIK_BENCHMARK_DIFFUSE` is set. Then every material without
+/// specular transmission is imported as a diffuse reflector of its base
+/// colour: reflectance 0, metallic 0, roughness 1. A conductor's base colour
+/// is its reflectance at normal incidence. This variant of a scene has no
+/// specular reflection on opaque surfaces, so a diagnostic can compare both
+/// renderers on diffuse transport alone (`cache_audit.rs`).
+pub fn diffuse_variant() -> bool {
+    std::env::var_os("SOLARIK_BENCHMARK_DIFFUSE").is_some()
+}
+
 /// Spawns the scene's shapes and its environment. Returns the notes of the
 /// reader and of the material mapping.
 pub fn setup(world: &mut World, index: usize) -> Result<Vec<String>> {
@@ -751,6 +761,12 @@ pub fn setup(world: &mut World, index: usize) -> Result<Vec<String>> {
     };
     if is_mirrored(&scene) {
         loader.note("the camera matrix mirrors the image; the mirror is dropped".into());
+    }
+    if diffuse_variant() {
+        loader.note(
+            "SOLARIK_BENCHMARK_DIFFUSE: every material without specular transmission is a diffuse reflector of its base colour"
+                .into(),
+        );
     }
     if !scene.lights.is_empty() {
         loader.note("point and directional emitters are skipped".into());
@@ -764,10 +780,15 @@ pub fn setup(world: &mut World, index: usize) -> Result<Vec<String>> {
         let material = match materials.get(&key) {
             Some(handle) => handle.clone(),
             None => {
-                let Some(material) = loader.material(&shape.surface, shape.emission)? else {
+                let Some(mut material) = loader.material(&shape.surface, shape.emission)? else {
                     loader.note(format!("shape {:?} with a null BSDF is skipped", shape.id));
                     continue;
                 };
+                if diffuse_variant() && material.specular_transmission == 0.0 {
+                    material.reflectance = 0.0;
+                    material.metallic = 0.0;
+                    material.perceptual_roughness = 1.0;
+                }
                 let handle = loader
                     .world
                     .resource_mut::<Assets<StandardMaterial>>()

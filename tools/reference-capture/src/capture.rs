@@ -58,6 +58,12 @@ mod caustics_tests;
 #[path = "benchmark_tests.rs"]
 mod benchmark_tests;
 #[cfg(test)]
+#[path = "cache_audit.rs"]
+mod cache_audit;
+#[cfg(test)]
+#[path = "cache_table.rs"]
+mod cache_table;
+#[cfg(test)]
 #[path = "caustic_bench_tests.rs"]
 mod caustic_bench_tests;
 #[cfg(test)]
@@ -72,6 +78,9 @@ mod emitter_sides_tests;
 #[cfg(test)]
 #[path = "kitchen_sun.rs"]
 mod kitchen_sun;
+#[cfg(test)]
+#[path = "probes.rs"]
+mod probes;
 #[cfg(test)]
 #[path = "shader_compile_tests.rs"]
 mod shader_compile_tests;

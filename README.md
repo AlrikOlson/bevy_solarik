@@ -205,6 +205,8 @@ If a prop is missing from a reflection, pass its mesh to `prepare_raytracing_mes
 | A camera turns toward a bright window | [Exposure and optical scatter](docs/camera-optics.md) |
 | You need the actual light level at a pixel | [Scene-linear capture](docs/reference-capture.md) · [Lantern measurements](docs/aperture-lights.md) |
 | You need to compare Solarik with another renderer on standard scenes | [CC0 benchmark scenes](docs/benchmark-scenes.md) |
+| Indirect light in a room is darker or brighter than in the path-traced image | [World cache audit](docs/world-cache-audit.md) |
+| You need the path-traced irradiance at a point of a scene | [Probes of the path tracer](docs/world-cache-audit.md#measure-the-light-at-a-point) |
 
 [Recreate the guide screenshots with the bundled capture example](docs/readme-captures.md#recreate-the-guide-screenshots).
 

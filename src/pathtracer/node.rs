@@ -20,6 +20,25 @@ use bevy_utils::default;
 pub struct PathtracerPipelines {
     bind_group_layout: BindGroupLayoutDescriptor,
     pipeline: CachedComputePipelineId,
+    #[cfg(feature = "graphics_debug")]
+    probes: super::probes::ProbePipeline,
+}
+
+impl PathtracerPipelines {
+    /// The pipeline of a view and the layout of its film bind group. A view
+    /// with a probe list uses the pipeline that reads the list.
+    fn of_view(
+        &self,
+        cache: &PipelineCache,
+        has_probes: bool,
+    ) -> (CachedComputePipelineId, &BindGroupLayoutDescriptor) {
+        #[cfg(feature = "graphics_debug")]
+        if has_probes {
+            return (self.probes.id(cache), &self.probes.layout);
+        }
+        let _ = (cache, has_probes);
+        (self.pipeline, &self.bind_group_layout)
+    }
 }
 
 /// Initializes the pathtracer pipelines at render startup.
@@ -29,20 +48,18 @@ pub fn init_pathtracer_pipelines(
     scene_bindings: Res<RaytracingSceneBindings>,
     asset_server: Res<AssetServer>,
 ) {
+    let film = (
+        texture_storage_2d(TextureFormat::Rgba32Float, StorageTextureAccess::ReadWrite),
+        texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
+        uniform_buffer::<ViewUniform>(true),
+        uniform_buffer::<bevy_math::UVec4>(false),
+    );
     let bind_group_layout = BindGroupLayoutDescriptor::new(
         "pathtracer_bind_group_layout",
-        &BindGroupLayoutEntries::sequential(
-            ShaderStages::COMPUTE,
-            (
-                texture_storage_2d(TextureFormat::Rgba32Float, StorageTextureAccess::ReadWrite),
-                texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
-                uniform_buffer::<ViewUniform>(true),
-                uniform_buffer::<bevy_math::UVec4>(false),
-            ),
-        ),
+        &BindGroupLayoutEntries::sequential(ShaderStages::COMPUTE, film),
     );
 
-    let pipeline = pipeline_cache.queue_compute_pipeline(ComputePipelineDescriptor {
+    let descriptor = ComputePipelineDescriptor {
         label: Some("pathtracer_pipeline".into()),
         layout: vec![
             scene_bindings.bind_group_layout.clone(),
@@ -62,11 +79,32 @@ pub fn init_pathtracer_pipelines(
             defs
         },
         ..default()
-    });
+    };
+    #[cfg(feature = "graphics_debug")]
+    let probes = super::probes::ProbePipeline::new(
+        &descriptor,
+        BindGroupLayoutDescriptor::new(
+            "pathtracer_probe_bind_group_layout",
+            &BindGroupLayoutEntries::sequential(
+                ShaderStages::COMPUTE,
+                (
+                    film.0,
+                    film.1,
+                    film.2,
+                    film.3,
+                    bevy_render::render_resource::binding_types::storage_buffer_read_only_sized(
+                        false, None,
+                    ),
+                ),
+            ),
+        ),
+    );
 
     commands.insert_resource(PathtracerPipelines {
         bind_group_layout,
-        pipeline,
+        pipeline: pipeline_cache.queue_compute_pipeline(descriptor),
+        #[cfg(feature = "graphics_debug")]
+        probes,
     });
 }
 
@@ -96,10 +134,12 @@ pub fn pathtracer(
         return;
     };
 
+    let (pipeline_id, film_layout) =
+        pathtracer_pipelines.of_view(&pipeline_cache, history.probe_buffer().is_some());
     let (Some(pipeline), Some(scene_bind_group), Some(view_uniforms_binding)) = (
         crate::camera_status::pipeline(
             &pipeline_cache,
-            pathtracer_pipelines.pipeline,
+            pipeline_id,
             report.as_deref_mut().and_then(|s| s.reference_mut()),
         ),
         &scene_bindings.bind_group,
@@ -110,16 +150,27 @@ pub fn pathtracer(
 
     history.reset_pending |= history.fog_revision != scene_bindings.fog_revision;
     history.fog_revision = scene_bindings.fog_revision;
-    let bind_group = render_device.create_bind_group(
-        "pathtracer_bind_group",
-        &pipeline_cache.get_bind_group_layout(&pathtracer_pipelines.bind_group_layout),
-        &BindGroupEntries::sequential((
-            &history.view,
-            view_target.get_unsampled_color_attachment().view,
-            view_uniforms_binding,
-            history.sampling_uniform().as_entire_binding(),
-        )),
-    );
+    let film_layout = pipeline_cache.get_bind_group_layout(film_layout);
+    let target = view_target.get_unsampled_color_attachment().view;
+    let sampling = history.sampling_uniform().as_entire_binding();
+    let bind_group = match history.probe_buffer() {
+        Some(probes) => render_device.create_bind_group(
+            "pathtracer_probe_bind_group",
+            &film_layout,
+            &BindGroupEntries::sequential((
+                &history.view,
+                target,
+                view_uniforms_binding,
+                sampling,
+                probes.as_entire_binding(),
+            )),
+        ),
+        None => render_device.create_bind_group(
+            "pathtracer_bind_group",
+            &film_layout,
+            &BindGroupEntries::sequential((&history.view, target, view_uniforms_binding, sampling)),
+        ),
+    };
 
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();

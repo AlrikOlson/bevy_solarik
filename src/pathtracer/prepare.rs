@@ -38,6 +38,8 @@ pub struct PathtracerHistory {
     batch: u32,
     #[cfg(feature = "graphics_debug")]
     pub(super) samples: u32,
+    #[cfg(feature = "graphics_debug")]
+    probes: Option<super::probes::ProbeList>,
     pub(super) reset_pending: bool,
     pub(super) fog_revision: u64,
     camera: CameraState,
@@ -46,6 +48,41 @@ pub struct PathtracerHistory {
 impl PathtracerHistory {
     pub(super) fn sampling_uniform(&self) -> &Buffer {
         &self.modes[usize::from(self.reset_pending)]
+    }
+
+    /// The probe list that the film's paths start from, when the camera has one.
+    pub(super) fn probe_buffer(&self) -> Option<&Buffer> {
+        #[cfg(feature = "graphics_debug")]
+        {
+            self.probes.as_ref().map(|list| &list.buffer)
+        }
+        #[cfg(not(feature = "graphics_debug"))]
+        {
+            None
+        }
+    }
+
+    #[cfg(feature = "graphics_debug")]
+    pub(super) fn probe_source(&self) -> Option<alloc::sync::Arc<[super::Probe]>> {
+        self.probes.as_ref().map(super::probes::ProbeList::source)
+    }
+
+    /// Adopts the camera's probe list. A new list, or the removal of the
+    /// list, restarts the film.
+    #[cfg(feature = "graphics_debug")]
+    fn set_probes(&mut self, device: &RenderDevice, probes: Option<&super::PathtracerProbes>) {
+        let probes = probes.filter(|probes| !probes.0.is_empty());
+        let unchanged = match (&self.probes, probes) {
+            (Some(list), Some(probes)) => list.holds(probes),
+            (None, None) => true,
+            _ => false,
+        };
+        if unchanged {
+            return;
+        }
+        self.probes = probes.map(|probes| super::probes::ProbeList::new(device, probes));
+        self.reset_pending = true;
+        self.samples = 0;
     }
 
     /// Consume a pending reset only when a sample is actually recorded.
@@ -74,6 +111,7 @@ pub fn prepare_pathtracer_history(
         Option<&PathtracerSamplesPerFrame>,
         Option<&mut PathtracerHistory>,
     )>,
+    #[cfg(feature = "graphics_debug")] probes: Query<&super::PathtracerProbes>,
     device: Res<RenderDevice>,
     mut commands: Commands,
 ) {
@@ -106,6 +144,8 @@ pub fn prepare_pathtracer_history(
                 history.batch = batch;
                 history.modes = sampling_buffers(&device, seed, batch);
             }
+            #[cfg(feature = "graphics_debug")]
+            history.set_probes(&device, probes.get(entity).ok());
             continue;
         }
 
@@ -123,18 +163,27 @@ pub fn prepare_pathtracer_history(
             },
             view_formats: &[],
         });
-        commands.entity(entity).insert(PathtracerHistory {
+        let history = PathtracerHistory {
             seed,
             modes: sampling_buffers(&device, seed, batch),
             batch,
             #[cfg(feature = "graphics_debug")]
             samples: 0,
+            #[cfg(feature = "graphics_debug")]
+            probes: None,
             view: texture.create_view(&Default::default()),
             size,
             camera: state,
             reset_pending: true,
             fog_revision: 0,
-        });
+        };
+        #[cfg(feature = "graphics_debug")]
+        let history = {
+            let mut history = history;
+            history.set_probes(&device, probes.get(entity).ok());
+            history
+        };
+        commands.entity(entity).insert(history);
     }
 }
 

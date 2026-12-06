@@ -40,6 +40,10 @@ import bevy_solarik::scene::raytracing_scene_bindings::ray_max_distance;
 import bevy_solarik::scene::thin_glass::thin_glass_weights;
 import bevy_solarik::scene::thin_glass::sample_thin_glass;
 import bevy_solarik::scene::thin_glass::offset_thin_glass_ray;
+@if(PATH_PROBES) import bevy_pbr::render::utils::sample_cosine_hemisphere;
+@if(PATH_PROBES) import bevy_render::maths::PI;
+@if(PATH_PROBES) import bevy_solarik::scene::raytracing_scene_bindings::trace_ray;
+@if(PATH_PROBES) import bevy_solarik::scene::scene_hit::scene_hit_is_triangle;
 @if((SUBSURFACE_TRANSPORT)) import bevy_solarik::scene::subsurface::subsurface_walk;
 @if((SUBSURFACE_TRANSPORT)) import bevy_solarik::scene::brdf::{view_facing_normal, evaluate_subsurface_exit, sample_subsurface_exit, subsurface_exit_pdf};
 
@@ -53,6 +57,25 @@ enable wgpu_ray_query;
 @group(1) @binding(1) var view_output: texture_storage_2d<rgba16float, write>;
 @group(1) @binding(2) var<uniform> view: View;
 @group(1) @binding(3) var<uniform> sampling: vec4u; // restart, seed offset, sample count, reserved
+
+// A probe replaces a camera pixel (`PathtracerProbes`): the film texel with
+// the probe's index holds its result. For `PROBE_IRRADIANCE`, `position` is a
+// point of a surface with unit normal `direction`. For the other kinds,
+// `position` is the origin of a ray along unit `direction`, and the result
+// describes the first surface on that ray.
+struct Probe {
+    position: vec3f,
+    kind: u32,
+    direction: vec3f,
+    unused: f32,
+}
+@if(PATH_PROBES) @group(1) @binding(4) var<storage, read> probes: array<Probe>;
+const PROBE_IRRADIANCE: u32 = 0u;
+const PROBE_HIT_POSITION: u32 = 1u;
+const PROBE_HIT_NORMAL: u32 = 2u;
+const PROBE_HIT_COLOUR: u32 = 3u;
+// Each channel of a hit position when the ray meets no surface (`Probe::MISS`).
+const PROBE_MISS: f32 = 1.0e30;
 
 var<workgroup> eye_medium: vec4f;
 
@@ -91,6 +114,17 @@ fn trace_sample(pixel: vec2u, sample_index: u32) -> vec3f {
     var rng = pixel_index + frame_index;
     forest_set_seed(vec2u(pixel_index,frame_index));
 
+@if(PATH_PROBES) {
+    if pixel_index >= arrayLength(&probes) { return vec3(0.0); }
+    let probe = probes[pixel_index];
+    if probe.kind != PROBE_IRRADIANCE { return probe_first_surface(probe); }
+    // The first ray leaves the probe's surface as a ray leaves a real surface.
+    var ray_origin = probe.position + probe.direction * RAY_T_MIN;
+    var ray_direction = probe.direction;
+    let orthographic = false;
+    var ray_t_min = RAY_T_MIN;
+}
+@if(!PATH_PROBES) {
     // Jitter inside the pixel so a still camera can resolve edges across samples.
     let pixel_center = vec2<f32>(pixel) + 0.5;
     let jitter = rand_vec2f(&rng) - 0.5;
@@ -108,8 +142,13 @@ fn trace_sample(pixel: vec2u, sample_index: u32) -> vec3f {
         ray_origin = near - ray_direction * (dot(near - view.world_position, forward) / dot(ray_direction, forward));
     }
     var ray_t_min = 0.0;
-@if(RAY_MATERIAL_FOOTPRINTS) {
+}
+@if(RAY_MATERIAL_FOOTPRINTS && !PATH_PROBES) {
     var cone = primary_ray_cone(view.clip_from_view, view.viewport.zw, 0.0);
+}
+@if(RAY_MATERIAL_FOOTPRINTS && PATH_PROBES) {
+    // A probe has no pixel footprint: its paths read every texture at the finest level.
+    var cone = vec2f(0.0);
 }
 
     var radiance = vec3(0.0);
@@ -121,6 +160,25 @@ fn trace_sample(pixel: vec2u, sample_index: u32) -> vec3f {
     var glass_interactions = 0u;
     var scattering_bounces = 0u;
     var analytic_owned = false;
+@if(PATH_PROBES) {
+    // Irradiance at the probe: one light sample and one cosine-distributed
+    // ray, weighted against each other as at a diffuse surface hit in the loop
+    // below. A cosine-distributed ray that returns radiance L adds irradiance
+    // pi L, so the path starts with throughput pi.
+    previous_scatter_position = probe.position;
+    medium = medium_at(ray_origin);
+    let probe_light = sample_random_light_transmitted(probe.position, probe.direction, probe.direction, &rng);
+    let light_cosine = saturate(dot(probe.direction, probe_light.light.wi));
+    var light_weight = 1.0;
+    if probe_light.light.brdf_rays_can_hit {
+        light_weight = power_heuristic(probe_light.light.solid_angle_pdf,
+            light_cosine / PI * probe_light.continuation_probability);
+    }
+    radiance = light_weight * probe_light.light.radiance * probe_light.light.inverse_pdf * light_cosine;
+    ray_direction = sample_cosine_hemisphere(probe.direction, &rng);
+    p_bounce = saturate(dot(probe.direction, ray_direction)) / PI;
+    throughput = vec3(PI);
+}
     loop {
 @if(RAY_MATERIAL_FOOTPRINTS) {
         let ray = trace_glass_ray_filtered(ray_origin, ray_direction, ray_t_min, ray_max_distance(), cone);
@@ -305,6 +363,28 @@ fn trace_sample(pixel: vec2u, sample_index: u32) -> vec3f {
     }
 
     return radiance;
+}
+
+// The first surface on a probe's ray, as the realtime renderer's indirect rays
+// find it: glass does not stop the ray. `Probe::hit` documents the results.
+@if(PATH_PROBES)
+fn probe_first_surface(probe: Probe) -> vec3f {
+    let ray = trace_ray(probe.position, probe.direction, 0.0, ray_max_distance(), RAY_FLAG_NONE);
+    if scene_hit_is_miss(ray) {
+        if probe.kind == PROBE_HIT_POSITION { return vec3(PROBE_MISS); }
+        if probe.kind == PROBE_HIT_NORMAL || probe.kind == PROBE_HIT_COLOUR { return vec3(0.0); }
+        return vec3(0.0, 0.0, -1.0);
+    }
+    let hit = resolve_ray_hit_full(ray);
+    if probe.kind == PROBE_HIT_POSITION { return hit.world_position; }
+    if probe.kind == PROBE_HIT_NORMAL { return hit.geometric_world_normal; }
+    if probe.kind == PROBE_HIT_COLOUR { return hit.material.base_color; }
+    var flags = 0.0;
+    if any(hit.material.emissive != vec3(0.0)) { flags += 1.0; }
+    if scene_hit_is_triangle(ray) && !ray.triangle.front_face {
+        flags += select(2.0, 4.0, hit.material.double_sided);
+    }
+    return vec3(flags, hit.material.diffuse_transmission, ray.t);
 }
 
 // Diagnostic only: little-endian RGB bytes, decoded to linear for an sRGB

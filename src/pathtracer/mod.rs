@@ -1,6 +1,11 @@
 mod extract;
 mod node;
 mod prepare;
+#[cfg(feature = "graphics_debug")]
+mod probes;
+
+#[cfg(feature = "graphics_debug")]
+pub use probes::{PathtracerProbes, Probe};
 
 /// Borrow the retained scene-linear RGBA32F film and the number of submitted
 /// samples for this render-world view. Alpha stores the GPU's per-pixel count.
@@ -11,6 +16,19 @@ pub fn reference_film(
 ) -> Option<(&bevy_render::render_resource::TextureView, u32)> {
     let history = world.get::<prepare::PathtracerHistory>(view)?;
     Some((&history.view, history.samples))
+}
+
+/// The probe list whose results the film of this render-world view holds, or
+/// `None` when the film holds the camera's image. `reference_film` reports 0
+/// samples from the frame that adopts a new list until the film has restarted.
+#[cfg(feature = "graphics_debug")]
+pub fn film_probes(
+    world: &bevy_ecs::world::World,
+    view: bevy_ecs::entity::Entity,
+) -> Option<alloc::sync::Arc<[Probe]>> {
+    world
+        .get::<prepare::PathtracerHistory>(view)?
+        .probe_source()
 }
 
 #[cfg(test)]
@@ -50,6 +68,8 @@ impl Plugin for PathtracingPlugin {
             ExtractComponentPlugin::<Pathtracer>::default(),
             ExtractComponentPlugin::<PathtracerSamplesPerFrame>::default(),
         ));
+        #[cfg(feature = "graphics_debug")]
+        app.add_plugins(ExtractComponentPlugin::<PathtracerProbes>::default());
     }
 
     fn finish(&self, app: &mut App) {

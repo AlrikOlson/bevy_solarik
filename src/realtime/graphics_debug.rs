@@ -136,6 +136,38 @@ pub fn last_shading_dispatch(world: &World, view: bevy_ecs::entity::Entity) -> O
         .last_shading_dispatch()
 }
 
+/// Byte layout of the buffer that [`cache_pool`] returns.
+///
+/// The buffer starts with `slots` checksum words (u32, 0 marks an empty slot),
+/// followed at `life_offset` by `slots` life words: the low 8 bits count the
+/// frames that the cell lives without another lookup, the other 24 bits are
+/// the index of the cell's record, 0 marks a slot without a record and
+/// `u32::MAX` a slot that waits for one. Three u32 counters stand at
+/// `counters_offset`: records in use, slots that wait for a record, and
+/// lookups since the cache was created whose searched slots all held other
+/// cells. Records of `record_bytes` start at `records_offset`. A record holds,
+/// in order: the stored point (3 f32), the render frame of its last update
+/// (u32, 0 before the first), the stored normal (3 f32), the support radius
+/// (f32), the irradiance (3 f32), the number of averaged updates (f32), the
+/// luminance change (f32), two u32 of the record lists, and the record's slot
+/// (u32).
+#[derive(Debug, Clone, Copy)]
+pub struct CacheLayout {
+    pub slots: u64,
+    pub life_offset: u64,
+    pub counters_offset: u64,
+    pub records_offset: u64,
+    pub record_bytes: u64,
+}
+
+pub const CACHE_LAYOUT: CacheLayout = CacheLayout {
+    slots: super::world_cache::WORLD_CACHE_SIZE,
+    life_offset: super::world_cache::WORLD_CACHE_SIZE * 4,
+    counters_offset: super::world_cache::PRESSURE_OFFSET,
+    records_offset: super::world_cache::RECORDS_OFFSET,
+    record_bytes: super::world_cache::RECORD_BYTES,
+};
+
 /// The view's hash pool, byte offset of its three u32 counters, and resident record capacity.
 pub fn cache_pool(world: &World, view: bevy_ecs::entity::Entity) -> Option<(Buffer, u64, u32)> {
     let view = world.get::<super::prepare::SolarikLightingResources>(view)?;
