@@ -77,7 +77,9 @@ fn gpixel_resolve(gpixel: vec4<u32>, depth: f32, pixel_id: vec2<u32>, view_size:
     // The subsurface pass replaces the diffuse light of a marked pixel. Until
     // the ray scene publishes a subsurface material, the pixel stays diffuse.
     let subsurface = subsurface_gpixel(gpixel) && scene_has_subsurface();
-    let material = ResolvedMaterial(base_color, emissive, reflectance, perceptual_roughness, roughness, metallic, transmission, vec4(0.0), gaussian_weight, (gpixel.a & 0x10000000u) != 0u, subsurface);
+    // The rasteriser wrote the emission of the face that this pixel shows, so
+    // the material's double_sided setting is not needed here.
+    let material = ResolvedMaterial(base_color, emissive, reflectance, perceptual_roughness, roughness, metallic, transmission, vec4(0.0), gaussian_weight, (gpixel.a & 0x10000000u) != 0u, subsurface, false);
 
     return ResolvedGPixel(world_position, world_normal, material);
 }

@@ -590,6 +590,10 @@ impl PrepassPipeline {
         if mesh_key.contains(MeshPipelineKey::VISIBILITY_RANGE_DITHER) {
             shader_defs.push("VISIBILITY_RANGE_DITHER".into());
         }
+        // Solarik: see the same definition in `render/mesh.rs`.
+        if mesh_key.contains(MeshPipelineKey::INVERT_CULLING) {
+            shader_defs.push("INVERT_CULLING".into());
+        }
         if mesh_key.intersects(
             MeshPipelineKey::NORMAL_PREPASS
                 | MeshPipelineKey::MOTION_VECTOR_PREPASS

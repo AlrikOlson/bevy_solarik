@@ -78,7 +78,7 @@ fn mirror_visibility(@builtin(global_invocation_id) id: vec3u) {
         if (material.flags & (MATERIAL_FLAG_SOLID_DIELECTRIC | MATERIAL_FLAG_ALPHA_BLEND | MATERIAL_FLAG_DIFFUSE_BLEND)) != 0u { return; }
         cone = advance_ray_cone(cone, ray.t);
         let hit = resolve_ray_hit_filtered(ray, wi, cone);
-        light += weight * emitted_radiance(hit.material, -wi);
+        light += weight * emitted_radiance(hit, -wi);
         if is_mirror(hit.material) {
             path = append_mirror(path, ray, hit);
             if path.identity == 0u { return; }

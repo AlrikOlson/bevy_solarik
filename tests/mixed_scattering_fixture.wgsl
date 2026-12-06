@@ -132,7 +132,7 @@ fn resolve_ray_hit_full(ray: Intersection) -> ResolvedRayHitFull {
     hit.material.lommel = ray.kind == 3u; // Black, absorbing emitter.
     return hit;
 }
-fn emitted_radiance(m: ResolvedMaterial, wo: vec3f) -> vec3f { return m.emissive; }
+fn emitted_radiance(hit: ResolvedRayHitFull, wo: vec3f) -> vec3f { return hit.material.emissive; }
 fn sample_sky(wi: vec3f) -> vec3f {
     if cache_probe && control.padding.y != 2u {
         // Rotating this azimuthal sky by pi changes a tilted mirror from two to zero.

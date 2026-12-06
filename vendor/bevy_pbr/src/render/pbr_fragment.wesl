@@ -326,6 +326,19 @@ pbr_input.material.uv_transform = uv_transform;
             @else
             emissive = vec4<f32>(emissive.rgb * textureSampleBias(texture, sampler_, coords, bias.mip_bias).rgb, emissive.a);
         }
+        // Solarik: a single-sided material emits from its front face only, the
+        // face that back-face culling keeps. Drawn without culling, its back
+        // face shows no emission, as in Solarik's ray-traced passes
+        // (`emits_toward` in raytracing_scene_bindings.wesl). A view with
+        // inverted culling mirrors the scene, so it shows front faces as
+        // back-facing fragments.
+@if(INVERT_CULLING)
+        let shows_front_face = !is_front;
+@else
+        let shows_front_face = is_front;
+        if !double_sided && !shows_front_face {
+            emissive = vec4<f32>(vec3<f32>(0.0), emissive.a);
+        }
         pbr_input.material.emissive = emissive;
 
         // metallic and perceptual roughness

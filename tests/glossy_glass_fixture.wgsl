@@ -9,7 +9,7 @@ fn scene_hit_material(ray: Ray) -> RawMaterial {
 fn scene_hit_alpha(ray: Ray, resolved: ResolvedRayHitFull) -> f32 { return config[0].a; }
 
 // These synthetic scenes use ordinary, nondirectional emission.
-fn emitted_radiance(m: Material, outgoing: vec3f) -> vec3f { return m.emissive; }
+fn emitted_radiance(hit: ResolvedRayHitFull, outgoing: vec3f) -> vec3f { return hit.material.emissive; }
 struct Material { base_color: vec3f, emissive: vec3f, roughness: f32, metallic: f32, reflectance: f32, diffuse_transmission: f32, lommel: bool }
 struct ResolvedGPixel { world_position: vec3f, world_normal: vec3f, material: Material }
 struct ResolvedRayHitFull { world_position: vec3f, world_normal: vec3f, geometric_world_normal: vec3f, material: Material, uv: vec2f }

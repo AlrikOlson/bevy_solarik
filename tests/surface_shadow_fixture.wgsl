@@ -5,7 +5,7 @@ fn scene_hit_is_miss(ray: Ray) -> bool { return ray.kind == 0u; }
 fn scene_hit_material(ray: Ray) -> RawMaterial { return materials[material_ids[ray.instance_custom_data]]; }
 fn scene_hit_alpha(ray: Ray, resolved: ResolvedRayHitFull) -> f32 { return resolve_material_alpha(scene_hit_material(ray), resolved.uv); }
 // These synthetic scenes use ordinary, nondirectional emission.
-fn emitted_radiance(m: Material, outgoing: vec3f) -> vec3f { return m.emissive; }
+fn emitted_radiance(hit: ResolvedRayHitFull, outgoing: vec3f) -> vec3f { return hit.material.emissive; }
 struct Material { base_color:vec3<f32>, roughness:f32, metallic:f32, reflectance:f32, emissive:vec3<f32> }
 struct ResolvedRayHitFull { world_position:vec3<f32>, world_normal:vec3<f32>, geometric_world_normal:vec3<f32>, material:Material, uv:vec2<f32> }
 struct RawMaterial { flags:u32 }

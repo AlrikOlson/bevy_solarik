@@ -8,7 +8,7 @@ import bevy_solarik::scene::solid_boundary::{medium_at, SolidBoundary, solid_bou
 import bevy_solarik::scene::sampling::analytic_light_radiance;
 import bevy_pbr::render::utils::{rand_f, rand_u};
 import bevy_solarik::scene::path_roulette::apply_russian_roulette;
-import bevy_solarik::scene::raytracing_scene_bindings::{constant_absorber, sky_light};
+import bevy_solarik::scene::raytracing_scene_bindings::{constant_absorber, constant_emitter_radiance, sky_light};
 import bevy_solarik::scene::dielectric::{medium_transmission, medium_key};
 import bevy_solarik::scene::raytracing_scene_bindings::{MATERIAL_FLAG_SOLID_DIELECTRIC, sample_sky};
 import bevy_solarik::filtered_canopy_scene::forest_set_seed;
@@ -315,7 +315,7 @@ fn follow_interfaces(pixel_id: vec2u, initial_origin: vec3f, initial_direction: 
                 (*endpoint).receiver.outgoing = -direction;
                 (*endpoint).receiver.slope = 1.0;
 }
-                return vec4(radiance + transmission * material.emissive, has_glass);
+                return vec4(radiance + transmission * constant_emitter_radiance(ray, material, -direction), has_glass);
             }
 @if(RAY_MATERIAL_FOOTPRINTS) {
             let hidden = resolve_ray_hit_filtered(ray, direction, cone);
@@ -325,9 +325,9 @@ fn follow_interfaces(pixel_id: vec2u, initial_origin: vec3f, initial_direction: 
 }
             if !follows_raster {
                 if has_zero_scattering(hidden.material) {
-                    return vec4(radiance + transmission * emitted_radiance(hidden.material, -direction), has_glass);
+                    return vec4(radiance + transmission * emitted_radiance(hidden, -direction), has_glass);
                 }
-                let emitted = emitted_radiance(hidden.material, -direction);
+                let emitted = emitted_radiance(hidden, -direction);
 @if(DEFER_OPTICAL_LIGHTING) {
                 // The lighting pass resolves this same triangle and incident ray.
                 (*endpoint).receiver = optical_receiver(ray, hidden, -direction, medium, chain, path_length);
@@ -446,7 +446,7 @@ fn follow_interfaces(pixel_id: vec2u, initial_origin: vec3f, initial_direction: 
             continue;
         }
         let weights = thin_glass_weights(-direction, hit.geometric_world_normal, hit.material.base_color, alpha, hit.material.reflectance);
-        radiance += transmission * alpha * emitted_radiance(hit.material, -direction);
+        radiance += transmission * alpha * emitted_radiance(hit, -direction);
         if weights.a > 0.0 {
             let wi = reflect(direction, hit.geometric_world_normal);
             let normal = faceForward(hit.geometric_world_normal, direction, hit.geometric_world_normal);

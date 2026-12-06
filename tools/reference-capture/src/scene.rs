@@ -2,6 +2,7 @@ pub mod actor;
 pub mod arcade;
 pub mod benchmark;
 pub mod caustic_bench;
+pub mod emitter_sides;
 pub mod kitchen;
 pub mod mirrors;
 pub mod shadow_edge;
@@ -67,6 +68,8 @@ pub enum Subject {
     /// A board `LOW_BOARD_GAP` above a floor under a uniform sky; the camera
     /// sees the floor under the board.
     LowBoard,
+    /// One case of `emitter_sides::CASES`, by index.
+    EmitterSides(usize),
 }
 
 /// A camera pose with its vertical field of view and near plane.
@@ -84,6 +87,7 @@ impl Subject {
             Self::GlossyFloor(_) => "glossy-floor",
             Self::PanelPair(_) => "panel-pair",
             Self::LowBoard => "low-board",
+            Self::EmitterSides(case) => emitter_sides::CASES[case].name,
             Self::Arcade => "arcade",
             Self::Desk => "desk",
             Self::Vanity => "vanity",
@@ -154,6 +158,7 @@ impl Subject {
                 PANEL_PAIR_CASES[index].fov_degrees,
             ),
             Self::LowBoard => (Vec3::new(0.0, 0.9, 4.0), Vec3::new(0.0, 0.0, -0.1), 40.0),
+            Self::EmitterSides(case) => emitter_sides::camera(case),
             Self::Actor | Self::ActorBaked => actor::camera(),
             Self::Kitchen | Self::KitchenPanes | Self::KitchenCounter => kitchen::camera(0.0),
             Self::Desk => (Vec3::new(1.85, 1.55, 3.25), Vec3::new(0.0, 0.74, 0.0), 35.0),
@@ -297,6 +302,7 @@ pub fn setup(world: &mut World, subject: Subject) -> Result<usize> {
         Subject::GlossyFloor(_) => glossy_floor(world)?,
         Subject::PanelPair(index) => panel_pair(world, &PANEL_PAIR_CASES[index])?,
         Subject::LowBoard => low_board(world)?,
+        Subject::EmitterSides(case) => emitter_sides::setup(world, case)?,
         Subject::Arcade => arcade::setup(world)?,
         Subject::Actor | Subject::ActorBaked => {
             actor::setup(world, (subject == Subject::ActorBaked).then_some(120))?

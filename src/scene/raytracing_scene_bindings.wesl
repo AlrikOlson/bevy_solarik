@@ -503,10 +503,35 @@ struct ResolvedMaterial {
     lommel: bool,
     // The diffuse share enters the material and leaves from other points.
     subsurface: bool,
+    // The material's double_sided setting: both faces emit (`emits_toward`).
+    double_sided: bool,
 }
 
-fn emitted_radiance(material: ResolvedMaterial, outgoing: vec3<f32>) -> vec3<f32> {
-    return material.emissive * collimated_weight(material.emission_cone, outgoing);
+// Whether a surface emits toward `outgoing`, a direction that points away from
+// it. A surface emits from its front face: the face whose vertices run
+// counter-clockwise in world space, which is the face the rasteriser draws
+// under back-face culling. `face_normal` is that face's normal, of any
+// length. A double-sided material emits from both faces. Light sampling, its
+// probability density and every emitter hit use this one test.
+fn emits_toward(double_sided: bool, face_normal: vec3f, outgoing: vec3f) -> bool {
+    return double_sided || dot(face_normal, outgoing) > 0.0;
+}
+
+// Radiance that the surface at `hit` emits toward `outgoing`.
+fn emitted_radiance(hit: ResolvedRayHitFull, outgoing: vec3<f32>) -> vec3<f32> {
+    if !emits_toward(hit.material.double_sided, hit.triangle_world_normal, outgoing) { return vec3f(0.0); }
+    return hit.material.emissive * collimated_weight(hit.material.emission_cone, outgoing);
+}
+
+// Radiance that a constant emitter (`constant_absorber`) emits toward
+// `outgoing` at triangle hit `ray_hit`. It reads the triangle's three
+// positions and no other vertex data.
+fn constant_emitter_radiance(ray_hit: SceneHit, material: Material, outgoing: vec3f) -> vec3f {
+    if all(material.emissive == vec3f(0.0)) || (material.flags & MATERIAL_FLAG_DOUBLE_SIDED) != 0u {
+        return material.emissive;
+    }
+    let face = triangle_world_face_normal(ray_hit.triangle.slot, ray_hit.triangle.primitive);
+    return select(vec3f(0.0), material.emissive, dot(face, outgoing) > 0.0);
 }
 
 struct ResolvedRayHitFull {
@@ -558,6 +583,7 @@ fn resolve_material_filtered(material: Material, uv: vec2f, uv_width: vec2f) -> 
 }
 
     m.reflectance = material.reflectance;
+    m.double_sided = (material.flags & MATERIAL_FLAG_DOUBLE_SIDED) != 0u;
     m.lommel = (material.flags & 32u) != 0u;
     // Only estimators that run the walk drop the entry point's diffuse lobe.
     // Every other estimator shades a subsurface material as Standard diffuse.
@@ -677,6 +703,19 @@ fn triangle_face_normal(g: InstanceGeometryIds, primitive: u32) -> vec3f {
     let words = &vertex_buffers[g.vertex_buffer_id].words;
     let a = (*words)[offsets.x].xyz;
     return cross((*words)[offsets.y].xyz - a, (*words)[offsets.z].xyz - a);
+}
+
+// World-space normal, of any length, of the face of triangle `primitive` of
+// instance `slot` whose vertices run counter-clockwise in world space. It has
+// the direction of `ResolvedRayHitFull.triangle_world_normal`.
+fn triangle_world_face_normal(slot: u32, primitive: u32) -> vec3f {
+    let transform = transforms[slot];
+    let linear = mat3x3f(transform[0].xyz, transform[1].xyz, transform[2].xyz);
+    let g = geometry_ids[slot];
+    let offsets = triangle_vertex_words(g, primitive);
+    let words = &vertex_buffers[g.vertex_buffer_id].words;
+    let a = (*words)[offsets.x].xyz;
+    return cross(linear * ((*words)[offsets.y].xyz - a), linear * ((*words)[offsets.z].xyz - a));
 }
 
 fn load_vertices(instance_geometry_ids: InstanceGeometryIds, triangle_id: u32) -> array<Vertex, 3> {

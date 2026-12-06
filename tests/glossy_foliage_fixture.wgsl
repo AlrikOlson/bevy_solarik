@@ -5,7 +5,7 @@ fn scene_hit_material(ray: Ray) -> RawMaterial { return materials[material_ids[r
 fn scene_hit_alpha(ray: Ray, resolved: ResolvedRayHitFull) -> f32 { return resolve_material_alpha(scene_hit_material(ray), resolved.uv); }
 // Synthetic intersections and light I/O; transport, diffuse BSDF and PDFs are production WGSL.
 // These synthetic scenes use ordinary, nondirectional emission.
-fn emitted_radiance(m: ResolvedMaterial, outgoing: vec3f) -> vec3f { return m.emissive; }
+fn emitted_radiance(hit: ResolvedRayHitFull, outgoing: vec3f) -> vec3f { return hit.material.emissive; }
 const PI: f32 = 3.141592653589793;
 const RAY_T_MIN: f32 = 0.001;
 fn ray_max_distance() -> f32 { return 1.0e30; }

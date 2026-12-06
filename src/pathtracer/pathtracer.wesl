@@ -181,7 +181,7 @@ fn trace_sample(pixel: vec2u, sample_index: u32) -> vec3f {
                 if p_bounce != 0.0 {
                     emission_weight = power_heuristic(p_bounce, random_emissive_light_solid_angle_pdf(ray_hit, previous_scatter_position));
                 }
-                radiance += emission_weight * throughput * alpha * emitted_radiance(ray_hit.material, wo);
+                radiance += emission_weight * throughput * alpha * emitted_radiance(ray_hit, wo);
                 // Geometric normal avoids normal maps bending transmission or
                 // reflecting a ray through the wrong side of a thin interface.
                 let weights = thin_glass_weights(wo, ray_hit.geometric_world_normal,
@@ -212,7 +212,7 @@ fn trace_sample(pixel: vec2u, sample_index: u32) -> vec3f {
                 let p_light = random_emissive_light_solid_angle_pdf(ray_hit, previous_scatter_position);
                 mis_weight = power_heuristic(p_bounce, p_light);
             }
-            radiance += mis_weight * throughput * emitted_radiance(ray_hit.material, wo);
+            radiance += mis_weight * throughput * emitted_radiance(ray_hit, wo);
 
             if has_zero_scattering(ray_hit.material) { break; }
 

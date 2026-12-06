@@ -405,8 +405,13 @@ impl Loader<'_> {
         surface: &Surface,
         emission: Option<Vec3>,
     ) -> Result<Option<StandardMaterial>> {
+        // A Mitsuba or Tungsten area emitter emits from the face on its
+        // normal's side only, also under a two-sided BSDF. A Solarik material
+        // emits from both faces when it is double-sided, so an emitter is
+        // imported single-sided: its front face emits and reflects, and its
+        // back face does neither.
         let mut material = StandardMaterial {
-            double_sided: surface.two_sided,
+            double_sided: surface.two_sided && emission.is_none(),
             ..default()
         };
         if surface.two_sided {
@@ -518,6 +523,18 @@ impl Loader<'_> {
         }
         if let Some(radiance) = emission {
             material.emissive = LinearRgba::rgb(radiance.x, radiance.y, radiance.z);
+            let colour = LinearRgba::from(material.base_color);
+            let reflects = material.base_color_texture.is_some()
+                || colour.red > 0.0
+                || colour.green > 0.0
+                || colour.blue > 0.0;
+            if surface.two_sided && reflects {
+                self.note(
+                    "an emitter with a two-sided BSDF that reflects light is imported single-sided: \
+                     its back face reflects no light, where Mitsuba's reflects"
+                        .into(),
+                );
+            }
         }
         Ok(Some(material))
     }

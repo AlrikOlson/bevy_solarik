@@ -2,7 +2,7 @@ import bevy_pbr::render::utils::rand_range_u;
 import bevy_render::utils::{octahedral_encode, octahedral_decode};
 import bevy_solarik::realtime::realtime_bindings::{constants, light_tile_samples, light_tile_resolved_samples};
 import bevy_solarik::scene::sampling::{generate_random_light_sample, connect_light_sample, ResolvedLightSample, TransmittedLightContribution,
-    LIGHT_SAMPLE_DIRECTIONAL, LIGHT_SAMPLE_EMISSIVE_MESH, LIGHT_SAMPLE_LOCAL};
+    LIGHT_SAMPLE_DIRECTIONAL, LIGHT_SAMPLE_EMISSIVE_MESH, LIGHT_SAMPLE_LOCAL, LIGHT_SAMPLE_TWO_SIDED_MESH};
 
 enable wgpu_ray_query;
 
@@ -28,7 +28,10 @@ fn presample_light_tiles(@builtin(workgroup_id) group: vec3u, @builtin(local_inv
     if !directional {
         normal = min(pack2x16unorm(octahedral_encode(proposal.world_normal)), 0xfffffffeu);
     }
-    let shaped = proposal.world_position.w == LIGHT_SAMPLE_LOCAL || proposal.range == -2.0;
+    // The third row holds what a plain triangle sample does not have: a cone,
+    // a range, or a kind other than LIGHT_SAMPLE_EMISSIVE_MESH.
+    let shaped = proposal.world_position.w == LIGHT_SAMPLE_LOCAL
+        || proposal.world_position.w == LIGHT_SAMPLE_TWO_SIDED_MESH || proposal.range == -2.0;
     let density = select(proposal.inverse_pdf, -proposal.inverse_pdf, shaped);
     textureStore(proposal_output, at, vec4u(bitcast<vec3u>(proposal.world_position.xyz), normal));
     textureStore(proposal_output, at + vec2u(0u, 1u), bitcast<vec4u>(vec4f(proposal.radiance, density)));

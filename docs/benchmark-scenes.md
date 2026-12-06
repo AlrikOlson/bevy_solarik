@@ -48,7 +48,7 @@ All 19 scenes are licensed CC0-1.0. `Subject::Benchmark(index)` in `solarik-refe
 - **Camera.** The perspective sensor's `to_world` matrix, field of view, `fov_axis` and near clip plane are used. Mitsuba's camera looks along its local +z axis with +x to the left of the image. The importer converts the field of view to Bevy's vertical field of view for the film's aspect ratio.
 - **Shapes.** OBJ meshes, `rectangle` ([-1, 1]² facing +z), `cube` ([-1, 1]³), `sphere` and `disk` are read. Each shape's transform is baked into its vertices, and normals are transformed by the inverse transpose. A transform that mirrors the shape, or `flip_normals`, reverses the triangle winding. `face_normals` produces flat normals. An OBJ without normals gets smooth normals.
 - **Texture coordinates.** The OBJ v coordinate is replaced by 1 - v, as Mitsuba's `flip_tex_coords` default does. `bitmap` textures (PNG, JPEG, EXR) and `checkerboard` textures are read with their `to_uv` transforms.
-- **Lights.** An `area` emitter becomes the shape material's emissive radiance. Mitsuba and Tungsten emit from the front face only. Solarik's reference path tracer also counts the emission when a ray hits the back face, and its light sampling uses the front face only; see [emission from back faces](#emission-from-back-faces). An `envmap` (EXR, PFM or Radiance HDR) is resampled into a cubemap for `SolarikSkyLight`. Each cubemap face has a quarter of the map's width in texels, clamped to 64–1,024. The cube texture holds 16-bit floats, so radiance above 65,504 is stored as 65,504 and the importer notes the number of affected pixels. In the realtime renderer the camera's background is a Bevy `Skybox` of the same cubemap. A `constant` emitter becomes a uniform sky. Point, directional and `sunsky` emitters are skipped.
+- **Lights.** An `area` emitter becomes the shape material's emissive radiance. Mitsuba and Tungsten emit from the front face of the shape only, also under a `twosided` BSDF. Solarik emits from the front face of a single-sided material and from both faces of a double-sided one, so the importer makes every emitting shape single-sided; see [emission from back faces](#emission-from-back-faces). An `envmap` (EXR, PFM or Radiance HDR) is resampled into a cubemap for `SolarikSkyLight`. Each cubemap face has a quarter of the map's width in texels, clamped to 64–1,024. The cube texture holds 16-bit floats, so radiance above 65,504 is stored as 65,504 and the importer notes the number of affected pixels. In the realtime renderer the camera's background is a Bevy `Skybox` of the same cubemap. A `constant` emitter becomes a uniform sky. Point, directional and `sunsky` emitters are skipped.
 - **Named elements.** A `<ref>` can name a BSDF, texture or medium at any depth of the file. A shape that refers to an unknown id is an error.
 
 ### BSDF mapping
@@ -60,7 +60,7 @@ All 19 scenes are licensed CC0-1.0. `Subject::Benchmark(index)` in `solarik-refe
 | `plastic`, `roughplastic` | `base_color` = diffuse reflectance. `reflectance` = √(F0 / 0.16), with F0 = ((n − 1)/(n + 1))², capped at 1. `perceptual_roughness` = √alpha. | Mitsuba's plastic includes internal reflection between the coating and the diffuse base. Solarik adds a specular lobe to a diffuse lobe. Not yet measured. |
 | `dielectric`, `roughdielectric` | `specular_transmission` = 1, `thickness` = 1 (solid transport), `ior` = interior index / exterior index, `cull_mode` = none | Solarik takes an absolute index for the volume inside each closed mesh. A relative index below 1, such as an air bubble inside ice, becomes air of index 1. |
 | `thindielectric` | Thin glass: `specular_transmission` = 1, `thickness` = 0, `AlphaMode::Blend`, double-sided | None measured. |
-| `twosided` | `double_sided` = true, `cull_mode` = none | None. |
+| `twosided` | `double_sided` = true, `cull_mode` = none. A shape that emits light stays single-sided, with `cull_mode` = none. | The back face of an emitting shape reflects no light. Only the 2 emitters of `veach-bidir` have a `twosided` BSDF that reflects light (50%). |
 | `mask` with an opacity bitmap | The opacity map is stored in the base colour texture's alpha channel, with `AlphaMode::Mask(0.5)` | Opacity between 0 and 1 is rounded to 0 or 1. |
 | `mask` with a constant opacity | `AlphaMode::Blend` with the opacity as the base colour's alpha: the share 1 − opacity of the light passes straight through | None measured. |
 | `bumpmap` | Skipped | The surface renders without its bump detail. |
@@ -92,27 +92,27 @@ The `survey` test renders every scene of the manifest at half of Tungsten's film
 
 The realtime images use the default [lighting rate](showcase.md#lighting-rays-per-pixel), in which the pixels of a square cell share one set of lighting rays. At the survey's image sizes the cells are 4 pixels wide in `water-caustic`, `volumetric-caustic` and `cornell-box`; 3 pixels in `glass-of-water`, `veach-mis`, `material-testball`, `teapot`, `teapot-full`, `car2` and `house`; 2 pixels in `veach-bidir` and `lamp`; and 1 pixel in `veach-ajar`, `bathroom`, `bedroom`, `car` and `spaceship`.
 
-Measured on 2026-12-05 on an Apple M5 Max:
+Measured on 2026-12-06 on an Apple M5 Max:
 
 | Scene | Size | Reference / Tungsten | Tiles within 5% | Within 10% | Worst tile | Realtime / reference | Tiles within 10% | Worst tile | Deviation, median tile | Deviation, highest tile | Frame ms |
 |---|---|---:|---:|---:|---|---:|---:|---|---:|---|---:|
-| `glass-of-water` | 640 x 360 | 1.080 | 32 of 64 | 45 | (5, 7) 1.57 | 0.996 | 64 of 64 | (0, 5) 1.09 | 16.5% | (6, 6) 225.5% | 36.3 |
-| `water-caustic` | 512 x 512 | 1.869 | 1 of 64 | 2 | (6, 5) 0.03 | 0.413 | 1 of 50 | (3, 3) 0.00 | 7.3% | (4, 2) 27.6% | 3.9 |
-| `volumetric-caustic` | 512 x 512 | 2.985 | 0 of 64 | 0 | (2, 7) 11.35 | 0.278 | 2 of 64 | (3, 0) 0.01 | 1.8% | (0, 7) 6.7% | 4.8 |
-| `cornell-box` | 512 x 512 | 1.183 | 0 of 63 | 40 | (4, 0) 1.28 | 0.820 | 6 of 63 | (2, 0) 0.70 | 2.4% | (5, 7) 9.5% | 3.2 |
-| `veach-mis` | 640 x 360 | 1.039 | 17 of 59 | 27 | (6, 6) 1.68 | 0.993 | 62 of 62 | (0, 7) 0.91 | 1.7% | (2, 3) 255.6% | 3.3 |
-| `veach-bidir` | 512 x 512 | 1.173 | 0 of 64 | 0 | (4, 4) 1.54 | 0.737 | 2 of 64 | (5, 4) 0.36 | 4.1% | (4, 4) 190.1% | 5.7 |
-| `veach-ajar` | 640 x 360 | 2.076 | 0 of 64 | 0 | (2, 7) 8.95 | 0.557 | 0 of 64 | (0, 6) 0.32 | 13.5% | (4, 5) 163.1% | 7.1 |
-| `material-testball` | 640 x 360 | 1.262 | 0 of 64 | 3 | (3, 4) 7.58 | 0.956 | 13 of 64 | (6, 7) 1.66 | 1.9% | (5, 5) 15.7% | 2.5 |
-| `teapot` | 640 x 360 | 1.079 | 9 of 64 | 13 | (7, 7) 0.43 | 0.941 | 22 of 64 | (7, 7) 2.25 | 1.7% | (3, 6) 19.4% | 2.9 |
-| `teapot-full` | 640 x 360 | 1.063 | 7 of 64 | 12 | (3, 4) 3.49 | 0.907 | 15 of 64 | (1, 7) 0.38 | 2.9% | (2, 3) 104.0% | 5.9 |
-| `bathroom` | 512 x 512 | 1.021 | 19 of 52 | 26 | (3, 5) 1.91 | 0.944 | 34 of 55 | (7, 1) 1.26 | 9.9% | (7, 2) 169.4% | 11.7 |
-| `bedroom` | 640 x 360 | 1.035 | 18 of 60 | 34 | (1, 6) 2.09 | 0.955 | 33 of 61 | (0, 5) 0.70 | 10.7% | (3, 0) 58.6% | 29.4 |
-| `lamp` | 512 x 512 | 1.038 | 15 of 64 | 31 | (0, 2) 0.66 | 0.973 | 61 of 64 | (2, 2) 0.76 | 2.6% | (4, 1) 34.6% | 8.4 |
-| `car` | 640 x 360 | 1.087 | 37 of 64 | 47 | (1, 5) 1.79 | 0.958 | 59 of 64 | (1, 5) 0.58 | 19.3% | (1, 5) 161.4% | 9.5 |
-| `car2` | 640 x 360 | 0.715 | 0 of 64 | 1 | (6, 2) 0.63 | 0.963 | 52 of 64 | (1, 5) 0.81 | 1.5% | (4, 5) 160.7% | 8.0 |
-| `house` | 640 x 360 | 1.237 | 0 of 64 | 2 | (0, 6) 0.21 | 0.966 | 39 of 64 | (5, 6) 0.57 | 9.5% | (2, 6) 80.1% | 7.7 |
-| `spaceship` | 640 x 360 | 1.005 | 62 of 64 | 63 | (6, 3) 1.26 | 0.995 | 63 of 64 | (6, 3) 0.81 | 1.0% | (3, 4) 112.2% | 7.5 |
+| `glass-of-water` | 640 x 360 | 1.080 | 32 of 64 | 45 | (5, 7) 1.57 | 0.995 | 64 of 64 | (0, 5) 1.09 | 16.5% | (6, 6) 225.3% | 36.1 |
+| `water-caustic` | 512 x 512 | 1.114 | 2 of 64 | 3 | (6, 5) 0.03 | 0.692 | 2 of 39 | (3, 3) 0.00 | 7.2% | (4, 2) 27.6% | 3.3 |
+| `volumetric-caustic` | 512 x 512 | 1.744 | 2 of 64 | 2 | (3, 0) 7.31 | 0.475 | 30 of 64 | (3, 0) 0.01 | 1.8% | (0, 7) 6.5% | 4.0 |
+| `cornell-box` | 512 x 512 | 1.001 | 63 of 63 | 63 | (1, 5) 1.00 | 0.969 | 49 of 63 | (3, 6) 0.82 | 2.5% | (5, 7) 9.2% | 2.3 |
+| `veach-mis` | 640 x 360 | 1.039 | 17 of 59 | 27 | (6, 6) 1.68 | 0.993 | 62 of 62 | (0, 7) 0.91 | 1.8% | (2, 3) 255.6% | 2.5 |
+| `veach-bidir` | 512 x 512 | 1.027 | 29 of 64 | 52 | (4, 4) 1.26 | 0.828 | 6 of 64 | (5, 4) 0.44 | 4.2% | (4, 5) 117.7% | 5.2 |
+| `veach-ajar` | 640 x 360 | 1.757 | 0 of 64 | 0 | (2, 7) 7.65 | 0.657 | 2 of 64 | (0, 6) 0.37 | 13.6% | (4, 5) 154.8% | 6.9 |
+| `material-testball` | 640 x 360 | 1.262 | 0 of 64 | 3 | (3, 4) 7.58 | 0.956 | 14 of 64 | (6, 5) 1.66 | 1.9% | (5, 5) 15.5% | 2.4 |
+| `teapot` | 640 x 360 | 1.079 | 9 of 64 | 13 | (7, 7) 0.43 | 0.942 | 23 of 64 | (7, 7) 2.25 | 1.8% | (5, 4) 19.1% | 2.9 |
+| `teapot-full` | 640 x 360 | 1.063 | 7 of 64 | 12 | (3, 4) 3.49 | 0.907 | 15 of 64 | (1, 7) 0.38 | 2.9% | (2, 3) 104.0% | 5.7 |
+| `bathroom` | 512 x 512 | 1.021 | 19 of 52 | 26 | (3, 5) 1.91 | 0.942 | 32 of 55 | (1, 7) 0.80 | 10.5% | (7, 2) 166.6% | 11.1 |
+| `bedroom` | 640 x 360 | 1.035 | 18 of 60 | 35 | (1, 6) 2.09 | 0.955 | 33 of 61 | (0, 5) 0.70 | 10.4% | (3, 0) 58.4% | 27.9 |
+| `lamp` | 512 x 512 | 1.037 | 15 of 64 | 32 | (0, 2) 0.66 | 0.974 | 61 of 64 | (2, 2) 0.76 | 2.6% | (4, 1) 34.5% | 7.4 |
+| `car` | 640 x 360 | 1.087 | 37 of 64 | 47 | (1, 5) 1.79 | 0.958 | 59 of 64 | (1, 5) 0.58 | 19.3% | (1, 5) 161.4% | 8.5 |
+| `car2` | 640 x 360 | 0.715 | 0 of 64 | 1 | (6, 2) 0.63 | 0.963 | 52 of 64 | (1, 5) 0.81 | 1.5% | (4, 5) 161.1% | 7.1 |
+| `house` | 640 x 360 | 1.237 | 0 of 64 | 2 | (0, 6) 0.21 | 0.958 | 39 of 64 | (3, 6) 0.50 | 4.7% | (4, 6) 83.2% | 6.8 |
+| `spaceship` | 640 x 360 | 1.004 | 62 of 64 | 63 | (6, 3) 1.26 | 0.996 | 63 of 64 | (6, 3) 0.81 | 1.0% | (3, 4) 112.1% | 6.3 |
 
 `hair-curl` and `furball` hold only hair curves, which the importer does not read.
 
@@ -125,46 +125,49 @@ The realtime image of an interior gets brighter for about 300 frames after the s
 
 | Scene | Realtime / reference | Tiles within 10% | Worst tile | Deviation, median tile | Deviation, highest tile | Frame ms |
 |---|---:|---:|---|---:|---|---:|
-| `bathroom` | 0.960 | 37 of 55 | (3, 1) 1.67 | 6.9% | (7, 2) 157.2% | 12.4 |
-| `bedroom` | 0.975 | 57 of 61 | (0, 5) 0.84 | 6.7% | (3, 0) 53.9% | 28.7 |
-| `car` | 0.960 | 59 of 64 | (1, 5) 0.59 | 18.4% | (1, 5) 163.9% | 8.9 |
-| `house` | 0.952 | 39 of 64 | (5, 3) 0.54 | 5.4% | (5, 6) 104.5% | 7.3 |
+| `bathroom` | 0.961 | 35 of 55 | (3, 1) 1.47 | 7.0% | (7, 2) 158.3% | 11.6 |
+| `bedroom` | 0.977 | 57 of 61 | (0, 5) 0.85 | 7.3% | (3, 0) 53.8% | 28.1 |
+| `car` | 0.960 | 59 of 64 | (1, 5) 0.59 | 18.4% | (1, 5) 164.0% | 8.5 |
+| `house` | 0.966 | 38 of 64 | (3, 6) 0.52 | 8.9% | (5, 6) 102.5% | 6.9 |
 
-A second run of the same build repeats `bathroom`, `bedroom` and `car` within 0.002 of the ratio and 0.2% of the median deviation. `house` differs from run to run. Five runs of this build measure a ratio of 0.947 to 0.971 and a median deviation of 5.1%, 5.4%, 8.5%, 8.5% and 9.3%. Three runs of the build before it measure 0.950 to 0.963 and 11.5%, 12.7% and 14.6%. In three of the five runs and in one of the three, two or three tiles of the house's right wing are above 1.10 times the reference's luminance, and the brightest of them has 1.56 to 1.92 times: the realtime image holds patches of light more than 10 pixels wide on the walls of the right wing. In the other four runs no tile is above 1.02, and the same tiles have 0.52 to 0.94 of the reference. The reference image holds isolated white pixels on those walls. The cause has not been measured.
+A second run of the build of 2026-12-05 repeated `bathroom`, `bedroom` and `car` within 0.002 of the ratio and 0.2% of the median deviation. `house` differs from run to run. Five runs of that build measured a ratio of 0.947 to 0.971 and a median deviation of 5.1%, 5.4%, 8.5%, 8.5% and 9.3%. Three runs of the build before it measured 0.950 to 0.963 and 11.5%, 12.7% and 14.6%. In three of the five runs and in one of the three, two or three tiles of the house's right wing are above 1.10 times the reference's luminance, and the brightest of them has 1.56 to 1.92 times: the realtime image holds patches of light more than 10 pixels wide on the walls of the right wing. In the other four runs no tile is above 1.02, and the same tiles have 0.52 to 0.94 of the reference. The reference image holds isolated white pixels on those walls. The cause has not been measured.
 
 A pixel of Tungsten's image that is not finite is left out of every mean. `water-caustic` has 1 such pixel.
 
 ### Causes of the differences
 
-Tungsten's own scene description of each scene, `scene.json` in the scene's Tungsten archive, was compared with the Mitsuba file that the importer reads. Test builds of the path tracer measured the first two causes.
+Tungsten's own scene description of each scene, `scene.json` in the scene's Tungsten archive, was compared with the Mitsuba file that the importer reads. The first cause is fixed. A test build of the path tracer measured the second.
 
 #### Emission from back faces
 
-Tungsten and Mitsuba emit light from the front face of an emitting surface only. Solarik's reference path tracer adds a surface's emission when a ray hits either face. Its light sampling takes the front face only, and so does the realtime renderer. The Cornell box light is a rectangle that faces down, 0.02 scene units below the ceiling of a room 2 units high. In the reference image its back face lights the ceiling around it.
+Tungsten and Mitsuba emit light from the front face of an emitting surface only. Until 2026-12-06 Solarik's reference path tracer added a surface's emission when a ray hit either face, and so did the realtime reflection, mirror and glass passes. Light sampling took the front face only. The Cornell box light is a rectangle that faces down, 0.02 scene units below the ceiling of a room 2 units high. In the reference image its back face lit the ceiling around it.
 
-A test build of the path tracer that emits from the front face only gives these whole-image ratios to Tungsten:
+Both renderers now apply one rule: a surface emits from its front face, and from both faces when its material is double-sided ([lighting guide](lighting.md#what-the-renderer-samples)). The importer makes every emitting shape single-sided. Whole-image ratios before and after the fix:
 
-| Scene | Reference / Tungsten | With front-face emission |
-|---|---:|---:|
-| `cornell-box` | 1.183 | 1.001, 63 of 63 tiles within 5% |
-| `veach-bidir` | 1.173 | 1.027 |
-| `veach-ajar` | 2.076 | 1.757 |
-| `volumetric-caustic` | 2.985 | 1.744 |
+| Scene | Reference / Tungsten before | After | Realtime / reference before | After |
+|---|---:|---:|---:|---:|
+| `cornell-box` | 1.183, 0 of 63 tiles within 5% | 1.001, 63 of 63 | 0.821 | 0.969 |
+| `veach-bidir` | 1.173, 0 of 64 | 1.027, 29 of 64 | 0.730 | 0.828 |
+| `veach-ajar` | 2.076, 0 of 64 | 1.757, 0 of 64 | 0.559 | 0.657 |
+| `volumetric-caustic` | 2.985, 0 of 64 | 1.744, 2 of 64 | 0.277 | 0.475 |
+| `water-caustic` | 1.869, 1 of 64 | 1.114, 2 of 64 | 0.412 | 0.692 |
 
-Against that test build the realtime Cornell box is 0.969 of the reference, with 49 of 63 tiles within 10%.
+The mean luminance of the reference image fell by 12% to 42% in these five scenes and by at most 0.11% in the other twelve. The mean luminance of every realtime image changed by less than 1%, because realtime light sampling already emitted from the front face. The realtime / reference ratios rose because the reference no longer holds the light of the back faces.
+
+The `emitter_sides_tests` GPU test renders a 6 m square emitter between two rows of five receivers: a diffuse surface, three metals with perceptual roughness 0.5, 0.12 and 0, and a mirror. Its six cases are a single-sided emitter, a double-sided emitter, a single-sided emitter under a transform that mirrors the mesh, a single-sided emitter drawn without back-face culling and seen from behind, and the first and the fourth case behind a slab of glass 5 cm thick. Before the fix, in a version of the test with four receivers per row, the reference lit every receiver behind the single-sided emitter (0.51 of the emitter's radiance on the diffuse receiver, 0.74 to 0.80 on the two metals and the mirror), the realtime renderer lit the two metals and the mirror behind it (0.73 to 0.80), and the realtime diffuse receiver behind the double-sided emitter measured 0.00000 where the reference measured 0.51. After the fix every receiver behind a face that does not emit measures at most 0.00014 of the emitter's radiance in both renderers, and each lit realtime receiver is 0.973 to 1.003 of the reference.
 
 #### Path length
 
-Tungsten ends every path after a fixed number of segments, counting the camera ray as segment 1. The limit is 64 segments for 11 scenes and lower for 8 scenes. Solarik's path tracer has no limit: it ends a path by Russian roulette only. A test build with front-face emission and Tungsten's limit gives:
+Tungsten ends every path after a fixed number of segments, counting the camera ray as segment 1. The limit is 64 segments for 11 scenes and lower for 8 scenes. Solarik's path tracer has no limit: it ends a path by Russian roulette only. A test build of 2026-12-05 with front-face emission and Tungsten's limit measured the right column:
 
-| Scene | Tungsten's limit, segments | Reference / Tungsten | With front-face emission and the limit |
+| Scene | Tungsten's limit, segments | Reference / Tungsten | With the limit |
 |---|---:|---:|---:|
 | `veach-mis` | 2 | 1.039, 17 of 59 tiles within 5% | 1.018, 44 of 59 |
-| `veach-bidir` | 6 | 1.173, 0 of 64 | 0.997, 62 of 64 |
-| `lamp` | 6 | 1.038, 15 of 64 | 1.035, 16 of 64 |
-| `volumetric-caustic` | 6 | 2.985, 0 of 64 | 1.695, 2 of 64 |
-| `water-caustic` | 8 | 1.869, 1 of 64 | 1.045, 2 of 64 |
-| `veach-ajar` | 12 | 2.076, 0 of 64 | 1.547, 0 of 64 |
+| `veach-bidir` | 6 | 1.027, 29 of 64 | 0.997, 62 of 64 |
+| `lamp` | 6 | 1.037, 15 of 64 | 1.035, 16 of 64 |
+| `volumetric-caustic` | 6 | 1.744, 2 of 64 | 1.695, 2 of 64 |
+| `water-caustic` | 8 | 1.114, 2 of 64 | 1.045, 2 of 64 |
+| `veach-ajar` | 12 | 1.757, 0 of 64 | 1.547, 0 of 64 |
 | `bathroom` | 16 | 1.021, 19 of 52 | 1.021, 19 of 52 |
 | `glass-of-water` | 32 | 1.080, 32 of 64 | 1.078, 33 of 64 |
 
@@ -180,7 +183,7 @@ The reference path tracer reaches the environment only when a BSDF sample leaves
 
 #### Diffuse base of a plastic
 
-Tungsten and Mitsuba compute the diffuse reflection of a `plastic` or `roughplastic` as (1 − F<sub>i</sub>) (1 − F<sub>o</sub>) / n² · ρ / (1 − ρ F<sub>int</sub>) · cos θ / π. ρ is `diffuse_reflectance`, n is the refractive index of the coating, F<sub>i</sub> and F<sub>o</sub> are the coating's Fresnel reflectances for the arriving and the leaving direction, and F<sub>int</sub> is the share of the base's diffuse light that the coating reflects back onto the base: 0.596 at n = 1.5. The Mitsuba files set `nonlinear` to true, which selects this formula. At n = 1.5 and near the surface normal, a plastic with ρ = 0.3 reflects 0.150 of the light diffusely, and one with ρ = 0.8 reflects 0.627.
+Tungsten and Mitsuba compute the diffuse reflection of a `plastic` or `roughplastic` as (1 − F<sub>i</sub>) (1 − F<sub>o</sub>) / n² · ρ / (1 − ρ F<sub>int</sub>) · cos θ / π. ρ is `diffuse_reflectance`, n is the refractive index of the coating, F<sub>i</sub> and F<sub>o</sub> are the coating's Fresnel reflectances for the arriving and the leaving direction, and F<sub>int</sub> is the share of the base's diffuse light that the coating reflects back onto the base: 0.596 at n = 1.5. The Mitsuba files set `nonlinear` to true, which selects this formula. For light that arrives and leaves within a few degrees of the surface normal at n = 1.5, the diffuse term of a plastic with ρ = 0.3 equals that of an uncoated diffuse surface with a reflectance of 0.150. With ρ = 0.8 it equals a reflectance of 0.627.
 
 The importer copies ρ into the base colour without this conversion, so the diffuse base of an imported plastic is brighter than Tungsten's. In `bathroom` the reference path tracer's image is 1.93 times Tungsten's on the wood cabinet (pixels 260 to 500 by 310 to 390 of the 512 x 512 image) and 1.38 times on the tiled floor (190 to 330 by 425 to 500). Both materials are `roughplastic` with a texture. `bathroom` holds 7 plastic materials, `spaceship` 6, `car2` 4, `bedroom`, `car` and `lamp` 2 each, and `teapot` 1. The importer does not apply the conversion yet.
 
@@ -191,33 +194,33 @@ The Mitsuba files differ from the Tungsten scenes that produced the images:
 - `car2`: the Tungsten scene multiplies the environment map by 1.5. The Mitsuba file omits the factor. The unshadowed ground has luminance 0.0703 in Tungsten's image. The Mitsuba file's map and ground reflectance give 0.0468, and the reference measures 0.0465 to 0.0469.
 - `car`, `car2`: the car paint is a clear coat over rough aluminium in Tungsten (`smooth_coat`; in `car` index 1.5, thickness 0.75 and absorption 1.110, 0.926, 0; in `car2` index 1.3, thickness 1 and absorption 1.367, 0.926, 2.015). The Mitsuba files replace it by a rough conductor.
 - `house`: the Tungsten scene is lit by an analytic sky and a sun. The Mitsuba file uses a photographed environment map.
-- `veach-ajar`: the floor is a rough conductor whose reflectance is a checkerboard of 0.8 and 0.2. The importer does not read a textured `specular_reflectance` and uses 1. A test build with reflectance 0.5, front-face emission and the 12-segment limit is 1.048 of Tungsten, with the tiles above the floor between 0.98 and 1.11.
+- `veach-ajar`: the floor is a rough conductor whose reflectance is a checkerboard of 0.8 and 0.2. The importer does not read a textured `specular_reflectance` and uses 1. A test build with reflectance 0.5 and the 12-segment limit is 1.048 of Tungsten, with the tiles above the floor between 0.98 and 1.11.
 - The Mitsuba files state Tungsten's path length limit plus 1.
 
 #### Missing capabilities
 
 - **Clear coat.** `material-testball` is a clear coat (index 1.7, thickness 5, absorption 0.1, 0.2, 0.5) over rough copper. Solarik's ray-traced material has no coat layer, and the importer replaces the BSDF by grey diffuse.
 - **Participating media.** `volumetric-caustic` fills the room with a gas that scatters light (scattering coefficient 1 per scene unit). The importer skips it, so the beam of light that the glass sphere focuses in the gas is absent. The tea of `teapot-full` absorbs light (absorption 0.1486, 0.321, 0.736 per scene unit); the importer skips it and the tea is colourless.
-- **Caustics from surface lights.** `water-caustic` is lit through a water surface by a light of 0.005 x 0.004 scene units. Tungsten rendered it with a photon map. The reference path tracer finds these light paths only when a BSDF sample hits the light: with the 8-segment limit its mean is 1.045 of Tungsten, but 2 of 64 tiles are within 5%, because the light arrives in isolated bright pixels. The realtime renderer focuses light through glass and water for directional lights only and is 0.412 of the reference.
+- **Caustics from surface lights.** `water-caustic` is lit through a water surface by a light of 0.005 x 0.004 scene units. Tungsten rendered it with a photon map. The reference path tracer finds these light paths only when a BSDF sample hits the light: with the 8-segment limit its mean is 1.045 of Tungsten, but 2 of 64 tiles are within 5%, because the light arrives in isolated bright pixels. The realtime renderer focuses light through glass and water for directional lights only and is 0.692 of the reference.
 - **Hair.** `hair-curl` and `furball`.
 - **Metal Fresnel.** See [Glass of Water](#open-metal-fresnel-at-grazing-angles-both-renderers). The floor tiles of `glass-of-water` are 1.21 to 1.57 of Tungsten. In the `veach-ajar` test build with floor reflectance 0.5, the floor tiles are 1.13 to 1.47 of Tungsten.
 
 #### Not attributed to a cause
 
-Four scenes are within 5% of Tungsten on the whole image and still hold tiles outside 5%: `bathroom` has 19 of 52 tiles within 5%, `bedroom` 18 of 60, `veach-mis` 17 of 59 and `lamp` 15 of 64. `bathroom`, `bedroom` and `lamp` hold plastic materials ([Diffuse base of a plastic](#diffuse-base-of-a-plastic)); the number of their tiles that this conversion moves outside 5% has not been measured. The importer notes for these scenes name two more approximations whose effect has not been measured separately: GGX in place of the Beckmann distribution, and a conductor `specular_reflectance` below 1 that scales the reflectance at normal incidence only.
+Six scenes are within 5% of Tungsten on the whole image and hold tiles outside 5%. Tungsten's [path length](#path-length) limit moves `veach-bidir` from 29 to 62 of 64 tiles within 5% and `veach-mis` from 17 to 44 of 59. `spaceship` has 62 of 64. `bathroom` has 19 of 52 tiles within 5%, `bedroom` 18 of 60 and `lamp` 15 of 64; the limit moves no tile of `bathroom` and 1 tile of `lamp`. `bathroom`, `bedroom` and `lamp` hold plastic materials ([Diffuse base of a plastic](#diffuse-base-of-a-plastic)); the number of their tiles that this conversion moves outside 5% has not been measured. The importer notes for these scenes name two more approximations whose effect has not been measured separately: GGX in place of the Beckmann distribution, and a conductor `specular_reflectance` below 1 that scales the reflectance at normal incidence only.
 
 #### Realtime renderer against the reference path tracer
 
 - **Shadows of light from emitting surfaces.** The floor of the realtime Cornell box has almost no shadow next to the two boxes. Tungsten's image and the reference image show both shadows. The realtime renderer traces one shadow ray per pixel and filters the shadow over the penumbra width only in a scene with at most 3 directional or sphere lights and no emitting mesh. The Cornell box is lit by an emitting mesh, so its direct light passes through the opaque denoiser. In `bathroom` the same denoiser averages the shadow that each drawer edge of the wood cabinet casts on the drawer front below it: the realtime image keeps 79% of the reference's differences between adjacent 4 x 4 pixel means there, and 97% with the denoiser off ([Denoising](denoising.md#lighting-detail)).
-- **Rooms lit after several bounces.** `veach-ajar` is 0.557 of the reference and `veach-bidir` 0.737. Against the test build with front-face emission and Tungsten's path length they were 0.758 and 0.856, measured when the two values above were 0.562 and 0.729.
+- **Rooms lit after several bounces.** `veach-ajar` is 0.657 of the reference and `veach-bidir` 0.828. The reference has no limit on the path length. Against a test build of the reference with Tungsten's path length, the realtime images of 2026-12-05 were 0.758 and 0.856.
 - **Sunlight from an environment map.** The realtime image of `house` shows the sunlit parts of the walls as rectangular patches about 4 pixels wide, and isolated black pixels on the walls.
 - **Glass sphere.** The glass sphere of `volumetric-caustic` renders as a black ring.
-- **Change between frames.** The highest tile of the deviation column is above 100% in 9 scenes. The realtime images of `car`, `spaceship` and `veach-mis` show the cause: isolated bright or dark pixels on chrome, glass and glossy metal that differ from frame to frame. The median tile is 9.9% in `bathroom`, 10.7% in `bedroom`, 19.3% in `car` and 9.5% in `house`; after 400 settle frames it is 6.9%, 6.7%, 18.4% and, in five runs of `house`, 5.1% to 9.3%. Before the opaque denoiser averaged textured surfaces over nearby pixels, the four scenes measured 23.4%, 20.6%, 18.8% and 18.4% ([Denoising](denoising.md)). In `car` the tiles of the ground and the backdrop measure 0.4% to 0.9% and the tiles of the car body 15% to 164%.
+- **Change between frames.** The highest tile of the deviation column is above 100% in 9 scenes. The realtime images of `car`, `spaceship` and `veach-mis` show the cause: isolated bright or dark pixels on chrome, glass and glossy metal that differ from frame to frame. The median tile is 10.5% in `bathroom`, 10.4% in `bedroom`, 19.3% in `car` and 4.7% in `house`; after 400 settle frames it is 7.0%, 7.3%, 18.4% and 8.9%. Five runs of `house` on 2026-12-05 measured 5.1% to 9.3% after 400 settle frames. Before the opaque denoiser averaged textured surfaces over nearby pixels, the four scenes measured 23.4%, 20.6%, 18.8% and 18.4% ([Denoising](denoising.md)). In `car` the tiles of the ground and the backdrop measure 0.4% to 0.9% and the tiles of the car body 15% to 164%.
 - **Light that grows with the number of frames.** The plain wall next to the window of `bathroom` is 0.99 of the reference after 30 settle frames and 1.24 to 1.73 after 400 settle frames, in 21 runs of two builds with and without the denoiser. The value differs from run to run.
 - **Light near an occluder.** In a test scene with a board 8 cm above a floor under a uniform sky, the realtime floor within 0.5 m of the board's front edge is 0.87 to 0.90 of the reference without the denoiser. At 1 m to 2 m in front of the edge the denoised floor is 0.99 of the reference.
 - **Textures seen from far away.** The importer loads each texture with one mip level. The floor of `bathroom` has white joints between black tiles that are narrower than a pixel at 512 x 512: the realtime image shows them as isolated white pixels, and the reference path tracer averages 1,024 positions per pixel.
 - **Temporal antialiasing.** With `SOLARIK_BENCHMARK_COVERAGE=taa` and 400 settle frames the realtime image of `bathroom` is 0.486 of the reference; with one fixed sample position per pixel it is 0.960. The tiled floor has 0.508 of the reference's brightness, the mirror 0.449 and the window with blinds 0.427. With `SOLARIK_BENCHMARK_COVERAGE=grid`, which moves the sample position inside each pixel and runs no antialiasing pass, the three have 0.93 to 0.99 in two runs, so Bevy's antialiasing pass removes the light. That pass averages each pixel's colour divided by 1 + its largest channel over frames, which weighs a dark frame more than a bright frame, and it moves the average of the previous frames to within one standard deviation of the current 3 x 3 pixel neighbourhood. Which of the two steps removes how much has not been measured. The wood cabinet has 1.023 with `taa`, where it had 0.760 before the opaque denoiser averaged textured surfaces. The showcase videos are recorded with temporal antialiasing ([Denoising](denoising.md#recorded-video)).
-- **Frame time.** `glass-of-water` takes 36.3 ms per frame and `bedroom` 29.4 ms at 640 x 360. Every other scene takes 2.5 to 11.7 ms. Frame times of one build differ by up to 0.9 ms between sessions on this machine; [alternating runs of two builds](denoising.md#cost) compare them.
+- **Frame time.** `glass-of-water` takes 36.1 ms per frame and `bedroom` 27.9 ms at 640 x 360. Every other scene takes 2.3 to 11.1 ms. Frame times of one build differ by up to 0.9 ms between sessions on this machine; [alternating runs of two builds](denoising.md#cost) compare them.
 - **At 1920 x 1080.** The [showcase videos](showcase.md#benchmark-scenes) render eight of the scenes at 1920 x 1080 with every pixel tracing its own lighting rays. Each video uses the tone map that the scene's Tungsten scene file names, so its first frame has the brightness and contrast of Tungsten's published image where the renderers agree. The videos show six more realtime defects: grain on walls seen in a mirror (`bathroom`, `bedroom`), a pattern of light and dark pixels on curtains that pass 46.9% of the light (`bedroom`), rough glass that shows as clear glass (`bedroom`), glass bulbs without the reflection of the emitting window (`bathroom`), squares of constant colour 8 to 12 pixels wide on water and ice (`glass-of-water`), and an orange fill with grain in the ground-floor window panes of `house` from 8.7 s to 9.8 s in three of six recordings (two of three with this build, one of three with the build before it). Median frame times are 28.3 ms (`lamp`) to 151.6 ms (`bedroom`).
 
 ### Images

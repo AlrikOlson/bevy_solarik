@@ -39,6 +39,7 @@ import bevy_solarik::scene::raytracing_scene_bindings::resolve_material_alpha;
 import bevy_solarik::scene::raytracing_scene_bindings::MATERIAL_FLAG_DIFFUSE_BLEND;
 import bevy_solarik::scene::raytracing_scene_bindings::ResolvedRayHitFull;
 import bevy_solarik::scene::raytracing_scene_bindings::MIRROR_ROUGHNESS_THRESHOLD;
+import bevy_solarik::scene::raytracing_scene_bindings::emits_toward;
 import bevy_solarik::scene::collimated::collimated_weight;
 
 enable wgpu_ray_query;
@@ -130,8 +131,9 @@ struct LightSample {
 // What kind of light a resolved sample came from, in world_position.w.
 // (Typed: the shader composer only exports typed constants across modules.)
 const LIGHT_SAMPLE_DIRECTIONAL: f32 = 0.0;   // xyz is the direction to the light
-const LIGHT_SAMPLE_EMISSIVE_MESH: f32 = 1.0; // xyz is a point on a triangle
+const LIGHT_SAMPLE_EMISSIVE_MESH: f32 = 1.0; // xyz is a point on a triangle that emits from its front face
 const LIGHT_SAMPLE_LOCAL: f32 = 2.0;         // xyz is a point on a point/spot light's sphere
+const LIGHT_SAMPLE_TWO_SIDED_MESH: f32 = 3.0; // xyz is a point on a triangle that emits from both faces
 
 struct ResolvedLightSample {
     world_position: vec4<f32>,
@@ -193,8 +195,9 @@ fn random_emissive_light_solid_angle_pdf(hit: ResolvedRayHitFull, previous_posit
     let delta = hit.world_position - previous_position;
     let distance_squared = dot(delta, delta);
     if distance_squared <= 0.0 { return 0.0; }
+    // A light sample reaches `previous_position` only from a face that emits.
+    if !emits_toward(hit.material.double_sided, hit.triangle_world_normal, -delta) { return 0.0; }
     let cosine = dot(-delta / sqrt(distance_squared), hit.triangle_world_normal);
-    if cosine <= 0.0 { return 0.0; }
     return area_to_solid_angle_pdf(random_emissive_light_pdf(hit), distance_squared, cosine);
 }
 
@@ -320,7 +323,8 @@ fn resolve_light_sample(light_sample: LightSample, light_source: LightSource) ->
             }
         }
         return ResolvedLightSample(
-            vec4(triangle_data.world_position, LIGHT_SAMPLE_EMISSIVE_MESH),
+            vec4(triangle_data.world_position,
+                select(LIGHT_SAMPLE_EMISSIVE_MESH, LIGHT_SAMPLE_TWO_SIDED_MESH, triangle_data.material.double_sided)),
             triangle_data.triangle_world_normal,
             emission,
             triangle_data.triangle_area / max(triangle_data.triangle_probability, 1e-30),
@@ -338,7 +342,11 @@ fn calculate_resolved_light_contribution(resolved_light_sample: ResolvedLightSam
     if light_distance <= 0.0 || resolved_light_sample.inverse_pdf <= 0.0 { return LightContribution(); }
     let wi = ray / light_distance;
 
-    let cos_theta_light = saturate(dot(-wi, resolved_light_sample.world_normal));
+    // A triangle of a double-sided material emits from both faces
+    // (`emits_toward`); every other light emits toward its normal's side.
+    let two_sided = resolved_light_sample.world_position.w == LIGHT_SAMPLE_TWO_SIDED_MESH;
+    let light_cosine = dot(-wi, resolved_light_sample.world_normal);
+    let cos_theta_light = select(saturate(light_cosine), abs(light_cosine), two_sided);
     let light_distance_squared = light_distance * light_distance;
 
     var radiance = resolved_light_sample.radiance * (cos_theta_light / light_distance_squared);
@@ -352,11 +360,11 @@ fn calculate_resolved_light_contribution(resolved_light_sample: ResolvedLightSam
 
     // Only emissive meshes are geometry a BRDF ray can hit; the others are
     // reached by next-event estimation alone, so their MIS weight is 1.
-    let brdf_rays_can_hit = resolved_light_sample.world_position.w == LIGHT_SAMPLE_EMISSIVE_MESH;
+    let brdf_rays_can_hit = two_sided || resolved_light_sample.world_position.w == LIGHT_SAMPLE_EMISSIVE_MESH;
     var solid_angle_pdf = 0.0;
     if brdf_rays_can_hit && resolved_light_sample.inverse_pdf > 0.0 {
         solid_angle_pdf = area_to_solid_angle_pdf(1.0 / resolved_light_sample.inverse_pdf,
-            light_distance_squared, dot(-wi, resolved_light_sample.world_normal));
+            light_distance_squared, light_cosine);
     }
     return LightContribution(radiance, resolved_light_sample.inverse_pdf, wi, brdf_rays_can_hit, solid_angle_pdf);
 }

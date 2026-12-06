@@ -1,9 +1,12 @@
 const LIGHT_SAMPLE_DIRECTIONAL: f32 = 0.0;
 const LIGHT_SAMPLE_EMISSIVE_MESH: f32 = 1.0;
 const LIGHT_SAMPLE_LOCAL: f32 = 2.0;
+const LIGHT_SAMPLE_TWO_SIDED_MESH: f32 = 3.0;
+struct ResolvedMaterial { double_sided: bool }
 struct ResolvedRayHitFull {
     world_position: vec3f, triangle_world_normal: vec3f,
     triangle_probability: f32, triangle_area: f32, light_probability: f32,
+    material: ResolvedMaterial,
 }
 fn local_light_attenuation(s: ResolvedLightSample, wi: vec3f, d: f32) -> f32 { return 1.0; }
 @group(0) @binding(0) var<storage, read> config: array<vec4f>;
@@ -19,10 +22,16 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
     let cosine = d / sqrt(r2);
     let area = 4.0 * a * a;
     let cone_radius = config[0].w;
-    let sample = ResolvedLightSample(vec4(position,1.0), vec3(0.0,0.0,-1.0),
+    // config[1].x is the z of the emitter's front-face normal: -1 when the
+    // front face points at the receiver at the origin, 1 when the back face
+    // does. config[1].y is 1 for a double-sided emitter.
+    let normal = vec3(0.0, 0.0, config[1].x);
+    let two_sided = config[1].y == 1.0;
+    let kind = select(LIGHT_SAMPLE_EMISSIVE_MESH, LIGHT_SAMPLE_TWO_SIDED_MESH, two_sided);
+    let sample = ResolvedLightSample(vec4(position,kind), normal,
         vec3(1.0), area/pmf, vec3(0.0,0.0,-1.0), vec2(cone_radius), select(0.0, -2.0, cone_radius > 0.0));
     let light = calculate_resolved_light_contribution(sample, vec3(0.0), vec3(0.0,0.0,1.0));
-    let hit = ResolvedRayHitFull(position, vec3(0.0,0.0,-1.0), 0.5, area/2.0, pmf);
+    let hit = ResolvedRayHitFull(position, normal, 0.5, area/2.0, pmf, ResolvedMaterial(two_sided));
     let hit_pdf = random_emissive_light_solid_angle_pdf(hit, vec3(0.0));
     let brdf_pdf = cosine / 3.141592653589793;
     let w_light = power_heuristic(light.solid_angle_pdf, brdf_pdf);

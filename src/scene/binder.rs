@@ -1266,9 +1266,17 @@ pub(crate) fn prepare_raytracing_scene_bindings(
             // material factor is a power estimate; PDFs remain exact.
             let (area, max_triangle_area) =
                 blas_manager.mesh_world_areas(&mesh, Mat4::from(input.transform));
+            // A double-sided material emits from both faces of each triangle
+            // (`emits_toward` in raytracing_scene_bindings.wesl).
+            let emitting_faces = if material.flags & MATERIAL_FLAG_DOUBLE_SIDED != 0 {
+                2.0
+            } else {
+                1.0
+            };
             light_fluxes.push(
                 luminance(material.emissive)
                     * area
+                    * emitting_faces
                     * f64::from(PI)
                     * if material.emission_cone.w > 0.0 {
                         let radius = f64::from(material.emission_cone.w);

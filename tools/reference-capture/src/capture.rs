@@ -67,6 +67,9 @@ mod coarse_shading_tests;
 #[path = "contact_shadow_tests.rs"]
 mod contact_shadow_tests;
 #[cfg(test)]
+#[path = "emitter_sides_tests.rs"]
+mod emitter_sides_tests;
+#[cfg(test)]
 #[path = "kitchen_sun.rs"]
 mod kitchen_sun;
 #[cfg(test)]

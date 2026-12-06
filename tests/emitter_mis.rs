@@ -1,4 +1,6 @@
-//! Production emitter MIS PDFs integrated over a square area light.
+//! Production emitter MIS PDFs integrated over a square area light, seen from
+//! its front face and from its back face, for a single-sided and a
+//! double-sided emitter.
 #[path = "support/preprocess.rs"]
 mod preprocess;
 use wgpu::util::DeviceExt;
@@ -25,13 +27,11 @@ fn function(source: &str, name: &str) -> String {
 }
 
 #[test]
-#[ignore = "requires Vulkan; run separately from builds and captures"]
+#[ignore = "requires a compute adapter; run separately from builds and captures"]
 fn emitter_mis_gpu() {
     futures_lite::future::block_on(async {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::VULKAN,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let adapter = instance
             .request_adapter(&Default::default())
             .await
@@ -59,6 +59,7 @@ fn emitter_mis_gpu() {
             source.push_str(&function(sampling, name));
         }
         for name in [
+            "emits_toward",
             "transformed_triangle_area",
             "emitter_trial_acceptance",
             "emitter_triangle_probability",
@@ -107,8 +108,18 @@ fn emitter_mis_gpu() {
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        // z of the emitter's front-face normal, 1 for a double-sided emitter,
+        // and whether the face that points at the receiver emits. The receiver
+        // is at the origin and the emitter at z = distance, so the front face
+        // points at the receiver when its normal is -z.
+        let faces = [
+            (-1.0f32, 0.0f32, true),
+            (-1.0, 1.0, true),
+            (1.0, 1.0, true),
+            (1.0, 0.0, false),
+        ];
         // Half-width, distance, selection PMF; scaled scenes have equal solid angle.
-        for [half_width, distance, pmf, cone_radius] in [
+        let emitters = [
             [1.0f32, 1.0, 1.0, 0.0],
             [1.0, 4.0, 1.0, 0.0],
             [4.0, 4.0, 1.0, 0.0],
@@ -116,10 +127,19 @@ fn emitter_mis_gpu() {
             [10.0, 10.0, 0.25, 0.0],
             // Resolve a narrow directional emitter densely, with unchanged MIS PDFs.
             [0.0007, 1.0, 0.25, 0.0005817765],
-        ] {
+        ];
+        // The directional emitter is measured from its front face only.
+        let cases = emitters.iter().flat_map(|emitter| {
+            let count = if emitter[3] > 0.0 { 1 } else { faces.len() };
+            faces[..count].iter().map(move |face| (*emitter, *face))
+        });
+        for ([half_width, distance, pmf, cone_radius], (normal_z, two_sided, emits)) in cases {
             let input = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: None,
-                contents: bytemuck::cast_slice(&[[half_width, distance, pmf, cone_radius]]),
+                contents: bytemuck::cast_slice(&[
+                    [half_width, distance, pmf, cone_radius],
+                    [normal_z, two_sided, 0.0, 0.0],
+                ]),
                 usage: wgpu::BufferUsages::STORAGE,
             });
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -162,6 +182,19 @@ fn emitter_mis_gpu() {
             if half_width == 1.0 && distance == 1.0 {
                 check_unequal_triangles(distribution);
             }
+            if !emits {
+                // The back face of a single-sided emitter sends no light to
+                // the receiver, and no light sample can come from it.
+                for sample in samples {
+                    assert!(
+                        sample[0] == 0.0 && sample[1] == 0.0,
+                        "back face of a single-sided emitter: {sample:?}"
+                    );
+                }
+                drop(data);
+                readback.unmap();
+                continue;
+            }
             let mut radiance = 0.0f64;
             for (i, sample) in samples.iter().enumerate() {
                 let x = ((i % 256) as f64 + 0.5) / 256.0 * 2.0 - 1.0;
@@ -192,7 +225,7 @@ fn emitter_mis_gpu() {
             };
             assert!(
                 (radiance - expected).abs() < 2e-5 * expected.max(0.000001),
-                "a={half_width} d={distance} pmf={pmf}: {radiance} expected {expected}"
+                "a={half_width} d={distance} pmf={pmf} normal z={normal_z} two-sided={two_sided}: {radiance} expected {expected}"
             );
             drop(data);
             readback.unmap();

@@ -3,7 +3,7 @@
 @if(!VIEW_LIGHT_PROPOSALS && RAY_MATERIAL_FOOTPRINTS) import bevy_solarik::scene::sampling::sample_light_footprint;
 @if(!VIEW_LIGHT_PROPOSALS && !RAY_MATERIAL_FOOTPRINTS) import bevy_solarik::scene::sampling::sample_random_light_transmitted;
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::trace_glass_ray_filtered;
-@if(UNTEXTURED_TRIANGLES || OPAQUE_TRANSPORT) import bevy_solarik::scene::raytracing_scene_bindings::constant_absorber;
+@if(UNTEXTURED_TRIANGLES || OPAQUE_TRANSPORT) import bevy_solarik::scene::raytracing_scene_bindings::{constant_absorber, constant_emitter_radiance};
 import bevy_solarik::scene::brdf::has_zero_scattering;
 import bevy_solarik::scene::solid_boundary::{medium_at, sample_solid};
 import bevy_solarik::scene::fog::{segment_transmission, sky_through_segment};
@@ -57,9 +57,9 @@ fn shade_surface_path(initial: ResolvedRayHitFull, initial_wo: vec3<f32>, rng: p
 @if(PRIMARY_CANOPY_DIRECT_ONLY) {
     light_trace_set(8u,vec4f(initial.material.base_color,initial.material.roughness));
     light_trace_set(9u,vec4f(initial.material.metallic,initial.material.reflectance,initial.material.diffuse_transmission,initial.material.perceptual_roughness));
-    light_trace_set_u(16u,vec4u(bitcast<vec3u>(emitted_radiance(initial.material,initial_wo)),*rng));
+    light_trace_set_u(16u,vec4u(bitcast<vec3u>(emitted_radiance(initial,initial_wo)),*rng));
 }
-    return emitted_radiance(initial.material, initial_wo) + shade_surface_scattering(initial, initial_wo, rng);
+    return emitted_radiance(initial, initial_wo) + shade_surface_scattering(initial, initial_wo, rng);
 }
 
 // The incoming path owns initial emission and its MIS weight. This entry
@@ -207,7 +207,7 @@ fn scatter_in_medium(initial: ResolvedRayHitFull, initial_wo: vec3f, incident_me
             // A delta path owns emission at this hit without a competing light
             // sample. A constant emitter needs neither UVs nor a surface frame.
             if delta && constant_absorber(raw) {
-                return radiance + throughput * raw.emissive;
+                return radiance + throughput * constant_emitter_radiance(ray, raw, -wi);
             }
 }
 @if(RAY_MATERIAL_FOOTPRINTS) {
@@ -233,7 +233,7 @@ fn scatter_in_medium(initial: ResolvedRayHitFull, initial_wo: vec3f, incident_me
                 emission_weight = power_heuristic(path_pdf,
                     random_emissive_light_solid_angle_pdf(candidate, previous_position));
             }
-            radiance += throughput * emitted_radiance(candidate.material, -wi) * emission_weight * select(1.0, alpha, glass);
+            radiance += throughput * emitted_radiance(candidate, -wi) * emission_weight * select(1.0, alpha, glass);
 @if(!OPAQUE_TRANSPORT) {
             if glass {
                 let weights = thin_glass_weights(-wi, candidate.geometric_world_normal,

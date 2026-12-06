@@ -1,7 +1,7 @@
 import bevy_solarik::scene::fog::{segment_transmission, sky_through_segment};
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::sampling::sample_light_footprint;
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::trace_glass_ray_filtered;
-@if(UNTEXTURED_TRIANGLES || OPAQUE_TRANSPORT) import bevy_solarik::scene::raytracing_scene_bindings::constant_absorber;
+@if(UNTEXTURED_TRIANGLES || OPAQUE_TRANSPORT) import bevy_solarik::scene::raytracing_scene_bindings::{constant_absorber, constant_emitter_radiance};
 @if(VIEW_LIGHT_PROPOSALS) import bevy_solarik::realtime::presample_light_tiles::sample_view_light;
 import bevy_solarik::realtime::mirror_motion::{MIRROR_READY, MIRROR_TEXTURED_EMISSION};
 import bevy_solarik::realtime::opaque_sampling::shading_pixel;
@@ -307,7 +307,7 @@ fn trace_glossy_in_medium(pixel_id: vec2<u32>, primary_surface: ResolvedGPixel, 
         terminal_guide = guide;
 }
         if !terminal_guide && delta_reflection && constant_absorber(material) {
-            radiance += throughput * material.emissive;
+            radiance += throughput * constant_emitter_radiance(ray, material, -wi);
             break;
         }
 }
@@ -338,7 +338,7 @@ fn trace_glossy_in_medium(pixel_id: vec2<u32>, primary_surface: ResolvedGPixel, 
             let alpha = clamp(scene_hit_alpha(ray, ray_hit), 0.0, 1.0);
             let emission_weight = emissive_mis_weight(delta_reflection, i, primary_surface.material.roughness,
                 p_bounce, ray_hit, previous_scatter_position);
-            radiance += throughput * emission_weight * alpha * emitted_radiance(ray_hit.material, -wi);
+            radiance += throughput * emission_weight * alpha * emitted_radiance(ray_hit, -wi);
             let weights = thin_glass_weights(-wi, ray_hit.geometric_world_normal,
                 ray_hit.material.base_color, alpha, ray_hit.material.reflectance);
             let next = sample_thin_glass(-wi, ray_hit.geometric_world_normal,
@@ -369,7 +369,7 @@ fn trace_glossy_in_medium(pixel_id: vec2<u32>, primary_surface: ResolvedGPixel, 
 
         // Add emissive contribution
         let mis_weight = emissive_mis_weight(delta_reflection, i, primary_surface.material.roughness, p_bounce, ray_hit, previous_scatter_position);
-        radiance += throughput * mis_weight * emitted_radiance(ray_hit.material, -wi);
+        radiance += throughput * mis_weight * emitted_radiance(ray_hit, -wi);
 
 @if(DLSS_RR_GUIDE_BUFFERS) {
         if guide {

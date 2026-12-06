@@ -14,8 +14,9 @@ fn ray_max_distance() -> f32 { return RAY_T_MAX; }
 const RAY_QUERY_INTERSECTION_NONE = 0u;
 const MATERIAL_FLAG_ALPHA_BLEND = 4u;
 const MATERIAL_FLAG_DIFFUSE_BLEND = 16u;
-// These synthetic scenes use ordinary, nondirectional emission.
-fn emitted_radiance(m: ResolvedMaterial, outgoing: vec3f) -> vec3f { return m.emissive; }
+// These synthetic scenes use ordinary, nondirectional emission from both faces.
+fn emitted_radiance(hit: Hit, outgoing: vec3f) -> vec3f { return hit.material.emissive; }
+fn constant_emitter_radiance(ray: Intersection, m: Material, outgoing: vec3f) -> vec3f { return m.emissive; }
 struct Intersection { kind: u32, instance_custom_data: u32, t: f32 }
 struct Material { flags: u32, emissive: vec3f }
 var<private> materials: array<Material, 2>;

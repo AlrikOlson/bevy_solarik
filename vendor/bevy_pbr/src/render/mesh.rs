@@ -3721,6 +3721,12 @@ impl SpecializedMeshPipeline for MeshPipeline {
             shader_defs.push("VISIBILITY_RANGE_DITHER".into());
         }
 
+        // Solarik: the fragment shader needs to know which face a view with
+        // inverted culling shows (`pbr_fragment.wesl`, emission).
+        if key.contains(MeshPipelineKey::INVERT_CULLING) {
+            shader_defs.push("INVERT_CULLING".into());
+        }
+
         if key.contains(MeshPipelineKey::DISTANCE_FOG) {
             shader_defs.push("DISTANCE_FOG".into());
         }
