@@ -10,7 +10,9 @@
 //! colour and divides by pi. A cell's stored irradiance is an average of its
 //! updates. One update takes one light sample at the cell's stored point and
 //! traces one cosine-distributed ray from it; where that ray ends on a
-//! surface, the update looks up the cache again.
+//! surface, the update looks up the cache again. Before each update the
+//! stored point moves to the surface point of one of the lookups that reached
+//! the cell since the update before.
 //!
 //! # What the audit measures
 //!
@@ -39,12 +41,14 @@
 //!    read, whether it lies on a surface, and where 8 update rays from it end.
 //!
 //! The report compares a cell's stored irradiance with the path-traced
-//! irradiance at the cell's stored point (the error of the cell's updates),
+//! irradiance at the cell's stored point in the copy (the error of the cell's
+//! updates, plus the difference between the points of successive updates),
 //! the path-traced irradiance at the stored point with that at the point read
-//! (the error of using one stored point for the whole cell), and the stored
-//! irradiance with the irradiance at the point read (the error that the pixel
-//! receives).
-use super::cache_table::{CacheTable, Lookup, Record, cell_size, query_cell};
+//! (the difference of irradiance between two points of one cell), and the
+//! stored irradiance with the irradiance at the point read (the error that
+//! the pixel receives).
+use super::cache_table::{CacheTable, Lookup, Record, cell_size};
+use super::probes::Surface;
 use super::*;
 use bevy_solarik::pathtracer::Probe;
 use bevy_solarik::realtime::graphics_debug::buffers;
@@ -281,6 +285,7 @@ fn realtime(subject: Subject, size: UVec2) -> Result<Realtime> {
         let mut mean = vec![(Vec3::ZERO, 0u32); table.records.len()];
         let mut spread = vec![(0.0f64, 0.0f64); table.records.len()];
         let mut same = vec![true; table.records.len()];
+        let mut earlier = table.records.clone();
         for rendered in 0..window {
             let pixels = frame(&mut game)?;
             counters.push(read_counters(&mut game, &run)?);
@@ -296,12 +301,12 @@ fn realtime(subject: Subject, size: UVec2) -> Result<Realtime> {
                 }
             }
             let records = CacheTable::read_records(&game, run.camera)?;
-            for (record, old) in table.records.iter().enumerate() {
+            for (record, old) in earlier.iter_mut().enumerate() {
                 if !same[record] {
                     continue;
                 }
                 match records.get(record) {
-                    Some(new) if new.same_cell(old) => {
+                    Some(new) if new.continues(old) => {
                         if new.last_traced_frame != 0 {
                             mean[record].0 += new.irradiance;
                             mean[record].1 += 1;
@@ -309,6 +314,7 @@ fn realtime(subject: Subject, size: UVec2) -> Result<Realtime> {
                             spread[record].0 += value * value;
                             spread[record].1 = spread[record].1.max(value);
                         }
+                        *old = *new;
                     }
                     _ => same[record] = false,
                 }
@@ -367,73 +373,6 @@ fn reference_image(subject: Subject, size: UVec2) -> Result<Vec<[f32; 4]>> {
     }
     let count = game.sample_count(&run).ok_or("missing reference film")?;
     game.linear_frame(&run, count)
-}
-
-/// The first surface on a ray.
-#[derive(Debug, Clone, Copy)]
-struct Surface {
-    position: Vec3,
-    /// The unit geometric normal as a ray hit reports it.
-    normal: Vec3,
-    colour: Vec3,
-    /// Flags of `Probe::surface`.
-    flags: u32,
-    /// Share of light that the surface transmits diffusely.
-    transmission: f32,
-    /// Distance from the ray's origin in metres.
-    distance: f32,
-}
-
-impl Surface {
-    fn has(&self, flag: u32) -> bool {
-        self.flags & flag != 0
-    }
-}
-
-impl Renderer {
-    /// The first surface on each ray (origin, unit direction), or `None` for
-    /// a ray that meets no surface. A hit whose reported position is more
-    /// than 1 cm plus 0.1% of the ray's length from the point at the reported
-    /// distance on the ray, or whose normal has no direction, counts as no
-    /// surface and adds 1 to `rejected`.
-    fn first_surfaces(
-        &mut self,
-        run: &CameraRun,
-        rays: &[(Vec3, Vec3)],
-        rejected: &mut usize,
-    ) -> Result<Vec<Option<Surface>>> {
-        let probes: Vec<Probe> = rays
-            .iter()
-            .flat_map(|(origin, direction)| Probe::hit(*origin, *direction))
-            .collect();
-        let values = self.probe(run, &probes, 1)?;
-        Ok(values
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(rays)
-            .map(|(value, (origin, direction))| {
-                let distance = value[3].z;
-                if distance < 0.0 {
-                    return None;
-                }
-                let on_ray = origin + direction * distance;
-                let surface = value[1]
-                    .try_normalize()
-                    .filter(|_| value[0].distance(on_ray) <= 0.01 + 0.001 * distance)
-                    .map(|normal| Surface {
-                        position: value[0],
-                        normal,
-                        colour: value[2],
-                        flags: value[3].x as u32,
-                        transmission: value[3].y,
-                        distance,
-                    });
-                *rejected += usize::from(surface.is_none());
-                surface
-            })
-            .collect())
-    }
 }
 
 /// The ray of the centre of `pixel` of a film of `size` pixels, for a camera
@@ -856,12 +795,11 @@ impl Analysis<'_> {
         };
         writeln!(
             out,
-            "lookups ({DRAWS} per point read, {} in all): {} return a stored value, {} find a cell without a completed update, {} find no cell ({} while the cell has a record in a later slot), {} wait for a record, {} find 3 foreign cells",
+            "lookups ({DRAWS} per point read, {} in all): {} return a stored value, {} find a cell without a completed update, {} find no cell, {} wait for a record, {} find 3 foreign cells",
             self.rows.len(),
             percent(count(&|l| matches!(l, Lookup::Value(_)))),
             percent(count(&|l| matches!(l, Lookup::Untraced(_)))),
-            percent(count(&|l| matches!(l, Lookup::Absent { .. }))),
-            percent(count(&|l| matches!(l, Lookup::Absent { later: Some(_) }))),
+            percent(count(&|l| matches!(l, Lookup::Absent))),
             percent(count(&|l| matches!(l, Lookup::Pending))),
             percent(count(&|l| matches!(l, Lookup::Full))),
         )?;
@@ -1214,7 +1152,7 @@ fn audit(id: &str) -> Result<String> {
         let mut visibility = Vec::new();
         for (index, (read, draws)) in reads.iter().zip(&draws).enumerate() {
             for u in draws {
-                let query = query_cell(
+                let (lookup, level) = table.query(
                     read.surface.position,
                     read.surface.normal,
                     camera,
@@ -1222,7 +1160,6 @@ fn audit(id: &str) -> Result<String> {
                     true,
                     *u,
                 );
-                let lookup = table.lookup(query.cell);
                 if let Lookup::Value(record) = lookup {
                     let stored = &table.records[record];
                     probes.entry(record).or_insert_with(|| {
@@ -1238,7 +1175,7 @@ fn audit(id: &str) -> Result<String> {
                 rows.push(Row {
                     read: index,
                     lookup,
-                    level: query.level,
+                    level,
                     hidden: false,
                 });
             }
@@ -1285,36 +1222,12 @@ fn audit(id: &str) -> Result<String> {
     {
         let table = &snapshot.table;
         analysis.truth = truth;
-        // Whether each stored point lies on a surface: a ray from 1 cm in
-        // front of it against its normal.
-        let on_surface =
-            |game: &mut Renderer, records: &[usize], rejected: &mut usize| -> Result<Vec<bool>> {
-                let rays: Vec<_> = records
-                    .iter()
-                    .map(|record| {
-                        let stored = &table.records[*record];
-                        (stored.position + stored.normal * 0.01, -stored.normal)
-                    })
-                    .collect();
-                Ok(game
-                    .first_surfaces(&run, &rays, rejected)?
-                    .iter()
-                    .zip(records)
-                    .map(|(surface, record)| {
-                        surface.is_some_and(|surface| {
-                            surface.distance <= 0.02
-                                && surface.normal.dot(table.records[*record].normal)
-                                    >= 25f32.to_radians().cos()
-                        })
-                    })
-                    .collect())
-            };
         let live: Vec<usize> = table
             .live()
             .map(|(_, _, record)| record)
             .filter(|record| table.records[*record].normal.is_normalized())
             .collect();
-        let live_on_surface = on_surface(&mut game, &live, &mut rejected)?;
+        let live_on_surface = table.on_surfaces(&mut game, &run, &live, &mut rejected)?;
         analysis.live_on_surface = (live_on_surface.iter().filter(|on| **on).count(), live.len());
         let on_surface: HashMap<usize, bool> = live.iter().copied().zip(live_on_surface).collect();
 
@@ -1350,7 +1263,7 @@ fn audit(id: &str) -> Result<String> {
                     rays.far += 1;
                     continue;
                 }
-                let query = query_cell(
+                let (lookup, _) = table.query(
                     end.position,
                     end.normal,
                     camera,
@@ -1358,7 +1271,7 @@ fn audit(id: &str) -> Result<String> {
                     false,
                     random.four(),
                 );
-                match table.lookup(query.cell) {
+                match lookup {
                     Lookup::Value(read) => {
                         rays.value += 1;
                         let stored = &table.records[read];
@@ -1368,7 +1281,7 @@ fn audit(id: &str) -> Result<String> {
                             visibility.push((cell, from, direction, from.distance(to)));
                         }
                     }
-                    Lookup::Untraced(_) | Lookup::Absent { .. } => rays.cold += 1,
+                    Lookup::Untraced(_) | Lookup::Absent => rays.cold += 1,
                     Lookup::Pending | Lookup::Full => rays.failed += 1,
                 }
             }
@@ -1628,8 +1541,7 @@ impl Analysis<'_> {
             let name = match row.lookup {
                 Lookup::Value(_) => "value",
                 Lookup::Untraced(_) => "no_update",
-                Lookup::Absent { later: Some(_) } => "absent_later_slot",
-                Lookup::Absent { later: None } => "absent",
+                Lookup::Absent => "absent",
                 Lookup::Pending => "pending",
                 Lookup::Full => "full",
             };

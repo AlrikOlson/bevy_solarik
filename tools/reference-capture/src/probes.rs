@@ -90,6 +90,73 @@ impl Renderer {
     }
 }
 
+/// The first surface on a ray.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Surface {
+    pub position: Vec3,
+    /// The unit geometric normal as a ray hit reports it.
+    pub normal: Vec3,
+    pub colour: Vec3,
+    /// Flags of `Probe::surface`.
+    pub flags: u32,
+    /// Share of light that the surface transmits diffusely.
+    pub transmission: f32,
+    /// Distance from the ray's origin in metres.
+    pub distance: f32,
+}
+
+impl Surface {
+    pub(super) fn has(&self, flag: u32) -> bool {
+        self.flags & flag != 0
+    }
+}
+
+impl Renderer {
+    /// The first surface on each ray (origin, unit direction), or `None` for
+    /// a ray that meets no surface. A hit whose reported position is more
+    /// than 1 cm plus 0.1% of the ray's length from the point at the reported
+    /// distance on the ray, or whose normal has no direction, counts as no
+    /// surface and adds 1 to `rejected`.
+    pub(super) fn first_surfaces(
+        &mut self,
+        run: &CameraRun,
+        rays: &[(Vec3, Vec3)],
+        rejected: &mut usize,
+    ) -> Result<Vec<Option<Surface>>> {
+        let probes: Vec<Probe> = rays
+            .iter()
+            .flat_map(|(origin, direction)| Probe::hit(*origin, *direction))
+            .collect();
+        let values = self.probe(run, &probes, 1)?;
+        Ok(values
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(rays)
+            .map(|(value, (origin, direction))| {
+                let distance = value[3].z;
+                if distance < 0.0 {
+                    return None;
+                }
+                let on_ray = origin + direction * distance;
+                let surface = value[1]
+                    .try_normalize()
+                    .filter(|_| value[0].distance(on_ray) <= 0.01 + 0.001 * distance)
+                    .map(|normal| Surface {
+                        position: value[0],
+                        normal,
+                        colour: value[2],
+                        flags: value[3].x as u32,
+                        transmission: value[3].y,
+                        distance,
+                    });
+                *rejected += usize::from(surface.is_none());
+                surface
+            })
+            .collect())
+    }
+}
+
 /// Paths per irradiance probe in these tests.
 const PATHS: u32 = 4096;
 /// Probes with the same point and normal whose mean each test compares. Each

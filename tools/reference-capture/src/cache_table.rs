@@ -1,5 +1,5 @@
 //! A CPU copy of one camera's world cache (`CacheTable`) and the cell that the
-//! cache's shaders assign to a point (`query_cell`).
+//! cache's shaders assign to a point (`cell_of`).
 //!
 //! The world cache of the realtime renderer stores irradiance per cell. A cell
 //! is a cube of a grid in world space together with one of the bins that
@@ -9,13 +9,22 @@
 //! searches 3 consecutive slots for the checksum
 //! (`src/realtime/world_cache_query.wesl`).
 //!
+//! A lookup of a surface point reads one of two cells: the cell of the point
+//! moved in the surface's plane by up to half a cell in each of two
+//! directions, when that cell holds irradiance, and the cell of the point
+//! itself otherwise. Every lookup offers its point to the cell of the point.
+//! Each update of a cell traces its rays from the point of one of the lookups
+//! that reached the cell since the update before, each with the same chance.
+//! So a record's stored point lies on a surface and inside the record's cell.
+//!
 //! `CacheTable::read` copies the table and every record from the GPU.
-//! `query_cell` repeats the shader's arithmetic on the CPU, and `CacheTable::
-//! lookup` repeats the search without changing the table, so a test can ask
-//! which record a lookup at any point would return. The test of this module
-//! checks the CPU arithmetic against the GPU: the stored point and normal of
-//! every live record must give the checksum that the GPU wrote into the
-//! record's slot.
+//! `cell_of` and `moved_cell` repeat the shader's arithmetic on the CPU, and
+//! `CacheTable::query` repeats a lookup without changing the table, so a test
+//! can ask which record a lookup at any point would return. The first test of
+//! this module checks the CPU arithmetic against the GPU: the stored point
+//! and normal of every live record must give the checksum that the GPU wrote
+//! into the record's slot. The second test checks with ray probes of the
+//! reference path tracer that every stored point lies on a surface.
 use super::*;
 use bevy_solarik::realtime::graphics_debug::{CACHE_LAYOUT, cache_pool};
 
@@ -44,10 +53,11 @@ pub(super) struct Cell {
 /// One record of the cache.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Record {
-    /// The point at which the cache computes the cell's irradiance: the
-    /// jittered point of the lookup that created the cell.
+    /// The point from which the cache traced the cell's last update: the
+    /// point of one of the lookups that reached the cell before that update,
+    /// or the point of the lookup that created the cell.
     pub position: Vec3,
-    /// The normal of the lookup that created the cell.
+    /// The surface normal of that lookup.
     pub normal: Vec3,
     /// The stored irradiance.
     pub irradiance: Vec3,
@@ -57,16 +67,20 @@ pub(super) struct Record {
     pub last_traced_frame: u32,
     /// The slot that holds this record.
     pub hash_slot: u32,
+    /// Edge length in metres of the cube of the record's cell.
+    pub cell_size: f32,
 }
 
 impl Record {
-    /// Whether `other` is a later state of this record's cell: the same stored
-    /// point, stored normal and slot. A record that the cache frees holds
-    /// zeros, and a cell that the cache creates again gets a new stored point.
-    pub(super) fn same_cell(&self, other: &Self) -> bool {
-        self.position == other.position
-            && self.normal == other.normal
-            && self.hash_slot == other.hash_slot
+    /// Whether this record, read one frame after `earlier`, still holds the
+    /// cell that `earlier` held: the same slot, at least as many averaged
+    /// updates, and a completed update if `earlier` had one. The cache sets
+    /// the update count and the frame of the last update to zero when it
+    /// frees a record.
+    pub(super) fn continues(&self, earlier: &Self) -> bool {
+        self.hash_slot == earlier.hash_slot
+            && self.samples >= earlier.samples
+            && (earlier.last_traced_frame == 0 || self.last_traced_frame != 0)
     }
 }
 
@@ -79,10 +93,9 @@ pub(super) enum Lookup {
     Untraced(usize),
     /// The cell has a slot and the full record pool has not supplied a record.
     Pending,
-    /// The search meets an empty slot before the cell, so the shader's lookup
-    /// creates a new record there. `later` is the cell's record in a later
-    /// slot of the search, which the lookup does not reach.
-    Absent { later: Option<usize> },
+    /// None of the 3 searched slots holds the cell and at least one of them
+    /// is empty, so the shader's lookup creates the cell.
+    Absent,
     /// The 3 searched slots hold other cells.
     Full,
 }
@@ -162,42 +175,43 @@ fn tangents(normal: Vec3) -> (Vec3, Vec3) {
     )
 }
 
-/// The cell that a lookup reads, and the point it was computed from.
+/// The cell of the moved point of a lookup.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct Query {
+pub(super) struct MovedCell {
     pub cell: Cell,
     pub level: u32,
-    /// `position` moved in the surface's plane by up to half a cell in each
-    /// of two directions. A lookup that creates the cell stores this point.
-    pub jittered: Vec3,
+    /// The lookup's point moved in the surface's plane by up to half a cell
+    /// in each of two directions.
+    pub point: Vec3,
 }
 
-/// The cell that `query_world_cache` reads for the point `position` on a
-/// surface with unit normal `normal`, seen from a camera at `camera`, with the
-/// four uniform random numbers `u` in place of the shader's. `ray_length` is
-/// the length of the ray that ends at `position`. `first_bounce` is true for
-/// the lookup of a camera pixel's indirect ray: there a ray shorter than the
-/// cell limits the move of the point to half a cell of level 0.
-pub(super) fn query_cell(
+/// The cell of the moved point of a lookup of `position` on a surface with
+/// unit normal `normal`, seen from a camera at `camera`, with the four uniform
+/// random numbers `u` in place of the shader's
+/// (`query_world_cache_with_support`). `ray_length` is the length of the ray
+/// that ends at `position`. `first_bounce` is true for the lookup of a camera
+/// pixel's indirect ray: there a ray shorter than the cell limits the move of
+/// the point to half a cell of level 0.
+pub(super) fn moved_cell(
     position: Vec3,
     normal: Vec3,
     camera: Vec3,
     ray_length: f32,
     first_bounce: bool,
     u: [f32; 4],
-) -> Query {
+) -> MovedCell {
     let mut size = cell_size(level_of(position.distance(camera), u[0]));
     if first_bounce && ray_length < size {
         size = BASE_CELL_M;
     }
     let (tangent, bitangent) = tangents(normal);
     let offset = (Vec2::new(u[1], u[2]) * 2.0 - 1.0) * size * 0.5;
-    let jittered = position + offset.x * tangent + offset.y * bitangent;
-    let level = level_of(jittered.distance(camera), u[3]);
-    Query {
-        cell: cell_of(jittered, normal, level),
+    let point = position + offset.x * tangent + offset.y * bitangent;
+    let level = level_of(point.distance(camera), u[3]);
+    MovedCell {
+        cell: cell_of(point, normal, level),
         level,
-        jittered,
+        point,
     }
 }
 
@@ -230,6 +244,7 @@ fn records(bytes: &[u8]) -> Vec<Record> {
             irradiance: vec3(bytes, 32),
             samples: f32::from_bits(word(bytes, 44)),
             hash_slot: word(bytes, 60),
+            cell_size: f32::from_bits(word(bytes, 92)),
         })
         .collect()
 }
@@ -301,33 +316,61 @@ impl CacheTable {
             .filter_map(|slot| Some((slot, self.life[slot] & 255, self.record_of(slot)?)))
     }
 
-    /// What the shader's lookup of `cell` finds in this table
-    /// (`query_private_cell`). The table is not changed.
+    /// The first of the 3 searched slots that holds `cell` (`find_cell`).
+    fn find(&self, cell: Cell) -> Option<usize> {
+        let mask = self.checksums.len() - 1;
+        (0..SEARCH_SLOTS as usize)
+            .map(|step| (cell.key as usize + step) & mask)
+            .find(|slot| self.checksums[*slot] == cell.checksum)
+    }
+
+    /// What the shader's lookup of the point `position` finds in this table,
+    /// and the level of the cell that it reads
+    /// (`query_world_cache_with_support`). The arguments are those of
+    /// `moved_cell`. The table is not changed.
+    pub(super) fn query(
+        &self,
+        position: Vec3,
+        normal: Vec3,
+        camera: Vec3,
+        ray_length: f32,
+        first_bounce: bool,
+        u: [f32; 4],
+    ) -> (Lookup, u32) {
+        let moved = moved_cell(position, normal, camera, ray_length, first_bounce, u);
+        // The cell of the moved point is read only when it holds irradiance.
+        let value = self
+            .find(moved.cell)
+            .and_then(|slot| self.record_of(slot))
+            .filter(|record| self.records[*record].last_traced_frame != 0);
+        if let Some(record) = value {
+            return (Lookup::Value(record), moved.level);
+        }
+        let level = level_of(position.distance(camera), u[0]);
+        (self.lookup(cell_of(position, normal, level)), level)
+    }
+
+    /// What the shader finds when it reads `cell` as the cell of a lookup's
+    /// own point (`read_or_create_cell`): all 3 slots are searched for the
+    /// cell before an empty slot counts. The table is not changed.
     pub(super) fn lookup(&self, cell: Cell) -> Lookup {
         let mask = self.checksums.len() - 1;
-        let slots = (0..SEARCH_SLOTS as usize).map(|step| (cell.key as usize + step) & mask);
-        for (step, slot) in slots.clone().enumerate() {
-            let existing = self.checksums[slot];
-            if existing == 0 {
-                let later = slots
-                    .clone()
-                    .skip(step + 1)
-                    .find(|later| self.checksums[*later] == cell.checksum)
-                    .and_then(|later| self.record_of(later));
-                return Lookup::Absent { later };
+        match self.find(cell) {
+            Some(slot) => match self.record_of(slot) {
+                None if self.life[slot] == PENDING => Lookup::Pending,
+                None => Lookup::Absent,
+                Some(record) if self.records[record].last_traced_frame == 0 => {
+                    Lookup::Untraced(record)
+                }
+                Some(record) => Lookup::Value(record),
+            },
+            None if (0..SEARCH_SLOTS as usize)
+                .any(|step| self.checksums[(cell.key as usize + step) & mask] == 0) =>
+            {
+                Lookup::Absent
             }
-            if existing == cell.checksum {
-                return match self.record_of(slot) {
-                    None if self.life[slot] == PENDING => Lookup::Pending,
-                    None => Lookup::Absent { later: None },
-                    Some(record) if self.records[record].last_traced_frame == 0 => {
-                        Lookup::Untraced(record)
-                    }
-                    Some(record) => Lookup::Value(record),
-                };
-            }
+            None => Lookup::Full,
         }
-        Lookup::Full
     }
 
     /// Live slots whose checksum also stands in one of the next 2 slots with a
@@ -359,6 +402,53 @@ impl CacheTable {
         })
     }
 
+    /// Whether the stored point of each record in `records` lies on a
+    /// surface: a surface whose normal is within 25 degrees of the stored
+    /// normal lies at most 1 cm from the stored point along the stored
+    /// normal. `SURFACE_RAYS` rays test each record. Ray k (1 to 8) starts
+    /// k x 1.25 mm in front of the stored point and runs against the stored
+    /// normal to 1 cm behind the point. One ray that meets such a surface is
+    /// enough. A single ray from 1 cm fails in two cases that are no error of
+    /// the cache: a surface with partial coverage lets a ray pass with the
+    /// probability 1 - coverage (a hash of the ray's origin and direction
+    /// decides), and a mesh with triangles less than 1 cm apart (carpet
+    /// fibres) puts another triangle between the ray's origin and the stored
+    /// point. `run` is a probe camera of the reference path tracer
+    /// (`Renderer::start_probes`). `rejected` counts the rays whose hit
+    /// `Renderer::first_surfaces` rejects.
+    pub(super) fn on_surfaces(
+        &self,
+        game: &mut Renderer,
+        run: &CameraRun,
+        records: &[usize],
+        rejected: &mut usize,
+    ) -> Result<Vec<bool>> {
+        let rays: Vec<_> = records
+            .iter()
+            .flat_map(|record| {
+                let stored = &self.records[*record];
+                (1..=SURFACE_RAYS).map(move |ray| {
+                    let start = ray as f32 * SURFACE_RAY_STEP_M;
+                    (stored.position + stored.normal * start, -stored.normal)
+                })
+            })
+            .collect();
+        Ok(game
+            .first_surfaces(run, &rays, rejected)?
+            .chunks(SURFACE_RAYS)
+            .zip(records)
+            .map(|(surfaces, record)| {
+                let normal = self.records[*record].normal;
+                surfaces.iter().zip(1..).any(|(surface, ray)| {
+                    surface.is_some_and(|surface| {
+                        surface.distance <= ray as f32 * SURFACE_RAY_STEP_M + 0.01
+                            && surface.normal.dot(normal) >= 25f32.to_radians().cos()
+                    })
+                })
+            })
+            .collect())
+    }
+
     /// The render frame of the most recent update of any record.
     pub(super) fn frame(&self) -> u32 {
         self.live()
@@ -368,14 +458,20 @@ impl CacheTable {
     }
 }
 
+/// Rays per stored point in `CacheTable::on_surfaces`.
+const SURFACE_RAYS: usize = 8;
+/// Distance between the starts of two successive rays of one stored point.
+const SURFACE_RAY_STEP_M: f32 = 0.00125;
+
 /// Realtime frames rendered before the table is read.
 const FRAMES: usize = 60;
 
 /// After 60 realtime frames of the board scene under a uniform sky, the CPU
 /// arithmetic gives the GPU's checksum and slot for at least 99.9% of the live
 /// records, each record's level is one of the two levels that its distance
-/// from the camera allows, and a lookup of each record's own cell returns the
-/// record or an earlier record of the same cell.
+/// from the camera allows, each record stores the cell size of its level, a
+/// lookup of each record's own cell returns the record, and no cell has two
+/// records.
 #[test]
 #[ignore = "needs a GPU with ray queries"]
 fn cpu_cells_match_the_gpu_table() -> Result<()> {
@@ -400,7 +496,7 @@ fn cpu_cells_match_the_gpu_table() -> Result<()> {
         table.occupied,
         "live slots and records in use"
     );
-    let (mut matched, mut level_allowed, mut found) = (0, 0, 0);
+    let (mut matched, mut level_allowed, mut sized, mut found) = (0, 0, 0, 0);
     for (slot, _, record) in &live {
         let stored = &table.records[*record];
         assert_eq!(
@@ -418,20 +514,17 @@ fn cpu_cells_match_the_gpu_table() -> Result<()> {
         matched += 1;
         let l = (1.0 + stored.position.distance(camera) / LEVEL_DISTANCE_M).log2();
         level_allowed += usize::from(level == l.floor() as u32 || level == l.floor() as u32 + 1);
+        sized += usize::from(stored.cell_size == cell_size(level));
         let own = table.lookup(cell_of(stored.position, stored.normal, level));
-        found += usize::from(match own {
-            Lookup::Value(index) | Lookup::Untraced(index) => {
-                index == *record || table.records[index].hash_slot < stored.hash_slot
-            }
-            // An empty slot before the record: the next lookup duplicates the cell.
-            Lookup::Absent { later } => later == Some(*record),
-            _ => false,
-        });
+        found += usize::from(matches!(
+            own,
+            Lookup::Value(index) | Lookup::Untraced(index) if index == *record
+        ));
     }
+    let shared = table.shared_checksums();
     eprintln!(
-        "{} live records: {matched} reproduce their checksum and slot, {level_allowed} have an allowed level, {found} are found by a lookup of their own cell; {} slots share a checksum; frame {}",
+        "{} live records: {matched} reproduce their checksum and slot, {level_allowed} have an allowed level, {sized} store the cell size of their level, {found} are found by a lookup of their own cell; {shared} slots share a checksum; frame {}",
         live.len(),
-        table.shared_checksums(),
         table.frame()
     );
     let share = |count: usize| count as f64 / live.len() as f64;
@@ -445,8 +538,59 @@ fn cpu_cells_match_the_gpu_table() -> Result<()> {
         "{level_allowed} of {matched} records have an allowed level"
     );
     assert!(
+        sized == matched,
+        "{sized} of {matched} records store the cell size of their level"
+    );
+    assert!(
         found == matched,
         "{found} of {matched} records are found by a lookup of their cell"
+    );
+    assert_eq!(
+        shared, 0,
+        "slots that share their checksum with a later slot"
+    );
+    Ok(())
+}
+
+/// After 60 realtime frames of the board scene, the stored point of at least
+/// 99.5% of the live records lies on a surface (`CacheTable::on_surfaces`).
+/// The scene has a 6 m floor and a board of 2.4 m x 0.1 m x 0.6 m. A stored
+/// point beyond an edge of the floor or the board, or above or below one of
+/// the board's 0.1 m sides, receives light that no surface point receives.
+#[test]
+#[ignore = "needs a GPU with ray queries"]
+fn every_cell_stores_a_point_on_a_surface() -> Result<()> {
+    let subject = Subject::LowBoard;
+    let table = {
+        let mut game = Renderer::new(&[Mode::Realtime])?;
+        let run = game.start(
+            subject,
+            Mode::Realtime,
+            UVec2::new(640, 360),
+            17,
+            Coverage::Fixed,
+        )?;
+        for _ in 0..FRAMES {
+            game.frame()?;
+        }
+        CacheTable::read(&game, run.camera)?
+    };
+    let live: Vec<usize> = table.live().map(|(_, _, record)| record).collect();
+    assert!(live.len() > 500, "only {} live records", live.len());
+    let mut game = Renderer::new(&[Mode::Reference])?;
+    let run = game.start_probes(subject)?;
+    let mut rejected = 0;
+    let on = table.on_surfaces(&mut game, &run, &live, &mut rejected)?;
+    let off = on.iter().filter(|on| !**on).count();
+    eprintln!(
+        "{} live records: {off} store a point off every surface ({:.1}%); {rejected} probe rays rejected",
+        live.len(),
+        100.0 * off as f64 / live.len() as f64
+    );
+    assert!(
+        off as f64 <= 0.005 * live.len() as f64,
+        "{off} of {} live records store a point that is more than 1 cm from a surface",
+        live.len()
     );
     Ok(())
 }

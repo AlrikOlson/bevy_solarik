@@ -149,8 +149,11 @@ pub fn last_shading_dispatch(world: &World, view: bevy_ecs::entity::Entity) -> O
 /// in order: the stored point (3 f32), the render frame of its last update
 /// (u32, 0 before the first), the stored normal (3 f32), the support radius
 /// (f32), the irradiance (3 f32), the number of averaged updates (f32), the
-/// luminance change (f32), two u32 of the record lists, and the record's slot
-/// (u32).
+/// luminance change (f32), two u32 of the record lists, the record's slot
+/// (u32), the surface point of one lookup that reached the cell since its last
+/// update (3 f32), the random number of that lookup (u32, 0 without one), the
+/// normal of that lookup (3 f32), and the edge length of the cell's cube in
+/// metres (f32).
 #[derive(Debug, Clone, Copy)]
 pub struct CacheLayout {
     pub slots: u64,

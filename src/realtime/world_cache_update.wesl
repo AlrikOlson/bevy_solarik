@@ -28,6 +28,7 @@ import bevy_solarik::realtime::world_cache_priority::PRIORITY_UPDATED_COUNT;
 import bevy_solarik::realtime::world_cache_query::WORLD_CACHE_MAX_TEMPORAL_SAMPLES;
 import bevy_solarik::realtime::world_cache_query::WORLD_CACHE_DIRECT_LIGHT_SAMPLE_COUNT;
 import bevy_solarik::realtime::world_cache_query::WORLD_CACHE_MAX_GI_RAY_DISTANCE;
+import bevy_solarik::realtime::world_cache_query::CELL_DIAGONAL_EDGES;
 import bevy_solarik::realtime::realtime_bindings::WORLD_CACHE_CELL_UPDATES_SOFT_CAP;
 import bevy_solarik::realtime::world_cache_query::query_two_sided_world_cache_with_support;
 import bevy_solarik::realtime::realtime_bindings::view;
@@ -45,6 +46,7 @@ fn sample_di(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(global_inv
     if active_cell_id.x >= selected_world_cache_cell_count() { return; }
 
     let record = world_cache.work_indices[active_cell_id.x];
+    take_offered_point(record);
     let cell_index = world_cache.records[record].hash_slot;
     let geometry_data = world_cache.records[record].geometry;
     var rng = cell_index + constants.frame_index;
@@ -114,6 +116,16 @@ fn sample_gi(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(global_inv
     world_cache.active_cells_new_radiance[active_cell_id.x] = pending;
 }
 
+// Moves the stored point and normal of the cell of `record` to the surface point and normal of
+// one of the lookups that reached the cell since its last update (`offer_point` in
+// world_cache_query.wesl), when there is one. No lookup runs in this dispatch.
+fn take_offered_point(record: u32) {
+    if atomicLoad(&world_cache.records[record].offer) == 0u { return; }
+    world_cache.records[record].geometry.world_position = world_cache.records[record].offered_position;
+    world_cache.records[record].geometry.world_normal = world_cache.records[record].offered_normal;
+    atomicStore(&world_cache.records[record].offer, 0u);
+}
+
 // This frame resets the cache or discards its light after a large measured
 // lighting change (light_change.wesl).
 fn cache_light_discarded() -> bool {
@@ -148,7 +160,10 @@ fn blend_new_samples(@builtin(global_invocation_id) active_cell_id: vec3<u32>) {
 
     // Exponential history retains old contributions unless fully replaced.
     // Round support outward; nonfinite support deliberately fails local reuse.
-    let new_support = pending.w * 1.00001 + 0.01;
+    // The cell's diagonal is added because earlier and later updates trace from
+    // other points of the cell (`take_offered_point`).
+    let new_support = pending.w * 1.00001 + 0.01
+        + CELL_DIAGONAL_EDGES * world_cache.records[record].cell_size;
     let old_support = world_cache.records[record].geometry.support_radius;
     world_cache.records[record].geometry.support_radius = select(
         max(old_support, new_support), new_support, blend_amount == 1.0);

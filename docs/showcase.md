@@ -2,7 +2,7 @@
 
 Each of these twelve videos is a recording of Solarik's realtime renderer. Every frame is one realtime frame at 1920 × 1080, rendered offscreen on an Apple M5 Max through Metal. The scene advances 1/60 s per frame, so each video plays at 60 frames per second. The frame time of a frame covers the pose update, the Bevy app update and the wait for the GPU to finish. Reading the frame back and encoding the video are not included. A video whose median frame time is above 16.7 ms plays faster than the renderer produced it.
 
-The linked files are 1280 × 720 MP4 (H.264) copies of at most 4 MB each. Their compression removes part of the grain that the defect lists below describe; the lists describe the 1920 × 1080 recordings. Record a video again to get the 1920 × 1080 MP4 file. The bathroom, bedroom, old vintage car and house videos were recorded on 2026-12-05 and the other eight on 2026-12-06, all with one build.
+The linked files are 1280 × 720 MP4 (H.264) copies of at most 4 MB each. Their compression removes part of the grain that the defect lists below describe; the lists describe the 1920 × 1080 recordings. Record a video again to get the 1920 × 1080 MP4 file. The bathroom, bedroom, house and lamp videos were recorded on 2026-12-06 with the present renderer, in which each [world cache](world-cache-audit.md) cell moves its stored point before each update. The other eight were recorded with an earlier build, the old vintage car on 2026-12-05 and seven on 2026-12-06. Recorded again with the present renderer, the still image of each of those eight differs from that of the build before the change by a mean absolute difference of 0.08 to 0.63 of 255 levels per colour channel, so their copies were kept.
 
 ## Benchmark scenes
 
@@ -21,13 +21,13 @@ In all eight videos every pixel traces its own lighting rays. See [Lighting rays
 | [Pontiac GTO 67](#pontiac-gto-67) | 10 s | 48.50 ms | 52.36 ms |
 | [4060.b Spaceship](#4060b-spaceship) | 10 s | 29.40 ms | 30.88 ms |
 | [Old vintage car](#old-vintage-car) | 10 s | 49.78 ms | 55.10 ms |
-| [Victorian Style House](#victorian-style-house) | 10 s | 38.44 ms | 40.70 ms |
-| [Bedroom](#bedroom) | 10 s | 151.57 ms | 166.03 ms |
-| [Contemporary Bathroom](#contemporary-bathroom) | 10 s | 58.84 ms | 62.32 ms |
-| [Little Lamp](#little-lamp) | 10 s | 28.34 ms | 30.17 ms |
+| [Victorian Style House](#victorian-style-house) | 10 s | 38.87 ms | 48.90 ms |
+| [Bedroom](#bedroom) | 10 s | 152.75 ms | 167.75 ms |
+| [Contemporary Bathroom](#contemporary-bathroom) | 10 s | 60.39 ms | 69.02 ms |
+| [Little Lamp](#little-lamp) | 10 s | 28.55 ms | 30.12 ms |
 | [Glass of Water](#glass-of-water) | 10 s | 135.45 ms | 160.34 ms |
 
-None of these eight videos reaches the 16.7 ms that 60 frames per second allows. At the default lighting rate the first 120 frames of the bathroom video take a median of 41.3 ms, the bedroom's 125.6 ms, the old vintage car's 38.4 ms and the house's 32.0 ms ([Denoising of opaque surfaces](denoising.md#cost)).
+None of these eight videos reaches the 16.7 ms that 60 frames per second allows. In the house recording 77 of the 600 frames took about 9 ms longer than the median, 64 of them 6 frames after the one before; the other 523 frames have a 99th percentile of 40.08 ms. The recorder compresses each frame to PNG on 6 threads while the next frame renders, and such frames appear when other applications use the processor at the same time: four more recordings of this scene in the same hour hold 0 to 9 of them. At the default lighting rate the first 120 frames of the bathroom video take a median of 41.3 ms, the bedroom's 125.6 ms, the old vintage car's 38.4 ms and the house's 32.0 ms ([Denoising of opaque surfaces](denoising.md#cost)).
 
 Each section lists the defects that are visible in its video. [Causes of the differences](benchmark-scenes.md#causes-of-the-differences) states the causes that are measured. Where a section states the change of luma between consecutive frames, the value is the mean absolute difference of 8-bit luma between frames 120 and 121, 300 and 301, and 540 and 541 of the 1920 × 1080 recording, given as the range of the three values. Camera motion and grain both add to it.
 
@@ -93,14 +93,15 @@ The video starts at the scene's own camera, 49.6 scene units from the house meas
 
 ![Left: Tungsten's image of a white two-storey wooden house with a porch. Right: the first frame of the video from the same camera](images/showcase/benchmark-house.jpg)
 
-[Watch the video (MP4, 2.8 MB)](videos/benchmark-house-720p.mp4)
+[Watch the video (MP4, 2.7 MB)](videos/benchmark-house-720p.mp4)
 
-The mean luma of the first frame is 92% of the mean luma of Tungsten's image, and 16 of 64 tiles are within 10%. Tungsten rendered its image with an analytic sky and sun. The Mitsuba file has a photographed sky instead, so the two images differ in the sky, in the direction of the light on the house and in the shadows.
+The mean luma of the first frame is 93% of the mean luma of Tungsten's image, and 15 of 64 tiles are within 10%. Tungsten rendered its image with an analytic sky and sun. The Mitsuba file has a photographed sky instead, so the two images differ in the sky, in the direction of the light on the house and in the shadows.
 
 Visible defects:
 
-- In the last 2 s of the video, separate bright pixels surround the sun's highlights on the porch gable and on the wall to the right of the porch, over a width of 40 to 70 pixels.
-- From 8.7 s to 9.8 s the panes of the ground-floor windows show an orange fill with grain; before and after they are dark. The video was recorded four more times: one of two recordings with this build and one of two with the earlier build show the same fill from 8.7 s or 8.8 s, and the other two show dark panes. The cause is not yet measured.
+- In the last 2 s of the video, separate bright pixels surround the sun's highlight on the porch gable.
+- Between 6.3 s and 8.0 s, groups of separate bright pixels appear on the back wall of the balcony and, at 6.3 s, on the left edge of the gable above it.
+- From 8.8 s to the end of the video, the two panes of the balcony door and the pane above it show an orange fill with grain; before that they are dark. The video was recorded four more times with this renderer: one recording shows the same fill and three show dark panes. In three of six recordings of earlier builds the panes of the ground-floor windows showed such a fill from 8.7 s to 9.8 s; in all five recordings of this renderer those panes are dark. The cause is not yet measured.
 - The `gamma` tone map turns every value above 1 into white, so the clouds and the sun's highlights have no detail.
 - The shaded porch shows grain 1 to 2 pixels wide.
 
@@ -114,11 +115,11 @@ The video starts at the scene's own camera, and the camera moves 1.4 scene units
 
 [Watch the video (MP4, 2.4 MB)](videos/benchmark-bedroom-720p.mp4)
 
-The mean luma of the first frame is 102% of the mean luma of Tungsten's image, and 45 of 64 tiles are within 10%. 14 of the 16 tiles of the two bottom rows, which show the wooden floor, the carpet and the bed, have 1.11 to 1.47 times the luma of Tungsten's image. The wooden floor and the wooden furniture are `roughplastic` materials, which the importer converts with a brighter diffuse base than Tungsten's ([Diffuse base of a plastic](benchmark-scenes.md#diffuse-base-of-a-plastic)).
+The mean luma of the first frame is 100% of the mean luma of Tungsten's image, and 49 of 64 tiles are within 10%. 11 of the 16 tiles of the two bottom rows, which show the wooden floor, the carpet and the bed, have 1.11 to 1.38 times the luma of Tungsten's image. The wooden floor and the wooden furniture are `roughplastic` materials, which the importer converts with a brighter diffuse base than Tungsten's ([Diffuse base of a plastic](benchmark-scenes.md#diffuse-base-of-a-plastic)).
 
 Visible defects:
 
-- The median frame time is 9.1 times the 16.7 ms that 60 frames per second allows.
+- The median frame time is 9.2 times the 16.7 ms that 60 frames per second allows.
 - The curtains show as a pattern of light and dark pixels. Tungsten's image shows an even mix of curtain and wall.
 - The four lamp shades show as clear glass with bright pixels. Tungsten's image shows an even blur.
 - The mirror above the chest of drawers holds isolated bright pixels.
@@ -131,17 +132,17 @@ The video starts at the position and direction of the scene's own camera. Tungst
 
 ![Left: Tungsten's image of a bathroom with a window blind, a wall mirror, a wooden cabinet and a bathtub. Right: the first frame of the video from the same camera position, with a wider frame](images/showcase/benchmark-bathroom.jpg)
 
-[Watch the video (MP4, 3.9 MB)](videos/benchmark-bathroom-720p.mp4)
+[Watch the video (MP4, 3.7 MB)](videos/benchmark-bathroom-720p.mp4)
 
-In the part of the frame that Tungsten's image covers, the mean luma of the first frame is 105% of the mean luma of Tungsten's image, and 45 of 64 tiles are within 10%. The 9 tiles that show the wood cabinet have 1.29 to 1.55 times the luma of Tungsten's image. The wood is a `roughplastic` material, which the importer converts with a brighter diffuse base than Tungsten's ([Diffuse base of a plastic](benchmark-scenes.md#diffuse-base-of-a-plastic)).
+In the part of the frame that Tungsten's image covers, the mean luma of the first frame is 103% of the mean luma of Tungsten's image, and 49 of 64 tiles are within 10%. The 9 tiles that show the wood cabinet have 1.21 to 1.52 times the luma of Tungsten's image. The wood is a `roughplastic` material, which the importer converts with a brighter diffuse base than Tungsten's ([Diffuse base of a plastic](benchmark-scenes.md#diffuse-base-of-a-plastic)).
 
 Visible defects:
 
-- The wall, the shelf and the wallpaper seen in the mirror carry grain 1 to 2 pixels wide that changes every frame. The same wall seen directly is smooth. The change of luma between consecutive frames is 2.7 to 5.3 of 255 levels. It was 4.0 to 6.8 before the denoiser averaged the wood and the floor tiles over nearby pixels.
+- The wall, the shelf and the wallpaper seen in the mirror carry grain 1 to 2 pixels wide that changes every frame. The same wall seen directly is smooth. The change of luma between consecutive frames is 2.6 to 5.1 of 255 levels. It was 4.0 to 6.8 before the denoiser averaged the wood and the floor tiles over nearby pixels.
 - Tungsten's image shows the reflection of the window as a bright arc on each glass bulb. The bulbs in the video lack it.
 - A glass bulb seen in the mirror is a grey disc with grain. Tungsten's image shows refracting glass.
 - In the far part of the floor, next to the bathtub, the white joints between the tiles show as rows of separate dots. The joints are narrower than a pixel there, and the floor texture has one mip level.
-- The median frame time is 3.5 times the 16.7 ms that 60 frames per second allows.
+- The median frame time is 3.6 times the 16.7 ms that 60 frames per second allows.
 
 Scene: [Contemporary Bathroom](https://benedikt-bitterli.me/resources/) by Mareck, CC0.
 
@@ -151,7 +152,7 @@ The video starts with a view direction 12° to the side of the scene's own camer
 
 ![Left: Tungsten's image of a black desk lamp with a cable on a grey backdrop. Right: the first frame of the video, 12 degrees to the side and farther away](images/showcase/benchmark-lamp.jpg)
 
-[Watch the video (MP4, 1.3 MB)](videos/benchmark-lamp-720p.mp4)
+[Watch the video (MP4, 1.2 MB)](videos/benchmark-lamp-720p.mp4)
 
 The dark stripes on the floor at the left are the shadows of the lamp arms. Tungsten's image shows the same stripes.
 

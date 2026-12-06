@@ -14,7 +14,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 pub const WORLD_CACHE_SIZE: u64 = 1 << 20;
 const INITIAL_RECORDS: u32 = 16_384;
-pub(super) const RECORD_BYTES: u64 = 64;
+pub(super) const RECORD_BYTES: u64 = 96;
 const CACHE_UPDATES: u64 = 40_000;
 const WORK_WORDS: u64 = WORLD_CACHE_SIZE / 8;
 const _: () = assert!(WORK_WORDS >= CACHE_UPDATES);

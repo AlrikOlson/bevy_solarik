@@ -42,6 +42,16 @@ struct WorldCacheRecord {
     free_record: u32,
     active_record: u32,
     hash_slot: u32,
+    // The surface point and normal of one lookup that reached this cell since
+    // the cell's last update (`offer_point`). The next update moves `geometry`
+    // to them (`take_offered_point`).
+    offered_position: vec3f,
+    // 0: no offer. Bit 31: a lookup is writing its offer. Bits 0 to 30: the
+    // random number of the lookup whose point and normal the two fields hold.
+    offer: atomic<u32>,
+    offered_normal: vec3f,
+    // Edge length in metres of the cell's cube.
+    cell_size: f32,
 }
 
 struct WorldCacheStorage {
