@@ -367,11 +367,28 @@ mod tests {
                     .all(|n| (Vec3::from_array(*n).length_squared() - 1.0).abs() < 1e-4),
                 "non-unit shading normal on {name}"
             );
+            // A sharp edge has two rings of vertices at the same positions,
+            // one ring for the surface on each side (`closed_rings`). Vertices
+            // at one position count as one vertex of the surface.
+            let Some(VertexAttributeValues::Float32x3(positions)) =
+                mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+            else {
+                panic!("missing positions on {name}");
+            };
+            let mut first_at = HashMap::new();
+            let welded: Vec<usize> = positions
+                .iter()
+                .enumerate()
+                .map(|(vertex, position)| {
+                    *first_at.entry(position.map(f32::to_bits)).or_insert(vertex)
+                })
+                .collect();
             let mut edges = HashMap::new();
             let indices: Vec<_> = mesh
                 .indices()
                 .expect("indexed kitchen body")
                 .iter()
+                .map(|vertex| welded[vertex])
                 .collect();
             let (faces, remainder) = indices.as_chunks::<3>();
             assert!(remainder.is_empty(), "incomplete triangle on {name}");
