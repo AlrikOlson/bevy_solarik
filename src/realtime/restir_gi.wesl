@@ -35,7 +35,9 @@ import bevy_solarik::scene::raytracing_scene_bindings::RAY_T_MIN;
 import bevy_solarik::scene::raytracing_scene_bindings::ray_max_distance;
 import bevy_solarik::realtime::world_cache_query::query_two_sided_world_cache_with_support;
 import bevy_solarik::realtime::world_cache_query::WORLD_CACHE_CELL_LIFETIME;
-import bevy_solarik::realtime::realtime_bindings::view_output;
+import bevy_solarik::realtime::surface_light::{
+    SurfaceLight, without_diffuse_factor, light_factors, add_light, sampling_colour, store_occluder_sample,
+};
 import bevy_solarik::realtime::realtime_bindings::gi_reservoirs_a;
 import bevy_solarik::realtime::realtime_bindings::gi_reservoirs_b;
 import bevy_solarik::realtime::realtime_bindings::gbuffer;
@@ -89,13 +91,17 @@ fn initial_and_temporal(@builtin(global_invocation_id) dispatch: vec3<u32>) {
         return;
     }
 
-    let initial_reservoir = generate_initial_reservoir(surface.world_position, surface.world_normal, &rng);
+    // This frame's occluder sample (surface_light.wesl); negative when the
+    // pixel drew no direction.
+    var occluder = -1.0;
+    let initial_reservoir = generate_initial_reservoir(surface.world_position, surface.world_normal, &rng, &occluder);
+    if occluder >= 0.0 { store_occluder_sample(global_id.xy, occluder); }
 @if(CAMERA_CACHE_SOURCE) {
     gi_reservoirs_b[pixel_index] = pack_reservoir(initial_reservoir);
 }
 @if(!CAMERA_CACHE_SOURCE) {
     let temporal = load_temporal_reservoir(global_id.xy, depth, surface.world_position, surface.world_normal);
-    let merge_result = merge_reservoirs(initial_reservoir, surface.world_position, surface.world_normal, surface.material.base_color / PI,
+    let merge_result = merge_reservoirs(initial_reservoir, surface.world_position, surface.world_normal, sampling_colour(surface.material.base_color) / PI,
         temporal.reservoir, temporal.world_position, temporal.world_normal, temporal.diffuse_brdf, &rng);
 
     gi_reservoirs_b[pixel_index] = pack_reservoir(merge_result.merged_reservoir);
@@ -132,7 +138,7 @@ fn spatial_and_shade(@builtin(global_invocation_id) dispatch: vec3<u32>) {
 
     let input_reservoir = unpack_reservoir(gi_reservoirs_b[pixel_index]);
     let spatial = load_spatial_reservoir(global_id.xy, depth, surface.world_position, surface.world_normal, &rng);
-    let merge_result = merge_reservoirs(input_reservoir, surface.world_position, surface.world_normal, surface.material.base_color / PI,
+    let merge_result = merge_reservoirs(input_reservoir, surface.world_position, surface.world_normal, sampling_colour(surface.material.base_color) / PI,
         spatial.reservoir, spatial.world_position, spatial.world_normal, spatial.diffuse_brdf, &rng);
     var combined_reservoir = merge_result.merged_reservoir;
 
@@ -141,18 +147,24 @@ fn spatial_and_shade(@builtin(global_invocation_id) dispatch: vec3<u32>) {
 
     let wo = camera_outgoing(surface.world_position, view.view_from_world, view.clip_from_view);
     // Both lobes use the same selected endpoint and its current visibility.
-    var brdf = evaluate_diffuse_brdf(wo, merge_result.wi, surface.world_normal, surface.material);
+    let arriving = shade_gi_connection(surface.world_position, surface.world_normal, combined_reservoir.sample_point_world_position, combined_reservoir.radiance, combined_reservoir.unbiased_contribution_weight);
+    var light = SurfaceLight(arriving * evaluate_diffuse_brdf(wo, merge_result.wi, surface.world_normal,
+        without_diffuse_factor(surface.material)), vec3f(0.0));
     if surface.material.roughness > DIFFUSE_GI_REUSE_ROUGHNESS_THRESHOLD {
-        brdf += evaluate_specular_brdf(wo, merge_result.wi, surface.world_normal, surface.material);
+        light.specular = arriving * evaluate_specular_brdf(wo, merge_result.wi, surface.world_normal, surface.material)
+            / light_factors(surface.material, surface.world_normal, wo).specular;
     }
-
-    var pixel_color = textureLoad(view_output, attachment_pixel(global_id.xy));
-    pixel_color += vec4(shade_gi_connection(surface.world_position, surface.world_normal, combined_reservoir.sample_point_world_position, combined_reservoir.radiance, combined_reservoir.unbiased_contribution_weight) * view.exposure * brdf, 0.0);
-    textureStore(view_output, attachment_pixel(global_id.xy), pixel_color);
+    add_light(global_id.xy, light);
 }
 
 
-fn generate_initial_reservoir(world_position: vec3<f32>, world_normal: vec3<f32>, rng: ptr<function, u32>) -> Reservoir {
+// One new indirect lighting sample of the surface point. `occluder` receives
+// the point's occluder sample (surface_light.wesl): w / t for a ray of length t
+// metres that hit a surface, where w is the cosine-weighted density of the
+// ray's direction divided by the density it was drawn from, and 0 for a ray
+// that left the scene or a direction below the surface.
+fn generate_initial_reservoir(world_position: vec3<f32>, world_normal: vec3<f32>, rng: ptr<function, u32>,
+    occluder: ptr<function, f32>) -> Reservoir {
     var reservoir = empty_reservoir();
 @if(REGIONAL_HISTORY) {
     // Unknown path transport fails closed for bounded regional reuse.
@@ -164,6 +176,7 @@ fn generate_initial_reservoir(world_position: vec3<f32>, world_normal: vec3<f32>
     // A full-sphere sky draw below the receiver has zero contribution.
     // Do not resample it: conditioning would change the mixture PDF.
     if dot(world_normal, ray_direction) <= 0.0 {
+        *occluder = 0.0;
         reservoir.confidence_weight = 1.0;
         reservoir.sample_point_world_position = world_position + ray_direction * SKY_SAMPLE_DISTANCE;
         reservoir.sample_point_world_normal = -ray_direction;
@@ -178,6 +191,7 @@ fn generate_initial_reservoir(world_position: vec3<f32>, world_normal: vec3<f32>
 }
 
     if scene_hit_is_miss(ray) {
+        *occluder = 0.0;
         // The ray left the scene: it sees the sky. The sample point is a far
         // point on the ray facing back at us, so reuse, the jacobian and the
         // neighbours' visibility test work as for any other sample; its
@@ -190,6 +204,7 @@ fn generate_initial_reservoir(world_position: vec3<f32>, world_normal: vec3<f32>
         return reservoir;
     }
 
+    *occluder = dot(world_normal, ray_direction) / PI * direction_sample.inverse_pdf / max(ray.t, 1e-4);
 @if(UNTEXTURED_TRIANGLES || OPAQUE_TRANSPORT) {
     // Direct lighting owns an emissive mesh. A black absorbing surface
     // with no emission still supplies a real, zero-radiance GI endpoint.
@@ -326,7 +341,7 @@ fn load_temporal_reservoir_inner(temporal_pixel_id: vec2<u32>, depth: f32, world
     }
 }
 
-    return NeighborInfo(temporal_reservoir, temporal_surface.world_position, temporal_surface.world_normal, temporal_surface.material.base_color / PI);
+    return NeighborInfo(temporal_reservoir, temporal_surface.world_position, temporal_surface.world_normal, sampling_colour(temporal_surface.material.base_color) / PI);
 }
 
 fn load_spatial_reservoir(pixel_id: vec2<u32>, depth: f32, world_position: vec3<f32>, world_normal: vec3<f32>, rng: ptr<function, u32>) -> NeighborInfo {
@@ -338,7 +353,7 @@ fn load_spatial_reservoir(pixel_id: vec2<u32>, depth: f32, world_position: vec3<
         let packed = textureLoad(gbuffer, attachment_pixel(spatial_pixel_id), 0);
         if mirror_pixel(packed) { continue; }
         let spatial_surface = gpixel_resolve(packed, spatial_depth, spatial_pixel_id, view.main_pass_viewport.zw, view.world_from_clip);
-        let spatial_diffuse_brdf = spatial_surface.material.base_color / PI;
+        let spatial_diffuse_brdf = sampling_colour(spatial_surface.material.base_color) / PI;
         if pixel_dissimilar(depth, world_position, spatial_surface.world_position, world_normal, spatial_surface.world_normal, view) {
             continue;
         }
@@ -430,6 +445,11 @@ struct ReservoirMergeResult {
     wi: vec3<f32>,
 }
 
+// `canonical_diffuse_brdf` and `other_diffuse_brdf` weight the colour channels
+// of a sample's radiance in each receiver's target function. Callers pass
+// `sampling_colour` of the base colour over pi: the stored diffuse light
+// excludes the base colour and neighbouring pixels use it, so a receiver with
+// a black or saturated base colour must keep samples of every colour.
 fn merge_reservoirs(
     canonical_reservoir: Reservoir,
     canonical_world_position: vec3<f32>,

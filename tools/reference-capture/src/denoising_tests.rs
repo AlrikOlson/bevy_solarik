@@ -1,14 +1,16 @@
 //! Exercise the game's camera path, including switches that leave its target allocation intact.
 use super::*;
-use bevy_solarik::realtime::{SolarikDenoising, graphics_debug::denoised_signal};
+use bevy_solarik::realtime::{SolarikDenoising, graphics_debug::denoised_diffuse};
 
+/// The view of the denoiser's filtered diffuse light and the largest number
+/// of frames that one of its pixels averages.
 fn history(
     renderer: &Renderer,
     camera: Entity,
 ) -> Result<(bevy::render::render_resource::TextureViewId, f32)> {
     let view = renderer.render_entity(camera).ok_or("missing camera")?;
-    let signal = denoised_signal(renderer.app.sub_app(RenderApp).world(), view)
-        .ok_or("missing denoised signal")?;
+    let signal = denoised_diffuse(renderer.app.sub_app(RenderApp).world(), view)
+        .ok_or("missing denoised diffuse light")?;
     let pixels = read_texture(&renderer.device, &renderer.queue, signal.texture())
         .map_err(|e| format!("denoiser history readback: {e}"))?;
     let count = pixels.iter().map(|p| p[3]).fold(0.0, f32::max);
@@ -45,7 +47,7 @@ fn denoising_follows_the_camera_and_rejects_stale_radiance() -> Result<()> {
         .entity_mut(run.camera)
         .insert(SolarikDenoising::Raw);
     renderer.frame()?;
-    assert!(denoised_signal(renderer.app.sub_app(RenderApp).world(), view).is_none());
+    assert!(denoised_diffuse(renderer.app.sub_app(RenderApp).world(), view).is_none());
     renderer
         .app
         .world_mut()

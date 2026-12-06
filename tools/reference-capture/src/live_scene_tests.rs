@@ -451,15 +451,15 @@ fn check_edit_image(
     size: UVec2,
     directory: Option<&std::path::Path>,
 ) -> Result<serde_json::Value> {
-    use bevy_solarik::realtime::graphics_debug::denoised_signal;
+    use bevy_solarik::realtime::graphics_debug::denoised_diffuse;
 
     let masks = game.actor_visibility(view)?;
     let hdr = game.linear_frame(view, 1)?;
     let render_view = game
         .render_entity(view.camera)
         .ok_or("missing render view")?;
-    let signal = denoised_signal(game.app.sub_app(RenderApp).world(), render_view)
-        .ok_or("missing denoised surface")?;
+    let signal = denoised_diffuse(game.app.sub_app(RenderApp).world(), render_view)
+        .ok_or("missing denoised diffuse light")?;
     let history = read_texture(&game.device, &game.queue, signal.texture())?;
     let shadow = counts(&masks, 2);
     assert_eq!(&shadow[..2], &[0, 0]);
@@ -499,7 +499,27 @@ fn check_edit_image(
                 "paint at frame {frame}, view {index}, lane {lane}: {rgb}"
             );
             if lane == 0 {
-                if event != "hold" {
+                // The denoiser stores light without the surface's own base
+                // colour, so it keeps its history through a paint edit, and
+                // the frame of the edit must show the new paint alone. With
+                // settled lighting, red is 0.06 of blue under the blue paint
+                // and blue is 0.15 of red under the original paint. A share of
+                // 6% of the previous frame's colour would raise the first
+                // ratio above 0.1 and a share of 5% the second above 0.2.
+                // Every other edit changes the light that reaches the face or
+                // the surface that the pixels show, and must clear the history.
+                let paint_edit = matches!(event, "blue" | "restore paint");
+                if paint_edit {
+                    assert!(
+                        if blue {
+                            rgb.x < 0.1 * rgb.z
+                        } else {
+                            rgb.z < 0.2 * rgb.x
+                        },
+                        "the colour before the paint edit remains on frame {frame}, view {index}: {rgb}"
+                    );
+                }
+                if event != "hold" && !paint_edit {
                     assert_eq!(
                         max_history, 1.0,
                         "denoiser retained pre-edit light on frame {frame}, view {index}"

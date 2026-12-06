@@ -30,7 +30,7 @@ def read_guides(directory, frame, view, size):
     w, h = size
     stem = directory / f"frame-{frame:03}-{view}"
     g = np.fromfile(stem.with_suffix(".guides"), "<u4").reshape(h, w, 4)
-    count = np.fromfile(stem.with_suffix(".signal"), "<f2").reshape(h, w, 4)[..., 3]
+    count = np.fromfile(stem.with_suffix(".specular"), "<f2").reshape(h, w, 4)[..., 3]
     return g, count
 
 

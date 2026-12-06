@@ -13,6 +13,8 @@ mod vanity;
 use super::Result;
 use bevy::{
     asset::RenderAssetUsages,
+    color::ColorToPacked,
+    image::ImageSampler,
     light::SunDisk,
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
@@ -58,6 +60,13 @@ pub enum Subject {
     /// A rough metal floor that reflects one square emitter, seen with the
     /// vertical field of view `GLOSSY_FLOOR_FOVS[index]`.
     GlossyFloor(usize),
+    /// Two squares side by side: the left one has a base colour texture, the
+    /// right one has the mean colour of that texture. `PANEL_PAIR_CASES[index]`
+    /// gives their roughness and the camera's vertical field of view.
+    PanelPair(usize),
+    /// A board `LOW_BOARD_GAP` above a floor under a uniform sky; the camera
+    /// sees the floor under the board.
+    LowBoard,
 }
 
 /// A camera pose with its vertical field of view and near plane.
@@ -73,6 +82,8 @@ impl Subject {
             Self::Calibration => "calibration",
             Self::TwoSided => "two-sided",
             Self::GlossyFloor(_) => "glossy-floor",
+            Self::PanelPair(_) => "panel-pair",
+            Self::LowBoard => "low-board",
             Self::Arcade => "arcade",
             Self::Desk => "desk",
             Self::Vanity => "vanity",
@@ -137,6 +148,12 @@ impl Subject {
                 Vec3::ZERO,
                 GLOSSY_FLOOR_FOVS[index],
             ),
+            Self::PanelPair(index) => (
+                Vec3::new(0.0, 0.0, PANEL_PAIR_CAMERA_DISTANCE),
+                Vec3::ZERO,
+                PANEL_PAIR_CASES[index].fov_degrees,
+            ),
+            Self::LowBoard => (Vec3::new(0.0, 0.9, 4.0), Vec3::new(0.0, 0.0, -0.1), 40.0),
             Self::Actor | Self::ActorBaked => actor::camera(),
             Self::Kitchen | Self::KitchenPanes | Self::KitchenCounter => kitchen::camera(0.0),
             Self::Desk => (Vec3::new(1.85, 1.55, 3.25), Vec3::new(0.0, 0.74, 0.0), 35.0),
@@ -278,6 +295,8 @@ pub fn setup(world: &mut World, subject: Subject) -> Result<usize> {
         Subject::Desk => desk(world)?,
         Subject::TwoSided => two_sided(world)?,
         Subject::GlossyFloor(_) => glossy_floor(world)?,
+        Subject::PanelPair(index) => panel_pair(world, &PANEL_PAIR_CASES[index])?,
+        Subject::LowBoard => low_board(world)?,
         Subject::Arcade => arcade::setup(world)?,
         Subject::Actor | Subject::ActorBaked => {
             actor::setup(world, (subject == Subject::ActorBaked).then_some(120))?
@@ -388,6 +407,157 @@ fn glossy_floor(world: &mut World) -> Result<()> {
         &light,
         Transform::from_translation(position).looking_at(2.0 * position, Vec3::Y),
     );
+    Ok(())
+}
+
+/// One case of the `PanelPair` subject.
+pub struct PanelPairCase {
+    /// Perceptual roughness of both squares.
+    pub roughness: f32,
+    /// Vertical field of view of the camera, in degrees.
+    pub fov_degrees: f32,
+}
+
+/// At 360 image rows the realtime renderer traces lighting rays in every
+/// pixel at 45 degrees and in one pixel of each 2 x 2 pixel cell at 24
+/// degrees. A perceptual roughness of 0.12 is below 0.15, the value below
+/// which the specular lobe of a surface is not filtered.
+pub const PANEL_PAIR_CASES: [PanelPairCase; 3] = [
+    PanelPairCase {
+        roughness: 0.6,
+        fov_degrees: 45.0,
+    },
+    PanelPairCase {
+        roughness: 0.6,
+        fov_degrees: 24.0,
+    },
+    PanelPairCase {
+        roughness: 0.12,
+        fov_degrees: 45.0,
+    },
+];
+
+/// Distance in metres from the `PanelPair` camera to the plane of the squares.
+pub const PANEL_PAIR_CAMERA_DISTANCE: f32 = 3.4;
+
+/// Distance in metres from the centre of each `PanelPair` square to x = 0.
+/// The textured square is at -x, the plain square at +x.
+pub const PANEL_PAIR_OFFSET: f32 = 0.6;
+
+/// Two 1 m squares in the plane z = 0 that face +z. The left square's base
+/// colour texture holds (0.5, 0.35, 0.2) x (1 + 0.5 sin(16 pi u) sin(16 pi v)),
+/// 8 periods per side; the right square has the mean colour of the texture's
+/// texels. A 1 m square emitter 2 m above them and 1.2 m in front faces down
+/// and lights both squares and a 6 m square floor 0.55 m below their centres.
+/// The scene is mirror-symmetric about x = 0 except for the texture, so both
+/// squares receive the same light.
+fn panel_pair(world: &mut World, case: &PanelPairCase) -> Result<()> {
+    const TEXELS: u32 = 128;
+    const COLOUR: [f32; 3] = [0.5, 0.35, 0.2];
+    let wave = |texel: u32| (8.0 * TAU * (texel as f32 + 0.5) / TEXELS as f32).sin();
+    let mut data = Vec::with_capacity((TEXELS * TEXELS * 4) as usize);
+    let mut sum = Vec3::ZERO;
+    for y in 0..TEXELS {
+        for x in 0..TEXELS {
+            let scale = 1.0 + 0.5 * wave(x) * wave(y);
+            let [r, g, b] = COLOUR.map(|channel| channel * scale);
+            let bytes = Srgba::from(LinearRgba::rgb(r, g, b)).to_u8_array();
+            sum += LinearRgba::from(Srgba::from_u8_array(bytes)).to_vec3();
+            data.extend(bytes);
+        }
+    }
+    let mean = sum / (TEXELS * TEXELS) as f32;
+    let mut image = Image::new(
+        Extent3d {
+            width: TEXELS,
+            height: TEXELS,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::default(),
+    );
+    image.sampler = ImageSampler::linear();
+    let image = world.resource_mut::<Assets<Image>>().add(image);
+    let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
+    let textured = materials.add(StandardMaterial {
+        base_color_texture: Some(image),
+        perceptual_roughness: case.roughness,
+        ..default()
+    });
+    let plain = materials.add(StandardMaterial {
+        base_color: Color::linear_rgb(mean.x, mean.y, mean.z),
+        perceptual_roughness: case.roughness,
+        ..default()
+    });
+    let square = ray_mesh(world, Mesh::from(Rectangle::new(1.0, 1.0)))?;
+    for (material, x) in [(&textured, -PANEL_PAIR_OFFSET), (&plain, PANEL_PAIR_OFFSET)] {
+        place(world, &square, material, Transform::from_xyz(x, 0.0, 0.0));
+    }
+    let floor = ray_mesh(world, Mesh::from(Rectangle::new(6.0, 6.0)))?;
+    let white = material(world, [0.8, 0.8, 0.8], 1.0, 0.0);
+    place(
+        world,
+        &floor,
+        &white,
+        Transform::from_xyz(0.0, -0.55, 0.0).with_rotation(Quat::from_rotation_x(-PI / 2.0)),
+    );
+    let light = emissive(world, [20.0, 20.0, 20.0]);
+    // A rotation of 90 degrees about x turns the emitting +z face toward -y.
+    place(
+        world,
+        &square,
+        &light,
+        Transform::from_xyz(0.0, 2.0, 1.2).with_rotation(Quat::from_rotation_x(PI / 2.0)),
+    );
+    Ok(())
+}
+
+/// Height in metres of the underside of the `LowBoard` board above the floor.
+pub const LOW_BOARD_GAP: f32 = 0.08;
+
+/// Distance in metres from the front edge of the `LowBoard` board, at z = 0,
+/// to its back edge.
+pub const LOW_BOARD_DEPTH: f32 = 0.6;
+
+/// A 6 m square floor at y = 0 and a board 2.4 m wide, `LOW_BOARD_DEPTH` deep
+/// and 0.1 m thick whose underside is `LOW_BOARD_GAP` above the floor. The
+/// board covers the floor from z = 0 back to z = -`LOW_BOARD_DEPTH`. A sky of
+/// radiance 1 in every direction is the only light source, so no light takes
+/// the renderer's direct lighting path. The floor in front of the board sees
+/// the sky; the floor under the board sees the sky only through the gap, and
+/// the light on it falls to a fraction within a distance equal to the gap.
+/// The camera at (0, 0.9, 4) looks under the board and sees the floor up to
+/// 0.39 m behind the front edge. At 360 image rows one pixel covers 8 mm
+/// across the view direction and 36 mm of the floor along it.
+fn low_board(world: &mut World) -> Result<()> {
+    const THICKNESS: f32 = 0.1;
+    let white = material(world, [0.8, 0.8, 0.8], 1.0, 0.0);
+    let floor = ray_mesh(world, Mesh::from(Rectangle::new(6.0, 6.0)))?;
+    place(
+        world,
+        &floor,
+        &white,
+        Transform::from_rotation(Quat::from_rotation_x(-PI / 2.0)),
+    );
+    let board = ray_mesh(
+        world,
+        Mesh::from(Cuboid::new(2.4, THICKNESS, LOW_BOARD_DEPTH)),
+    )?;
+    place(
+        world,
+        &board,
+        &white,
+        Transform::from_xyz(0.0, LOW_BOARD_GAP + 0.5 * THICKNESS, -0.5 * LOW_BOARD_DEPTH),
+    );
+    let sky = world
+        .resource_mut::<Assets<Image>>()
+        .add(cubemap(4, |_| Vec3::ONE));
+    world.insert_resource(bevy_solarik::scene::SolarikSkyLight {
+        image: Some(sky),
+        intensity: 1.0,
+    });
     Ok(())
 }
 

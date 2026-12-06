@@ -86,6 +86,10 @@ fn sky_changed() -> bool { return world_cache.sky_revisions.x != world_cache.sky
 @group(1) @binding(49) var previous_direct_light_history: texture_2d<u32>;
 @group(1) @binding(50) var direct_light_history: texture_storage_2d<rgba32uint, write>;
 
+// Diffuse and specular light of each camera pixel's opaque surface, divided by
+// the surface's colour factors. The word layout is in `surface_light.wesl`.
+@group(1) @binding(51) var surface_light: texture_storage_2d<rgba32uint, read_write>;
+
 // Lighting change measurement: the word layout is in `light_change.wesl`.
 @group(1) @binding(44) var<storage, read_write> light_change: array<u32>;
 // History confidence per 3 x 3 pixel block. The confidence pass writes it

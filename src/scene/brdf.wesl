@@ -63,12 +63,22 @@ fn diffuse_sampling_probability(NdotV: f32, material: ResolvedMaterial) -> f32 {
     // A dark coated base still needs frequent reflected-light samples.
     let luma = vec3f(0.2126, 0.7152, 0.0722);
     let diffuse = (1.0 - material.metallic) * dot(material.base_color, luma) * (1.0 - coating.x);
-    let metal = (material.base_color * coating.z + coating.w) *
-        (1.0 + material.base_color * (1.0 / max(coating.z + coating.w, 1e-6) - 1.0));
-    let reflected = mix(coating.x, dot(metal, luma), material.metallic);
+    let reflected = dot(specular_albedo(coating, material), luma);
     if diffuse <= 0.0 { return 0.0; }
     if reflected <= 0.0 { return 1.0; }
     return clamp(diffuse / (diffuse + reflected), 1e-6, 1.0 - 1e-6);
+}
+
+// Fraction of evenly arriving light that the specular lobe reflects towards
+// the outgoing direction (the lobe's directional albedo). `coating` is the
+// coating sample of that direction: its x is the albedo of the dielectric
+// lobe, and its z and w scale and offset the conductor's reflectance at normal
+// incidence. The conductor's albedo includes the multiple-scattering factor of
+// `specular_multiscatter`.
+fn specular_albedo(coating: vec4f, material: ResolvedMaterial) -> vec3f {
+    let metal = (material.base_color * coating.z + coating.w) *
+        (1.0 + material.base_color * (1.0 / max(coating.z + coating.w, 1e-6) - 1.0));
+    return mix(vec3f(coating.x), metal, material.metallic);
 }
 
 fn evaluate_and_sample_brdf(wo: vec3f, normal: vec3f, material: ResolvedMaterial, rng: ptr<function, u32>) -> BrdfSample {

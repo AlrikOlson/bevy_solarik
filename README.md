@@ -199,6 +199,7 @@ If a prop is missing from a reflection, pass its mesh to `prepare_raytracing_mes
 | Highlights break up in a moving mirror | [Reflection antialiasing](docs/reflection-antialiasing.md) · [Facing mirrors](docs/glossy-cache.md) |
 | A room stays bright after sunset | [Lighting history](docs/temporal-response.md) · [Reference convergence](docs/pathtracer-convergence.md) |
 | A sun or lamp shadow needs a sharp edge | [Shadow edges](docs/shadow-edges.md) |
+| A textured wall, floor or cabinet changes between frames under constant light | [Denoising of opaque surfaces](docs/denoising.md) |
 | A surface has a directional or measured finish | [Gaussian dielectric](docs/gaussian-dielectrics.md) · [Dusty terrain](docs/lommel-seeliger.md) · [Scanned detail](docs/surface-detail.md) · [Directional emission](docs/collimated-emission.md) |
 | A night sky needs stars, rings or a faint glow | [Sky images](docs/photometric-sky.md) · [Stellar disks](docs/stellar-disks.md) · [Rings](docs/rings.md) · [Thin volumes](docs/thin-volumes.md) |
 | A camera turns toward a bright window | [Exposure and optical scatter](docs/camera-optics.md) |

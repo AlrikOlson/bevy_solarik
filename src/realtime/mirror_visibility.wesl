@@ -19,6 +19,8 @@ var<immediate> settings: MirrorSettings;
 
 @group(1) @binding(32) var guides: texture_storage_2d<rgba32uint, write>;
 @group(1) @binding(33) var old_guides: texture_2d<u32>;
+// The denoiser's specular light of the previous frame and of this frame
+// (opaque_filter.wesl). This pass writes the pixels of mirrors.
 @group(1) @binding(34) var old_signal: texture_2d<f32>;
 @group(1) @binding(35) var signal: texture_storage_2d<rgba16float, write>;
 fn store_exact(pixel: vec2u, radiance: vec3f, guide: vec4u) {
@@ -55,7 +57,9 @@ fn mirror_visibility(@builtin(global_invocation_id) id: vec3u) {
     var wi = reflect(-wo, primary.world_normal);
     var origin = primary.world_position + RAY_T_MIN * primary.world_normal;
     var weight = fresnel(primary.material.base_color, cos_view);
-    var light = primary.material.emissive;
+    // Light that the mirror reflects towards the camera. `compose` adds the
+    // mirror's own emission (compose.wesl).
+    var light = vec3f(0.0);
     var cone = primary_ray_cone(view.clip_from_view, vec2f(size), distance(primary.world_position, view.world_position));
     for (var bounce = 0u; bounce < 24u; bounce++) {
         let ray = trace_glass_ray_filtered(origin, wi, RAY_T_MIN, ray_max_distance(), cone);

@@ -88,7 +88,7 @@ SOLARIK_BENCHMARK_CAPTURE=target/benchmark-captures \
   cargo test --release -p solarik-reference --bins survey -- --ignored --nocapture
 ```
 
-The `survey` test renders every scene of the manifest at half of Tungsten's film size in each direction. The reference path tracer renders 1,024 samples per pixel; `SOLARIK_BENCHMARK_SAMPLES` sets another count. The realtime renderer renders 30 frames to let temporal accumulation settle, and the test then takes each pixel's mean and standard deviation over the next 60 frames. `SOLARIK_BENCHMARK_ONLY=car,car2` limits the run to the named scenes. The test prints one table row per scene, then one line per scene with the importer's notes. The run of all scenes takes 158 seconds on an Apple M5 Max.
+The `survey` test renders every scene of the manifest at half of Tungsten's film size in each direction. The reference path tracer renders 1,024 samples per pixel; `SOLARIK_BENCHMARK_SAMPLES` sets another count. The realtime renderer renders 30 settle frames, and the test then takes each pixel's mean and standard deviation over the next 60 frames. `SOLARIK_BENCHMARK_SETTLE=400` sets another number of settle frames. `SOLARIK_BENCHMARK_ONLY=car,car2` limits the run to the named scenes. `SOLARIK_BENCHMARK_COVERAGE=taa` renders the realtime images with Bevy's temporal antialiasing, as the showcase recorder does. `SOLARIK_BENCHMARK_COVERAGE=grid` moves the sample position inside each pixel to the four centres of a 2 x 2 grid, one centre per frame, and runs no antialiasing pass. The test prints one table row per scene, then one line per scene with the importer's notes. With `SOLARIK_BENCHMARK_CAPTURE` it also writes `{scene}-deviation.exr`, whose red channel holds each realtime pixel's standard deviation of luminance and whose green channel holds its mean luminance. The run of all scenes takes 174 seconds on an Apple M5 Max.
 
 The realtime images use the default [lighting rate](showcase.md#lighting-rays-per-pixel), in which the pixels of a square cell share one set of lighting rays. At the survey's image sizes the cells are 4 pixels wide in `water-caustic`, `volumetric-caustic` and `cornell-box`; 3 pixels in `glass-of-water`, `veach-mis`, `material-testball`, `teapot`, `teapot-full`, `car2` and `house`; 2 pixels in `veach-bidir` and `lamp`; and 1 pixel in `veach-ajar`, `bathroom`, `bedroom`, `car` and `spaceship`.
 
@@ -96,23 +96,23 @@ Measured on 2026-12-05 on an Apple M5 Max:
 
 | Scene | Size | Reference / Tungsten | Tiles within 5% | Within 10% | Worst tile | Realtime / reference | Tiles within 10% | Worst tile | Deviation, median tile | Deviation, highest tile | Frame ms |
 |---|---|---:|---:|---:|---|---:|---:|---|---:|---|---:|
-| `glass-of-water` | 640 x 360 | 1.080 | 32 of 64 | 45 | (5, 7) 1.57 | 0.995 | 64 of 64 | (0, 5) 1.09 | 16.5% | (6, 6) 222.6% | 35.5 |
-| `water-caustic` | 512 x 512 | 1.869 | 1 of 64 | 2 | (6, 5) 0.03 | 0.412 | 0 of 50 | (3, 3) 0.00 | 6.5% | (4, 2) 28.4% | 3.4 |
-| `volumetric-caustic` | 512 x 512 | 2.985 | 0 of 64 | 0 | (2, 7) 11.35 | 0.277 | 2 of 64 | (3, 0) 0.01 | 1.7% | (0, 0) 5.6% | 4.0 |
-| `cornell-box` | 512 x 512 | 1.183 | 0 of 63 | 40 | (4, 0) 1.28 | 0.820 | 6 of 63 | (2, 0) 0.69 | 2.2% | (5, 7) 11.4% | 2.2 |
-| `veach-mis` | 640 x 360 | 1.039 | 17 of 59 | 27 | (6, 6) 1.68 | 0.993 | 62 of 62 | (0, 7) 0.91 | 1.8% | (2, 3) 255.6% | 2.4 |
-| `veach-bidir` | 512 x 512 | 1.173 | 0 of 64 | 0 | (4, 4) 1.54 | 0.729 | 3 of 64 | (5, 4) 0.35 | 3.9% | (4, 4) 190.5% | 4.7 |
-| `veach-ajar` | 640 x 360 | 2.076 | 0 of 64 | 0 | (2, 7) 8.95 | 0.562 | 0 of 64 | (0, 6) 0.32 | 15.8% | (4, 5) 177.2% | 6.4 |
-| `material-testball` | 640 x 360 | 1.262 | 0 of 64 | 3 | (3, 4) 7.58 | 0.958 | 14 of 64 | (7, 5) 1.66 | 2.7% | (3, 5) 21.9% | 2.3 |
-| `teapot` | 640 x 360 | 1.079 | 9 of 64 | 13 | (7, 7) 0.43 | 0.943 | 23 of 64 | (7, 7) 2.25 | 2.4% | (3, 6) 43.7% | 2.6 |
-| `teapot-full` | 640 x 360 | 1.063 | 7 of 64 | 12 | (3, 4) 3.49 | 0.908 | 15 of 64 | (1, 7) 0.38 | 3.4% | (2, 3) 104.3% | 5.4 |
-| `bathroom` | 512 x 512 | 1.021 | 19 of 52 | 26 | (3, 5) 1.91 | 0.951 | 35 of 55 | (3, 2) 1.31 | 23.4% | (7, 2) 168.4% | 10.6 |
-| `bedroom` | 640 x 360 | 1.035 | 18 of 60 | 34 | (1, 6) 2.09 | 0.957 | 36 of 61 | (0, 5) 0.71 | 20.6% | (6, 6) 97.9% | 27.8 |
-| `lamp` | 512 x 512 | 1.038 | 15 of 64 | 31 | (0, 2) 0.66 | 0.972 | 61 of 64 | (2, 2) 0.76 | 2.7% | (4, 1) 34.5% | 6.8 |
-| `car` | 640 x 360 | 1.087 | 37 of 64 | 47 | (1, 5) 1.79 | 0.958 | 59 of 64 | (1, 5) 0.58 | 18.8% | (1, 5) 161.0% | 8.1 |
-| `car2` | 640 x 360 | 0.715 | 0 of 64 | 1 | (6, 2) 0.63 | 0.966 | 51 of 64 | (1, 5) 0.81 | 1.5% | (4, 5) 134.8% | 6.8 |
-| `house` | 640 x 360 | 1.237 | 0 of 64 | 2 | (0, 6) 0.21 | 0.960 | 37 of 64 | (3, 6) 0.56 | 18.4% | (3, 3) 172.4% | 6.7 |
-| `spaceship` | 640 x 360 | 1.005 | 62 of 64 | 63 | (6, 3) 1.26 | 0.994 | 62 of 64 | (6, 3) 0.81 | 1.0% | (3, 4) 112.2% | 5.6 |
+| `glass-of-water` | 640 x 360 | 1.080 | 32 of 64 | 45 | (5, 7) 1.57 | 0.996 | 64 of 64 | (0, 5) 1.09 | 16.5% | (6, 6) 225.5% | 36.3 |
+| `water-caustic` | 512 x 512 | 1.869 | 1 of 64 | 2 | (6, 5) 0.03 | 0.413 | 1 of 50 | (3, 3) 0.00 | 7.3% | (4, 2) 27.6% | 3.9 |
+| `volumetric-caustic` | 512 x 512 | 2.985 | 0 of 64 | 0 | (2, 7) 11.35 | 0.278 | 2 of 64 | (3, 0) 0.01 | 1.8% | (0, 7) 6.7% | 4.8 |
+| `cornell-box` | 512 x 512 | 1.183 | 0 of 63 | 40 | (4, 0) 1.28 | 0.820 | 6 of 63 | (2, 0) 0.70 | 2.4% | (5, 7) 9.5% | 3.2 |
+| `veach-mis` | 640 x 360 | 1.039 | 17 of 59 | 27 | (6, 6) 1.68 | 0.993 | 62 of 62 | (0, 7) 0.91 | 1.7% | (2, 3) 255.6% | 3.3 |
+| `veach-bidir` | 512 x 512 | 1.173 | 0 of 64 | 0 | (4, 4) 1.54 | 0.737 | 2 of 64 | (5, 4) 0.36 | 4.1% | (4, 4) 190.1% | 5.7 |
+| `veach-ajar` | 640 x 360 | 2.076 | 0 of 64 | 0 | (2, 7) 8.95 | 0.557 | 0 of 64 | (0, 6) 0.32 | 13.5% | (4, 5) 163.1% | 7.1 |
+| `material-testball` | 640 x 360 | 1.262 | 0 of 64 | 3 | (3, 4) 7.58 | 0.956 | 13 of 64 | (6, 7) 1.66 | 1.9% | (5, 5) 15.7% | 2.5 |
+| `teapot` | 640 x 360 | 1.079 | 9 of 64 | 13 | (7, 7) 0.43 | 0.941 | 22 of 64 | (7, 7) 2.25 | 1.7% | (3, 6) 19.4% | 2.9 |
+| `teapot-full` | 640 x 360 | 1.063 | 7 of 64 | 12 | (3, 4) 3.49 | 0.907 | 15 of 64 | (1, 7) 0.38 | 2.9% | (2, 3) 104.0% | 5.9 |
+| `bathroom` | 512 x 512 | 1.021 | 19 of 52 | 26 | (3, 5) 1.91 | 0.944 | 34 of 55 | (7, 1) 1.26 | 9.9% | (7, 2) 169.4% | 11.7 |
+| `bedroom` | 640 x 360 | 1.035 | 18 of 60 | 34 | (1, 6) 2.09 | 0.955 | 33 of 61 | (0, 5) 0.70 | 10.7% | (3, 0) 58.6% | 29.4 |
+| `lamp` | 512 x 512 | 1.038 | 15 of 64 | 31 | (0, 2) 0.66 | 0.973 | 61 of 64 | (2, 2) 0.76 | 2.6% | (4, 1) 34.6% | 8.4 |
+| `car` | 640 x 360 | 1.087 | 37 of 64 | 47 | (1, 5) 1.79 | 0.958 | 59 of 64 | (1, 5) 0.58 | 19.3% | (1, 5) 161.4% | 9.5 |
+| `car2` | 640 x 360 | 0.715 | 0 of 64 | 1 | (6, 2) 0.63 | 0.963 | 52 of 64 | (1, 5) 0.81 | 1.5% | (4, 5) 160.7% | 8.0 |
+| `house` | 640 x 360 | 1.237 | 0 of 64 | 2 | (0, 6) 0.21 | 0.966 | 39 of 64 | (5, 6) 0.57 | 9.5% | (2, 6) 80.1% | 7.7 |
+| `spaceship` | 640 x 360 | 1.005 | 62 of 64 | 63 | (6, 3) 1.26 | 0.995 | 63 of 64 | (6, 3) 0.81 | 1.0% | (3, 4) 112.2% | 7.5 |
 
 `hair-curl` and `furball` hold only hair curves, which the importer does not read.
 
@@ -120,6 +120,17 @@ Measured on 2026-12-05 on an Apple M5 Max:
 - **Realtime / reference** holds the same ratios for the mean of 60 realtime frames against the reference path tracer.
 - **Deviation** is the standard deviation of each realtime pixel's luminance over the 60 frames, summed over a tile and divided by the tile's summed mean luminance. It measures the change of the image between consecutive frames of a still camera.
 - **Frame ms** is the median time of one realtime frame at the listed size.
+
+The realtime image of an interior gets brighter for about 300 frames after the scene starts: the mean luminance of `bedroom`, with each pixel's luminance limited to 1.5, is 0.433 in frame 1, 0.472 in frame 60, 0.495 in frame 180 and 0.499 in frame 300. The table above measures frames 31 to 90. The same build after 400 settle frames:
+
+| Scene | Realtime / reference | Tiles within 10% | Worst tile | Deviation, median tile | Deviation, highest tile | Frame ms |
+|---|---:|---:|---|---:|---|---:|
+| `bathroom` | 0.960 | 37 of 55 | (3, 1) 1.67 | 6.9% | (7, 2) 157.2% | 12.4 |
+| `bedroom` | 0.975 | 57 of 61 | (0, 5) 0.84 | 6.7% | (3, 0) 53.9% | 28.7 |
+| `car` | 0.960 | 59 of 64 | (1, 5) 0.59 | 18.4% | (1, 5) 163.9% | 8.9 |
+| `house` | 0.952 | 39 of 64 | (5, 3) 0.54 | 5.4% | (5, 6) 104.5% | 7.3 |
+
+A second run of the same build repeats `bathroom`, `bedroom` and `car` within 0.002 of the ratio and 0.2% of the median deviation. `house` differs from run to run. Five runs of this build measure a ratio of 0.947 to 0.971 and a median deviation of 5.1%, 5.4%, 8.5%, 8.5% and 9.3%. Three runs of the build before it measure 0.950 to 0.963 and 11.5%, 12.7% and 14.6%. In three of the five runs and in one of the three, two or three tiles of the house's right wing are above 1.10 times the reference's luminance, and the brightest of them has 1.56 to 1.92 times: the realtime image holds patches of light more than 10 pixels wide on the walls of the right wing. In the other four runs no tile is above 1.02, and the same tiles have 0.52 to 0.94 of the reference. The reference image holds isolated white pixels on those walls. The cause has not been measured.
 
 A pixel of Tungsten's image that is not finite is left out of every mean. `water-caustic` has 1 such pixel.
 
@@ -167,6 +178,12 @@ A ray-traced hit ignores `StandardMaterial::uv_transform`. The floors of `teapot
 
 The reference path tracer reaches the environment only when a BSDF sample leaves the scene. It does not sample the environment map by its brightness. The brightest pixel of the `car` map has radiance 27.1 and the map's mean luminance is 0.35. The reference image of `car` shows noise on the ground at 1,024 samples per pixel. The `house` map holds 7 pixels above 65,504, with a maximum of 174,122. The sky cube texture stores 16-bit floats with a maximum of 65,504, so the importer stores those 7 pixels as 65,504. The reference image of `house` holds isolated bright pixels.
 
+#### Diffuse base of a plastic
+
+Tungsten and Mitsuba compute the diffuse reflection of a `plastic` or `roughplastic` as (1 − F<sub>i</sub>) (1 − F<sub>o</sub>) / n² · ρ / (1 − ρ F<sub>int</sub>) · cos θ / π. ρ is `diffuse_reflectance`, n is the refractive index of the coating, F<sub>i</sub> and F<sub>o</sub> are the coating's Fresnel reflectances for the arriving and the leaving direction, and F<sub>int</sub> is the share of the base's diffuse light that the coating reflects back onto the base: 0.596 at n = 1.5. The Mitsuba files set `nonlinear` to true, which selects this formula. At n = 1.5 and near the surface normal, a plastic with ρ = 0.3 reflects 0.150 of the light diffusely, and one with ρ = 0.8 reflects 0.627.
+
+The importer copies ρ into the base colour without this conversion, so the diffuse base of an imported plastic is brighter than Tungsten's. In `bathroom` the reference path tracer's image is 1.93 times Tungsten's on the wood cabinet (pixels 260 to 500 by 310 to 390 of the 512 x 512 image) and 1.38 times on the tiled floor (190 to 330 by 425 to 500). Both materials are `roughplastic` with a texture. `bathroom` holds 7 plastic materials, `spaceship` 6, `car2` 4, `bedroom`, `car` and `lamp` 2 each, and `teapot` 1. The importer does not apply the conversion yet.
+
 #### Scene files
 
 The Mitsuba files differ from the Tungsten scenes that produced the images:
@@ -187,17 +204,21 @@ The Mitsuba files differ from the Tungsten scenes that produced the images:
 
 #### Not attributed to a cause
 
-Four scenes are within 5% of Tungsten on the whole image and still hold tiles outside 5%: `bathroom` has 19 of 52 tiles within 5%, `bedroom` 18 of 60, `veach-mis` 17 of 59 and `lamp` 15 of 64. The importer notes for these scenes name two approximations whose effect has not been measured separately: GGX in place of the Beckmann distribution, and a conductor `specular_reflectance` below 1 that scales the reflectance at normal incidence only.
+Four scenes are within 5% of Tungsten on the whole image and still hold tiles outside 5%: `bathroom` has 19 of 52 tiles within 5%, `bedroom` 18 of 60, `veach-mis` 17 of 59 and `lamp` 15 of 64. `bathroom`, `bedroom` and `lamp` hold plastic materials ([Diffuse base of a plastic](#diffuse-base-of-a-plastic)); the number of their tiles that this conversion moves outside 5% has not been measured. The importer notes for these scenes name two more approximations whose effect has not been measured separately: GGX in place of the Beckmann distribution, and a conductor `specular_reflectance` below 1 that scales the reflectance at normal incidence only.
 
 #### Realtime renderer against the reference path tracer
 
-- **Shadows of light from emitting surfaces.** The floor of the realtime Cornell box has almost no shadow next to the two boxes. Tungsten's image and the reference image show both shadows. The realtime renderer traces one shadow ray per pixel and filters the shadow over the penumbra width only in a scene with at most 3 directional or sphere lights and no emitting mesh. The Cornell box is lit by an emitting mesh, so its direct light passes through the opaque denoiser.
-- **Rooms lit after several bounces.** `veach-ajar` is 0.562 of the reference and `veach-bidir` 0.729. Against the test build with front-face emission and Tungsten's path length they are 0.758 and 0.856.
+- **Shadows of light from emitting surfaces.** The floor of the realtime Cornell box has almost no shadow next to the two boxes. Tungsten's image and the reference image show both shadows. The realtime renderer traces one shadow ray per pixel and filters the shadow over the penumbra width only in a scene with at most 3 directional or sphere lights and no emitting mesh. The Cornell box is lit by an emitting mesh, so its direct light passes through the opaque denoiser. In `bathroom` the same denoiser averages the shadow that each drawer edge of the wood cabinet casts on the drawer front below it: the realtime image keeps 79% of the reference's differences between adjacent 4 x 4 pixel means there, and 97% with the denoiser off ([Denoising](denoising.md#lighting-detail)).
+- **Rooms lit after several bounces.** `veach-ajar` is 0.557 of the reference and `veach-bidir` 0.737. Against the test build with front-face emission and Tungsten's path length they were 0.758 and 0.856, measured when the two values above were 0.562 and 0.729.
 - **Sunlight from an environment map.** The realtime image of `house` shows the sunlit parts of the walls as rectangular patches about 4 pixels wide, and isolated black pixels on the walls.
 - **Glass sphere.** The glass sphere of `volumetric-caustic` renders as a black ring.
-- **Change between frames.** The highest tile of the deviation column is above 100% in 10 scenes. The realtime images of `car`, `spaceship` and `veach-mis` show the cause: isolated bright or dark pixels on chrome, glass and glossy metal that differ from frame to frame. The median tile is 23.4% in `bathroom`, 20.6% in `bedroom`, 18.8% in `car` and 18.4% in `house`.
-- **Frame time.** `glass-of-water` takes 35.5 ms per frame and `bedroom` 27.8 ms at 640 x 360. Every other scene takes 2.2 to 10.6 ms.
-- **At 1920 x 1080.** The [showcase videos](showcase.md#benchmark-scenes) render eight of the scenes at 1920 x 1080 with every pixel tracing its own lighting rays. Each video uses the tone map that the scene's Tungsten scene file names, so its first frame has the brightness and contrast of Tungsten's published image where the renderers agree. The videos show five more realtime defects, each next to Tungsten's image: grain on walls seen in a mirror (`bathroom`, `bedroom`), a pattern of light and dark pixels on curtains that pass 46.9% of the light (`bedroom`), rough glass that shows as clear glass (`bedroom`), glass bulbs without the reflection of the emitting window (`bathroom`), and squares of constant colour 8 to 12 pixels wide on water and ice (`glass-of-water`). Median frame times are 23.7 ms (`lamp`) to 168.6 ms (`bedroom`).
+- **Change between frames.** The highest tile of the deviation column is above 100% in 9 scenes. The realtime images of `car`, `spaceship` and `veach-mis` show the cause: isolated bright or dark pixels on chrome, glass and glossy metal that differ from frame to frame. The median tile is 9.9% in `bathroom`, 10.7% in `bedroom`, 19.3% in `car` and 9.5% in `house`; after 400 settle frames it is 6.9%, 6.7%, 18.4% and, in five runs of `house`, 5.1% to 9.3%. Before the opaque denoiser averaged textured surfaces over nearby pixels, the four scenes measured 23.4%, 20.6%, 18.8% and 18.4% ([Denoising](denoising.md)). In `car` the tiles of the ground and the backdrop measure 0.4% to 0.9% and the tiles of the car body 15% to 164%.
+- **Light that grows with the number of frames.** The plain wall next to the window of `bathroom` is 0.99 of the reference after 30 settle frames and 1.24 to 1.73 after 400 settle frames, in 21 runs of two builds with and without the denoiser. The value differs from run to run.
+- **Light near an occluder.** In a test scene with a board 8 cm above a floor under a uniform sky, the realtime floor within 0.5 m of the board's front edge is 0.87 to 0.90 of the reference without the denoiser. At 1 m to 2 m in front of the edge the denoised floor is 0.99 of the reference.
+- **Textures seen from far away.** The importer loads each texture with one mip level. The floor of `bathroom` has white joints between black tiles that are narrower than a pixel at 512 x 512: the realtime image shows them as isolated white pixels, and the reference path tracer averages 1,024 positions per pixel.
+- **Temporal antialiasing.** With `SOLARIK_BENCHMARK_COVERAGE=taa` and 400 settle frames the realtime image of `bathroom` is 0.486 of the reference; with one fixed sample position per pixel it is 0.960. The tiled floor has 0.508 of the reference's brightness, the mirror 0.449 and the window with blinds 0.427. With `SOLARIK_BENCHMARK_COVERAGE=grid`, which moves the sample position inside each pixel and runs no antialiasing pass, the three have 0.93 to 0.99 in two runs, so Bevy's antialiasing pass removes the light. That pass averages each pixel's colour divided by 1 + its largest channel over frames, which weighs a dark frame more than a bright frame, and it moves the average of the previous frames to within one standard deviation of the current 3 x 3 pixel neighbourhood. Which of the two steps removes how much has not been measured. The wood cabinet has 1.023 with `taa`, where it had 0.760 before the opaque denoiser averaged textured surfaces. The showcase videos are recorded with temporal antialiasing ([Denoising](denoising.md#recorded-video)).
+- **Frame time.** `glass-of-water` takes 36.3 ms per frame and `bedroom` 29.4 ms at 640 x 360. Every other scene takes 2.5 to 11.7 ms. Frame times of one build differ by up to 0.9 ms between sessions on this machine; [alternating runs of two builds](denoising.md#cost) compare them.
+- **At 1920 x 1080.** The [showcase videos](showcase.md#benchmark-scenes) render eight of the scenes at 1920 x 1080 with every pixel tracing its own lighting rays. Each video uses the tone map that the scene's Tungsten scene file names, so its first frame has the brightness and contrast of Tungsten's published image where the renderers agree. The videos show six more realtime defects: grain on walls seen in a mirror (`bathroom`, `bedroom`), a pattern of light and dark pixels on curtains that pass 46.9% of the light (`bedroom`), rough glass that shows as clear glass (`bedroom`), glass bulbs without the reflection of the emitting window (`bathroom`), squares of constant colour 8 to 12 pixels wide on water and ice (`glass-of-water`), and an orange fill with grain in the ground-floor window panes of `house` from 8.7 s to 9.8 s in three of six recordings (two of three with this build, one of three with the build before it). Median frame times are 28.3 ms (`lamp`) to 151.6 ms (`bedroom`).
 
 ### Images
 

@@ -4,7 +4,7 @@ import bevy_solarik::realtime::analytic_direct::{DirectSample, analytic_light_co
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::primary_ray_cone;
 import bevy_solarik::realtime::opaque_sampling::{shading_pixel, spatial_source};
 import bevy_solarik::realtime::gbuffer_utils::{mirror_pixel, previous_sample_pixel};
-import bevy_pbr::render::rgb9e5::{rgb9e5_to_vec3_, vec3_to_rgb9e5_};
+import bevy_pbr::render::rgb9e5::vec3_to_rgb9e5_;
 import bevy_solarik::realtime::camera_visibility::raster_hidden;
 import bevy_solarik::realtime::direct_receiver::{DirectReceiver, direct_receiver, light_target};
 import bevy_solarik::scene::brdf::has_zero_scattering;
@@ -38,7 +38,8 @@ import bevy_solarik::scene::raytracing_scene_bindings::LIGHT_NOT_PRESENT_THIS_FR
 import bevy_solarik::scene::raytracing_scene_bindings::RAY_T_MIN;
 import bevy_solarik::scene::raytracing_scene_bindings::offset_surface_ray;
 import bevy_solarik::realtime::specular_gi::SPECULAR_GI_FOR_DI_ROUGHNESS_THRESHOLD;
-import bevy_solarik::realtime::realtime_bindings::{view_output, direct_light_samples};
+import bevy_solarik::realtime::realtime_bindings::direct_light_samples;
+import bevy_solarik::realtime::surface_light::{SurfaceLight, diffuse_factor, without_diffuse_factor, light_factors, store_light};
 import bevy_solarik::realtime::realtime_bindings::light_tile_samples;
 import bevy_solarik::realtime::realtime_bindings::di_reservoirs_a;
 import bevy_solarik::realtime::realtime_bindings::di_reservoirs_b;
@@ -133,19 +134,20 @@ fn spatial_and_shade(@builtin(global_invocation_id) dispatch: vec3<u32>) {
     }
     if raster_hidden(global_id.xy, lighting_constants.reset) {
         store_reservoir_a(global_id.xy, empty_reservoir());
-        textureStore(view_output, attachment_pixel(global_id.xy), vec4f(0.0, 0.0, 0.0, 1.0));
         return;
     }
+    // This pass stores the light of every pixel it shades, and zero where it
+    // finds none. The indirect and specular passes add to the stored light.
     let packed = textureLoad(gbuffer, attachment_pixel(global_id.xy), 0);
     if mirror_pixel(packed) {
-        textureStore(view_output, attachment_pixel(global_id.xy), vec4f(rgb9e5_to_vec3_(packed.g) * view.exposure, 1.0));
+        store_light(global_id.xy, SurfaceLight());
         return;
     }
     let surface = gpixel_resolve(packed, depth, global_id.xy, view.main_pass_viewport.zw, view.world_from_clip);
 
     if !needs_light_reservoir(surface.material) {
         store_reservoir_a(global_id.xy, empty_reservoir());
-        textureStore(view_output, attachment_pixel(global_id.xy), vec4f(surface.material.emissive * view.exposure, 1.0));
+        store_light(global_id.xy, SurfaceLight());
         return;
     }
     let wo = camera_outgoing(surface.world_position, view.view_from_world, view.clip_from_view);
@@ -156,7 +158,7 @@ fn spatial_and_shade(@builtin(global_invocation_id) dispatch: vec3<u32>) {
         // A scene may acquire another lamp or a mesh emitter on the next frame.
         store_reservoir_a(global_id.xy, empty_reservoir());
         if (lighting_constants.reset & DIRECT_LIGHT_SPLIT) != 0u {
-            textureStore(view_output, attachment_pixel(global_id.xy), vec4f(surface.material.emissive * view.exposure, 1.0));
+            store_light(global_id.xy, SurfaceLight());
             return;
         }
         sample = sample_analytic_lights(receiver, count, &rng);
@@ -169,34 +171,53 @@ fn spatial_and_shade(@builtin(global_invocation_id) dispatch: vec3<u32>) {
     }
     if all(sample.energy == vec3f(0.0)) {
         store_direct_luminance(global_id.xy, 0.0);
-        textureStore(view_output, attachment_pixel(global_id.xy), vec4f(surface.material.emissive * view.exposure, 1.0));
+        store_light(global_id.xy, SurfaceLight());
         return;
     }
 
     let direct = shade_direct(global_id.xy, depth, surface, wo, sample);
-    store_direct_luminance(global_id.xy, change_luminance(direct, surface, sample.wi));
-    textureStore(view_output, attachment_pixel(global_id.xy), vec4((direct.light + surface.material.emissive) * view.exposure, 1.0));
+    store_direct_luminance(global_id.xy, shaded_change_luminance(direct, surface, sample.wi));
+    let factors = light_factors(surface.material, surface.world_normal, wo);
+    store_light(global_id.xy, SurfaceLight(direct.lobes.diffuse, direct.lobes.specular / factors.specular));
+}
+
+// A BRDF value, or the light a pixel reflects towards the camera, split by
+// lobe. The diffuse part is divided by the surface's diffuse factor
+// (surface_light.wesl).
+struct DirectLobes {
+    diffuse: vec3f,
+    specular: vec3f,
 }
 
 struct DirectShading {
-    // Light the pixel reflects towards the camera.
-    light: vec3f,
+    // Light the pixel reflects towards the camera, split by lobe.
+    lobes: DirectLobes,
     // Light that reaches the surface through the shadow ray, before the BRDF.
     arriving: vec3f,
     // Distance along the shadow ray to an opaque blocker, or -1 when light passed.
     blocker: f32,
 }
 
-// Exposed luminance that the gradient pass compares between frames. A
-// subsurface material's diffuse light leaves at other points, so its change
-// is measured from the light arriving at this point, weighted by a Lambertian
-// BRDF of its base colour.
-fn change_luminance(shading: DirectShading, surface: ResolvedGPixel, wi: vec3f) -> f32 {
-    var light = shading.light;
+// Both parts of `lobes` together, with the surface's diffuse factor.
+fn with_diffuse_factor(lobes: DirectLobes, material: ResolvedMaterial) -> vec3f {
+    return diffuse_factor(material) * lobes.diffuse + lobes.specular;
+}
+
+// Exposed luminance that the gradient pass compares between frames, for
+// `light` that the pixel reflects towards the camera from the direction `wi`
+// of light `arriving` at it. A subsurface material's diffuse light leaves at
+// other points, so its change is measured from the light arriving at this
+// point, weighted by a Lambertian BRDF of its base colour.
+fn change_luminance(light: vec3f, arriving: vec3f, surface: ResolvedGPixel, wi: vec3f) -> f32 {
+    var changed = light;
     if surface.material.subsurface {
-        light += shading.arriving * surface.material.base_color / PI * max(dot(surface.world_normal, wi), 0.0);
+        changed += arriving * surface.material.base_color / PI * max(dot(surface.world_normal, wi), 0.0);
     }
-    return dot(light * view.exposure, vec3f(0.2126, 0.7152, 0.0722));
+    return dot(changed * view.exposure, vec3f(0.2126, 0.7152, 0.0722));
+}
+
+fn shaded_change_luminance(shading: DirectShading, surface: ResolvedGPixel, wi: vec3f) -> f32 {
+    return change_luminance(with_diffuse_factor(shading.lobes, surface.material), shading.arriving, surface, wi);
 }
 
 // Direct light of `sample` at a camera pixel: one shadow connection times the
@@ -220,15 +241,23 @@ fn blocker_distance(connection: ShadowTransmission) -> f32 {
 
 fn shade_direct(pixel: vec2u, depth: f32, surface: ResolvedGPixel, wo: vec3f, sample: DirectSample) -> DirectShading {
     let connection = direct_connection(pixel, depth, surface, sample);
-    let brdf = direct_response(surface, wo, sample, connection.energy.a);
-    return DirectShading(connection.energy.rgb * brdf, connection.energy.rgb, blocker_distance(connection));
+    let brdf = direct_brdf_lobes(surface, wo, sample, connection.energy.a);
+    return DirectShading(DirectLobes(connection.energy.rgb * brdf.diffuse, connection.energy.rgb * brdf.specular),
+        connection.energy.rgb, blocker_distance(connection));
 }
 
 // The diffuse BRDF and, above the glossy roughness threshold, the specular
 // BRDF towards `sample`, both with the cosine. `transmitted` is the fraction
 // of the shadow ray that reached the light.
 fn direct_response(surface: ResolvedGPixel, wo: vec3f, sample: DirectSample, transmitted: f32) -> vec3f {
-    var brdf = evaluate_diffuse_brdf(wo, sample.wi, surface.world_normal, surface.material);
+    return with_diffuse_factor(direct_brdf_lobes(surface, wo, sample, transmitted), surface.material);
+}
+
+// The two lobes of `direct_response`, the diffuse one without the surface's
+// diffuse factor.
+fn direct_brdf_lobes(surface: ResolvedGPixel, wo: vec3f, sample: DirectSample, transmitted: f32) -> DirectLobes {
+    var brdf = DirectLobes(
+        evaluate_diffuse_brdf(wo, sample.wi, surface.world_normal, without_diffuse_factor(surface.material)), vec3f(0.0));
     if surface.material.roughness > SPECULAR_GI_FOR_DI_ROUGHNESS_THRESHOLD {
         var weight = 1.0;
         // The independent glossy ray also sees mesh emitters. Partition their
@@ -238,7 +267,7 @@ fn direct_response(surface: ResolvedGPixel, wo: vec3f, sample: DirectSample, tra
             let bsdf_pdf = specular_brdf_pdf(wo, sample.wi, normal, surface.material.roughness);
             weight = power_heuristic(sample.mesh_pdf, bsdf_pdf * transmitted);
         }
-        brdf += weight * evaluate_specular_brdf(wo, sample.wi, surface.world_normal, surface.material);
+        brdf.specular = weight * evaluate_specular_brdf(wo, sample.wi, surface.world_normal, surface.material);
     }
     return brdf;
 }
@@ -301,11 +330,11 @@ fn shade_analytic_lights(pixel: vec2u, depth: f32, surface: ResolvedGPixel, wo: 
             let sampled = sample.energy * response;
             result.direction_noise = result.direction_noise || any(abs(sampled - at_centre) > 0.01 * at_centre);
         }
-        let direct = DirectShading(light, connection.energy.rgb, blocker_distance(connection));
+        let blocker = blocker_distance(connection);
         result.light += light;
-        result.luminance += change_luminance(direct, surface, sample.wi);
-        if direct.blocker >= 0.0 {
-            result.penumbra = max(result.penumbra, analytic_penumbra_width(i, surface.world_position, direct.blocker));
+        result.luminance += change_luminance(light, connection.energy.rgb, surface, sample.wi);
+        if blocker >= 0.0 {
+            result.penumbra = max(result.penumbra, analytic_penumbra_width(i, surface.world_position, blocker));
         }
     }
     return result;
@@ -421,7 +450,7 @@ fn reshaded_direct_luminance(pixel: vec2u, previous_pixel: vec2u) -> f32 {
             contribution.radiance * reservoir.unbiased_contribution_weight, contribution.mesh_pdf);
     }
     if all(sample.energy == vec3f(0.0)) { return 0.0; }
-    return change_luminance(shade_direct(pixel, depth, surface, wo, sample), surface, sample.wi);
+    return shaded_change_luminance(shade_direct(pixel, depth, surface, wo, sample), surface, sample.wi);
 }
 
 fn reservoir_sample(result: ReservoirMergeResult) -> DirectSample {

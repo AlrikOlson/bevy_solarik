@@ -42,9 +42,9 @@ use super::light_change::{
     FILTER_PASSES, HISTORY_CONFIDENCE, HistoryEvent, PREVIOUS_CONFIDENCE, block_grid,
 };
 use super::pass_bindings::{
-    CACHE_BINDINGS, DIRECT_BINDINGS, INDIRECT_BINDINGS, LIGHT_CHANGE_BINDINGS, MIRROR_BINDINGS,
-    PRIMARY_BINDINGS, PROPOSAL_BINDINGS, SHADING_COPY_BINDINGS, SHADING_MAP_BINDINGS,
-    SPECULAR_BINDINGS, VISIBILITY_BINDINGS, pass_group, pass_layout,
+    CACHE_BINDINGS, COMPOSE_BINDINGS, DIRECT_BINDINGS, INDIRECT_BINDINGS, LIGHT_CHANGE_BINDINGS,
+    MIRROR_BINDINGS, PRIMARY_BINDINGS, PROPOSAL_BINDINGS, SHADING_COPY_BINDINGS,
+    SHADING_MAP_BINDINGS, SPECULAR_BINDINGS, VISIBILITY_BINDINGS, pass_group, pass_layout,
 };
 
 /// Step of the random seed between consecutive render frames. The gradient
@@ -78,6 +78,10 @@ pub struct SolarikLightingPipelines {
     shading_map: (BindGroupLayoutDescriptor, DeferredPipeline),
     shading_dispatch: DeferredPipeline,
     shading_copy: (BindGroupLayoutDescriptor, DeferredPipeline),
+    /// `compose` in `compose.wesl`: the camera target from the light that
+    /// the direct, indirect and specular passes stored and from the opaque
+    /// denoiser's filtered light.
+    compose: (BindGroupLayoutDescriptor, DeferredPipeline),
     empty_visibility: bevy_render::render_resource::TextureView,
     /// Bound in place of a view's caustic pyramid when the scene has no sun caustics.
     empty_storage: bevy_render::render_resource::Buffer,
@@ -581,6 +585,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         Some(gi_initial_and_temporal_pipeline),
         Some(gi_spatial_and_shade_pipeline),
         Some(specular_gi_pipeline),
+        Some(compose_pipeline),
         Some(scene_bind_group),
         Some(gbuffer),
         Some(depth_buffer),
@@ -644,6 +649,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
                 .id(&pipeline_cache),
         ),
         selected_pipeline(specular_gi_pipeline),
+        selected_pipeline(pipelines.compose.1.id(&pipeline_cache)),
         &scene_bindings.bind_group,
         view_prepass_textures.deferred_view(),
         view_prepass_textures.depth_only_view(),
@@ -683,7 +689,6 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         .and_then(selected_pipeline);
 
     let view_target_attachment = view_target.get_unsampled_color_attachment();
-    let output_view = view_target_attachment.view;
 
     let s = solarik_lighting_resources;
     let can_record = owns_glass
@@ -832,19 +837,20 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         })
     });
     // A bind group takes at most 32 indexed resources.
-    let pyramid_entry = BindGroupEntries::with_indices((
+    let further_entries = BindGroupEntries::with_indices((
         (47, caustic_pyramid.as_entire_binding()),
         (
             48,
             direct_light_targets.map_or(&pipelines.empty_direct_light, |targets| &targets.samples),
         ),
+        (51, &s.scratch.surface_light),
     ));
     let group = |layout| {
         pass_group(
             &render_device,
             &pipeline_cache,
             layout,
-            entries.iter().chain(pyramid_entry.iter()),
+            entries.iter().chain(further_entries.iter()),
         )
     };
     let bind_group = group(if PRIMARY {
@@ -1319,8 +1325,8 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         let scratch = BindGroupEntries::with_indices((
             (32, &current.guides),
             (33, &history.previous.guides),
-            (34, &history.previous.signal),
-            (35, &current.signal),
+            (34, &history.previous.specular),
+            (35, &current.specular),
         ));
         let group = pass_group(
             &render_device,
@@ -1350,7 +1356,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
     }
     if let (Some(([classify, finish_dispatch, _], _)), Some(current)) = (sampling, next.as_deref())
     {
-        let primitives = BindGroupEntries::with_indices(((34, &current.signal),));
+        let primitives = BindGroupEntries::with_indices(((34, &current.specular),));
         let group = pass_group(
             &render_device,
             &pipeline_cache,
@@ -1429,6 +1435,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
             &pipelines.indirect_layout,
             entries
                 .iter()
+                .chain(further_entries.iter())
                 .map(|entry| if entry.binding == 5 { &input } else { entry }),
         )
     });
@@ -1581,7 +1588,10 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         span.end(&mut pass);
     }
 
-    if let (Some((history, selected)), Some(current)) = (denoiser, next.as_deref()) {
+    // The lighting passes above stored each opaque pixel's light without the
+    // surface's colour factors. The opaque denoiser filters that light.
+    let filtered = denoiser.zip(next.as_deref());
+    if let Some(((history, selected), current)) = filtered {
         let span = diagnostics.time_span(&mut pass, "solarik_lighting/denoise");
         pipelines.denoising.encode(
             &mut pass,
@@ -1591,7 +1601,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
             history,
             current,
             super::denoise::Inputs {
-                output: output_view,
+                light: &s.scratch.surface_light,
                 gbuffer,
                 depth: depth_buffer,
                 motion: motion_vectors,
@@ -1620,6 +1630,43 @@ pub fn solarik_lighting<const PRIMARY: bool>(
                 mirror_motion: local_motion,
             },
         );
+        span.end(&mut pass);
+    }
+
+    // This pass writes the camera target: each pixel's emission plus its
+    // light times its own colour factors. It takes the filtered light where
+    // the denoiser stored some, and the light of the lighting passes elsewhere.
+    {
+        let span = diagnostics.time_span(&mut pass, "solarik_lighting/compose");
+        // Without the denoiser the shader reads neither texture.
+        let unfiltered = &s.light_change.confidence;
+        let (diffuse, specular, flag) =
+            filtered.map_or((unfiltered, unfiltered, 0), |(_, frame)| {
+                (
+                    &frame.diffuse,
+                    &frame.specular,
+                    super::denoise::FILTERED_LIGHT,
+                )
+            });
+        let light = BindGroupEntries::with_indices((
+            (51, &s.scratch.surface_light),
+            (52, diffuse),
+            (53, specular),
+        ));
+        let group = pass_group(
+            &render_device,
+            &pipeline_cache,
+            &pipelines.compose.0,
+            entries.iter().chain(light.iter()),
+        );
+        pass.set_pipeline(compose_pipeline);
+        pass.set_bind_group(0, scene_bind_group, &[]);
+        pass.set_bind_group(1, &group, &[view_uniform_offset.offset]);
+        pass.set_immediates(
+            0,
+            bytemuck::cast_slice(&[frame_index, shading_flags | flag, render_frame, 0]),
+        );
+        pass.dispatch_workgroups(dx, dy, 1);
         span.end(&mut pass);
     }
 
@@ -1883,6 +1930,18 @@ pub fn init_solari_lighting_pipelines(
             50,
             texture_storage_2d(TextureFormat::Rgba32Uint, StorageTextureAccess::WriteOnly),
         ),
+        (
+            51,
+            texture_storage_2d(TextureFormat::Rgba32Uint, StorageTextureAccess::ReadWrite),
+        ),
+        (
+            52,
+            texture_2d(TextureSampleType::Float { filterable: false }),
+        ),
+        (
+            53,
+            texture_2d(TextureSampleType::Float { filterable: false }),
+        ),
     ));
     let receiver_layout = pass_layout(
         "solarik_caustic_receivers",
@@ -1922,6 +1981,7 @@ pub fn init_solari_lighting_pipelines(
         &entries[..],
         SHADING_COPY_BINDINGS,
     );
+    let compose_layout = pass_layout("solarik_compose", &entries[..], COMPOSE_BINDINGS);
     let visibility_layout = pass_layout(
         "solarik_camera_visibility",
         &entries[..],
@@ -2135,6 +2195,17 @@ pub fn init_solari_lighting_pipelines(
                 "solarik_publish_opaque_samples",
                 "publish_samples",
                 load_embedded_asset!(asset_server.as_ref(), "opaque_sampling.wesl"),
+                None,
+                vec![],
+            ),
+        ),
+        compose: (
+            compose_layout.clone(),
+            deferred_pipeline(
+                &compose_layout,
+                "solarik_compose_surface_light",
+                "compose",
+                load_embedded_asset!(asset_server.as_ref(), "compose.wesl"),
                 None,
                 vec![],
             ),

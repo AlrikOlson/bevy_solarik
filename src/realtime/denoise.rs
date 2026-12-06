@@ -1,4 +1,8 @@
-//! Scene-linear lighting reconstruction. Each camera retains its last completed signal and guides.
+//! The opaque denoiser (`opaque_filter.wesl`). It averages the diffuse and the
+//! specular light that the lighting passes stored without the surfaces' colour
+//! factors (`surface_light.wesl`) over nearby pixels and over the previous
+//! frames. Each camera retains the filtered light and the guides of its last
+//! completed frame.
 use super::{SolarikLighting, view_pipelines::DeferredPipeline};
 use alloc::sync::{Arc, Weak};
 use bevy_asset::{AssetServer, load_embedded_asset};
@@ -82,6 +86,10 @@ pub(super) fn lighting_cell_width(projection: Mat4, height: u32) -> u32 {
 
 pub(super) const HAS_SHADING_MAP: u32 = 1 << 29;
 
+/// Bit of the compose pass's flags (`compose.wesl`): the denoiser filtered this
+/// frame's light and its two output textures are bound.
+pub(super) const FILTERED_LIGHT: u32 = 1 << 14;
+
 #[derive(PartialEq)]
 struct CameraKey {
     owner: RetainedViewEntity,
@@ -91,8 +99,18 @@ struct CameraKey {
     seed: Option<u32>,
 }
 
+/// The denoiser's output for one frame, at view-local pixels: 32 bytes per
+/// pixel, 66.4 MB at 1920 × 1080.
 pub(super) struct HistoryFrame {
-    pub signal: TextureView,
+    /// Filtered diffuse light in scene units (rgb) and the number of frames it
+    /// averages (a). A pixel that shows the filtered diffuse light of another
+    /// pixel stores an a of -1 and the offset to that pixel.
+    pub diffuse: TextureView,
+    /// Filtered specular light in scene units (rgb) and the number of frames
+    /// it averages (a). A mirror pixel holds the light its mirror reflects.
+    pub specular: TextureView,
+    /// The surface that each pixel's filtered light belongs to; the layout is
+    /// documented at `previous_guides` in `opaque_filter.wesl`.
     pub guides: TextureView,
 }
 
@@ -204,7 +222,11 @@ impl HistoryFrame {
                 .create_view(&Default::default())
         };
         Self {
-            signal: texture("solarik_denoised_radiance", TextureFormat::Rgba16Float),
+            diffuse: texture("solarik_denoised_diffuse_light", TextureFormat::Rgba16Float),
+            specular: texture(
+                "solarik_denoised_specular_light",
+                TextureFormat::Rgba16Float,
+            ),
             guides: texture(
                 "solarik_denoising_surface_moments",
                 TextureFormat::Rgba32Uint,
@@ -303,7 +325,8 @@ pub(super) fn prepare(
 
 pub(super) struct Pipelines {
     layout: BindGroupLayoutDescriptor,
-    passes: [DeferredPipeline; 2],
+    /// `reconstruct` in `opaque_filter.wesl`.
+    reconstruct: DeferredPipeline,
 }
 
 impl Pipelines {
@@ -313,13 +336,15 @@ impl Pipelines {
             &BindGroupLayoutEntries::sequential(
                 ShaderStages::COMPUTE,
                 (
-                    texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::ReadWrite),
+                    texture_2d(TextureSampleType::Uint),
                     texture_2d(TextureSampleType::Uint),
                     texture_depth_2d(),
                     texture_2d(TextureSampleType::Float { filterable: false }),
                     texture_2d(TextureSampleType::Float { filterable: false }),
+                    texture_2d(TextureSampleType::Float { filterable: false }),
                     texture_2d(TextureSampleType::Uint),
-                    texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::ReadWrite),
+                    texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
+                    texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
                     texture_storage_2d(TextureFormat::Rgba32Uint, StorageTextureAccess::ReadWrite),
                     uniform_buffer::<ViewUniform>(true),
                     uniform_buffer::<PreviousViewData>(true),
@@ -330,35 +355,34 @@ impl Pipelines {
                 ),
             ),
         );
-        let shader = load_embedded_asset!(assets, "opaque_filter.wesl");
-        let passes = ["reconstruct", "publish"].map(|entry| {
-            DeferredPipeline::new(ComputePipelineDescriptor {
-                label: Some(entry.into()),
-                layout: vec![layout.clone()],
-                shader: shader.clone(),
-                immediate_size: 8,
-                entry_point: Some(entry.into()),
-                ..Default::default()
-            })
+        let reconstruct = DeferredPipeline::new(ComputePipelineDescriptor {
+            label: Some("solarik_opaque_filter".into()),
+            layout: vec![layout.clone()],
+            shader: load_embedded_asset!(assets, "opaque_filter.wesl"),
+            immediate_size: 8,
+            entry_point: Some("reconstruct".into()),
+            ..Default::default()
         });
-        Self { layout, passes }
+        Self {
+            layout,
+            reconstruct,
+        }
     }
 
     pub fn selected<'a>(
         &self,
         cache: &'a PipelineCache,
-        mut state: Option<&mut crate::SolarikViewState>,
-    ) -> Option<[&'a ComputePipeline; 2]> {
-        let [a, b] = self.passes.each_ref().map(|pass| {
-            crate::camera_status::pipeline(cache, pass.id(cache), state.as_deref_mut())
-        });
-        Some([a?, b?])
+        state: Option<&mut crate::SolarikViewState>,
+    ) -> Option<&'a ComputePipeline> {
+        crate::camera_status::pipeline(cache, self.reconstruct.id(cache), state)
     }
 
+    /// Filters the light in `inputs.light` into `current`. The compose pass
+    /// that follows reads `current` (`compose.wesl`).
     pub fn encode(
         &self,
         pass: &mut ComputePass,
-        pipelines: [&ComputePipeline; 2],
+        pipeline: &ComputePipeline,
         device: &RenderDevice,
         cache: &PipelineCache,
         history: &History,
@@ -370,13 +394,15 @@ impl Pipelines {
             "solarik_denoising",
             &cache.get_bind_group_layout(&self.layout),
             &BindGroupEntries::sequential((
-                inputs.output,
+                inputs.light,
                 inputs.gbuffer,
                 inputs.depth,
                 inputs.motion,
-                &previous.signal,
+                &previous.diffuse,
+                &previous.specular,
                 &previous.guides,
-                &current.signal,
+                &current.diffuse,
+                &current.specular,
                 &current.guides,
                 inputs.view,
                 inputs.previous,
@@ -390,20 +416,20 @@ impl Pipelines {
         let history_valid = inputs.flags
             | u32::from(consecutive && !inputs.reset)
             | (u32::from(consecutive && inputs.mirror_motion) << 1);
-        for pipeline in pipelines {
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &bind, &inputs.offsets);
-            pass.set_immediates(
-                0,
-                bytemuck::cast_slice(&[history_valid, inputs.render_frame]),
-            );
-            pass.dispatch_workgroups(history.size.x.div_ceil(8), history.size.y.div_ceil(8), 1);
-        }
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &bind, &inputs.offsets);
+        pass.set_immediates(
+            0,
+            bytemuck::cast_slice(&[history_valid, inputs.render_frame]),
+        );
+        pass.dispatch_workgroups(history.size.x.div_ceil(8), history.size.y.div_ceil(8), 1);
     }
 }
 
 pub(super) struct Inputs<'a> {
-    pub output: &'a bevy_render::render_resource::WgpuTextureView,
+    /// Diffuse and specular light of this frame, as the lighting passes packed
+    /// it (`ViewLightingScratch::surface_light`).
+    pub light: &'a TextureView,
     pub gbuffer: &'a TextureView,
     pub depth: &'a TextureView,
     pub motion: &'a TextureView,

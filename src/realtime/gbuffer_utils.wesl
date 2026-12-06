@@ -9,9 +9,49 @@ import bevy_solarik::subsurface_gbuffer::subsurface_gpixel;
 
 
 
+// The G-buffer flag of a surface whose diffuse lobe is the Lommel-Seeliger lobe.
+const LOMMEL_SURFACE: u32 = 0x10000000u;
+
 // The G-buffer stores perceptual roughness and metalness in eight-bit channels.
 fn mirror_pixel(surface: vec4u) -> bool {
-    return (surface.r >> 24u) <= 8u && ((surface.b >> 8u) & 255u) == 255u && (surface.a & 0x10000000u) == 0u;
+    return (surface.r >> 24u) <= 8u && ((surface.b >> 8u) & 255u) == 255u && (surface.a & LOMMEL_SURFACE) == 0u;
+}
+
+// A surface that reflects no light: its base colour, reflectance and metalness
+// are all zero. The lighting passes estimate no light for it.
+fn absorbing_pixel(surface: vec4u) -> bool {
+    return (surface.r & 0xffffffu) == 0u && (surface.b & 0xffffu) == 0u;
+}
+
+// Whether the lighting passes estimate diffuse light for the surface
+// (surface_light.wesl). A surface with a metalness of 1 has no diffuse lobe.
+fn diffuse_pixel(surface: vec4u) -> bool {
+    return !absorbing_pixel(surface)
+        && (((surface.b >> 8u) & 255u) != 255u || (surface.a & LOMMEL_SURFACE) != 0u);
+}
+
+// Whether two surfaces have lobes of the same kinds and weights, so that the
+// diffuse light and the specular light stored for one of them
+// (surface_light.wesl) are estimates of the other's. The base colour and the
+// metalness may differ: the stored light does not include them. The test
+// requires equal lobe flags, an equal weight of the Gaussian or transmitted
+// lobe, and reflectance bytes at most 8 apart, which changes the stored
+// diffuse light by less than 2%. The Lommel lobe's stored light includes the
+// base colour, so two Lommel surfaces also need equal base colours. The
+// roughness is compared separately (`roughness_similarity`), because only the
+// specular light depends on it.
+fn same_lobes(a: vec4u, b: vec4u) -> bool {
+    if ((a.a ^ b.a) >> 24u) != 0u || ((a.b ^ b.b) >> 24u) != 0u { return false; }
+    if (a.a & LOMMEL_SURFACE) != 0u && ((a.r ^ b.r) & 0xffffffu) != 0u { return false; }
+    return abs(i32(a.b & 255u) - i32(b.b & 255u)) <= 8;
+}
+
+// Weight in 0..1 of the specular light of a surface with perceptual roughness
+// byte `other` at a surface with perceptual roughness byte `own`: 1 for equal
+// roughness, falling linearly to 0 at a difference of 15% of `own`. NRD uses
+// the same fraction for its roughness test.
+fn roughness_similarity(own: u32, other: u32) -> f32 {
+    return saturate(1.0 - abs(f32(own) - f32(other)) / max(0.15 * f32(own), 0.5));
 }
 
 struct ResolvedGPixel {

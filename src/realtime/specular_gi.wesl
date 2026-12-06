@@ -57,11 +57,10 @@ import bevy_solarik::scene::raytracing_scene_bindings::ResolvedRayHitFull;
 import bevy_solarik::scene::raytracing_scene_bindings::RAY_T_MIN;
 import bevy_solarik::scene::raytracing_scene_bindings::ray_max_distance;
 import bevy_solarik::scene::raytracing_scene_bindings::MIRROR_ROUGHNESS_THRESHOLD;
-import bevy_solarik::realtime::world_cache_query::query_world_cache;
 import bevy_solarik::realtime::world_cache_query::query_world_cache_with_support;
 import bevy_solarik::realtime::world_cache_query::get_cell_size;
 import bevy_solarik::realtime::world_cache_query::WORLD_CACHE_CELL_LIFETIME;
-import bevy_solarik::realtime::realtime_bindings::view_output;
+import bevy_solarik::realtime::surface_light::{SurfaceLight, light_factors, add_light};
 import bevy_solarik::realtime::realtime_bindings::gbuffer;
 import bevy_solarik::realtime::realtime_bindings::depth_buffer;
 import bevy_solarik::realtime::realtime_bindings::view;
@@ -102,12 +101,7 @@ fn specular_gi(@builtin(global_invocation_id) dispatch: vec3<u32>) {
     let surface = gpixel_resolve(textureLoad(gbuffer, attachment_pixel(global_id.xy), 0), depth, global_id.xy, view.main_pass_viewport.zw, view.world_from_clip);
 
     if has_zero_scattering(surface.material) { return; }
-    if surface.material.roughness > DIFFUSE_GI_REUSE_ROUGHNESS_THRESHOLD {
-@if(VISUALIZE_WORLD_CACHE) {
-        textureStore(view_output, attachment_pixel(global_id.xy), vec4(query_world_cache(surface.world_position, surface.world_normal, view.world_position, ray_max_distance(), WORLD_CACHE_CELL_LIFETIME, &rng) * view.exposure, 1.0));
-}
-        return;
-    }
+    if surface.material.roughness > DIFFUSE_GI_REUSE_ROUGHNESS_THRESHOLD { return; }
     let wo_unnormalized = view.world_position - surface.world_position;
     let wo_length = length(wo_unnormalized);
     let wo = camera_outgoing(surface.world_position, view.view_from_world, view.clip_from_view);
@@ -136,15 +130,8 @@ fn specular_gi(@builtin(global_invocation_id) dispatch: vec3<u32>) {
         }
         radiance /= f32(count);
     }
-    radiance *= view.exposure;
-
-    var pixel_color = textureLoad(view_output, attachment_pixel(global_id.xy));
-    pixel_color += vec4(radiance, 0.0);
-    textureStore(view_output, attachment_pixel(global_id.xy), pixel_color);
-
-@if(VISUALIZE_WORLD_CACHE) {
-    textureStore(view_output, attachment_pixel(global_id.xy), vec4(query_world_cache(surface.world_position, surface.world_normal, view.world_position, ray_max_distance(), WORLD_CACHE_CELL_LIFETIME, &rng) * view.exposure, 1.0));
-}
+    let factors = light_factors(surface.material, surface.world_normal, wo);
+    add_light(global_id.xy, SurfaceLight(vec3f(0.0), radiance / factors.specular));
 }
 
 fn unproject_sample(ndc: vec2f, depth: f32) -> vec3f {

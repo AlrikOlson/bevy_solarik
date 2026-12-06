@@ -194,7 +194,7 @@ fn sample(
     let hdr = renderer.linear_frame(run, 1)?;
     let mean = crop_mean(&hdr, size);
     let history =
-        graphics_debug::denoised_signal(world, view).ok_or("camera lacks denoiser history")?;
+        graphics_debug::denoised_diffuse(world, view).ok_or("camera lacks denoiser history")?;
     let signals = read_texture(&renderer.device, &renderer.queue, history.texture())?;
     let center_history = signals[(size.y / 2 * size.x + size.x / 2) as usize][3];
     if let Some(path) = directory {

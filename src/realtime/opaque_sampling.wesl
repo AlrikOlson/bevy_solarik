@@ -1,10 +1,10 @@
 import bevy_solarik::realtime::camera_visibility::raster_hidden;
-import bevy_solarik::realtime::gbuffer_utils::mirror_pixel;
+import bevy_solarik::realtime::gbuffer_utils::{mirror_pixel, absorbing_pixel, diffuse_pixel, same_lobes, roughness_similarity};
 import bevy_solarik::realtime::mirror_motion::{MIRROR_READY, MIRROR_DEPTH, MIRROR_SPATIAL_CANDIDATE};
 import bevy_solarik::realtime::gbuffer_utils::{reconstruct_world_position, camera_outgoing, retain_sample_address, retain_surface};
-import bevy_solarik::realtime::realtime_bindings::{constants, view, view_output, gbuffer, depth_buffer, attachment_pixel};
+import bevy_solarik::realtime::realtime_bindings::{constants, view, gbuffer, depth_buffer, attachment_pixel};
+import bevy_solarik::realtime::surface_light::{SurfaceLight, store_light, copy_light};
 import bevy_pbr::deferred::types::unpack_24bit_normal;
-import bevy_pbr::render::rgb9e5::rgb9e5_to_vec3_;
 import bevy_render::utils::octahedral_decode;
 
 @group(1) @binding(27) var shading_samples: texture_2d<u32>;
@@ -57,6 +57,11 @@ fn spatial_source(pixel: vec2u, flags: u32) -> vec2u {
 
 // The G-buffer and first visibility hit are measured at every native pixel.
 // Share only a broad, opaque scattering lobe on the same local surface.
+// `pixel` takes the diffuse and the specular light of `anchor`
+// (surface_light.wesl). Both exclude the base colour, so the two base colours
+// may differ. The lobes must have the same kinds and weights, the perceptual
+// roughness of `anchor` must lie within 5% of that of `pixel`, and `anchor`
+// must have a diffuse lobe when `pixel` has one.
 fn compatible(pixel: vec2u, anchor: vec2u) -> bool {
     if all(pixel == anchor) || raster_hidden(anchor, constants.reset) { return false; }
     let p = attachment_pixel(pixel);
@@ -64,8 +69,9 @@ fn compatible(pixel: vec2u, anchor: vec2u) -> bool {
     let surface = textureLoad(gbuffer, p, 0);
     let other = textureLoad(gbuffer, a, 0);
     let slope = pow(unpack4x8unorm(surface.r).a, 2.0);
-    if slope <= 0.0225 || surface.r != other.r || surface.b != other.b
-        || (surface.a >> 24u) != (other.a >> 24u) || (surface.a & 0x38000000u) != 0u { return false; }
+    if slope <= 0.0225 || absorbing_pixel(other) || !same_lobes(surface, other)
+        || 3.0 * roughness_similarity(surface.r >> 24u, other.r >> 24u) < 2.0
+        || (diffuse_pixel(surface) && !diffuse_pixel(other)) || (surface.a & 0x38000000u) != 0u { return false; }
     let depth = textureLoad(depth_buffer, p, 0);
     let other_depth = textureLoad(depth_buffer, a, 0);
     if depth == 0.0 || other_depth == 0.0 { return false; }
@@ -98,8 +104,7 @@ fn compatible(pixel: vec2u, anchor: vec2u) -> bool {
     let q = attachment_pixel(vec2u(opposite));
     let preceding = textureLoad(gbuffer, q, 0);
     let preceding_depth = textureLoad(depth_buffer, q, 0);
-    if preceding_depth == 0.0 || preceding.r != surface.r || preceding.b != surface.b
-        || (preceding.a >> 24u) != (surface.a >> 24u) { return false; }
+    if preceding_depth == 0.0 || !same_lobes(surface, preceding) { return false; }
     let prediction = 2.0 * depth - preceding_depth;
     if prediction <= 0.0 { return false; }
     let plane_point = reconstruct_world_position(anchor, prediction, size, view.world_from_clip);
@@ -162,10 +167,7 @@ fn classify(pixel: vec2u, size: vec2u, stride: u32, phase: vec2u) -> u32 {
     if any(pixel >= size) { return NO_SCATTERING_SAMPLE; }
     let p = attachment_pixel(pixel);
     let material = textureLoad(gbuffer, p, 0);
-    // The G-buffer stores base colour in the low three bytes of R and
-    // reflectance and metalness in the low two bytes of B.
-    let absorbing = (material.r & 0xffffffu) == 0u && (material.b & 0xffffu) == 0u;
-    if raster_hidden(pixel, constants.reset) || textureLoad(depth_buffer, p, 0) == 0.0 || absorbing {
+    if raster_hidden(pixel, constants.reset) || textureLoad(depth_buffer, p, 0) == 0.0 || absorbing_pixel(material) {
         return NO_SCATTERING_SAMPLE;
     }
     if (constants.reset & 0x08000000u) != 0u && mirror_pixel(material) { return mirror_sample(pixel, size, material); }
@@ -245,36 +247,18 @@ fn publish_samples(@builtin(global_invocation_id) id: vec3u) {
     if any(id.xy >= vec2u(view.main_pass_viewport.zw)) { return; }
     let address = sample_address(id.xy, constants.reset);
     if address == 0u { return; }
-    if address == RESOLVED_MIRROR {
+    if address == RESOLVED_MIRROR || address == NO_SCATTERING_SAMPLE {
+        // No lighting pass shaded this pixel.
         retain_surface(id.xy, 0.0, vec4u(0u));
+        store_light(id.xy, SurfaceLight());
         return;
     }
-    if address == NO_SCATTERING_SAMPLE {
-        retain_surface(id.xy, 0.0, vec4u(0u));
-        let p = attachment_pixel(id.xy);
-        if textureLoad(depth_buffer, p, 0) > 0.0 {
-            let emitted = rgb9e5_to_vec3_(textureLoad(gbuffer, p, 0).g) * view.exposure;
-            let value = select(emitted, vec3f(0.0), raster_hidden(id.xy, constants.reset));
-            textureStore(view_output, p, vec4f(value, 1.0));
-        }
-        return;
-    }
+    // Every donor shaded itself. Only other pixels are written in this dispatch.
     if (address & SPATIAL_MIRROR) != 0u {
         retain_surface(id.xy, 0.0, vec4u(0u));
-        let source = address_pixel(address & ~SPATIAL_MIRROR);
-        textureStore(view_output, attachment_pixel(id.xy), textureLoad(view_output, attachment_pixel(source)));
+        copy_light(id.xy, address_pixel(address & ~SPATIAL_MIRROR));
         return;
     }
     retain_sample_address(id.xy, address);
-    // Every donor shaded itself. Only other pixels are written in this dispatch.
-    let receiver = attachment_pixel(id.xy);
-    let donor = attachment_pixel(address_pixel(address));
-    var light = textureLoad(view_output, donor);
-    let emission = textureLoad(gbuffer, receiver, 0).g;
-    let donor_emission = textureLoad(gbuffer, donor, 0).g;
-    if emission != donor_emission {
-        let scattering = max(light.rgb - view.exposure * rgb9e5_to_vec3_(donor_emission), vec3f(0.0));
-        light = vec4f(scattering + view.exposure * rgb9e5_to_vec3_(emission), light.a);
-    }
-    textureStore(view_output, receiver, light);
+    copy_light(id.xy, address_pixel(address));
 }

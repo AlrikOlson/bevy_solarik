@@ -2,7 +2,7 @@
 
 Each of these twelve videos is a recording of Solarik's realtime renderer. Every frame is one realtime frame at 1920 × 1080, rendered offscreen on an Apple M5 Max through Metal. The scene advances 1/60 s per frame, so each video plays at 60 frames per second. The frame time of a frame covers the pose update, the Bevy app update and the wait for the GPU to finish. Reading the frame back and encoding the video are not included. A video whose median frame time is above 16.7 ms plays faster than the renderer produced it.
 
-The linked files are 1280 × 720 MP4 (H.264) copies of at most 4 MB each. Their compression removes part of the grain that the defect lists below describe; the lists describe the 1920 × 1080 recordings. Record a video again to get the 1920 × 1080 MP4 file. All twelve videos were recorded in one session on 2026-12-05.
+The linked files are 1280 × 720 MP4 (H.264) copies of at most 4 MB each. Their compression removes part of the grain that the defect lists below describe; the lists describe the 1920 × 1080 recordings. Record a video again to get the 1920 × 1080 MP4 file. The bathroom, bedroom, old vintage car and house videos were recorded on 2026-12-05 and the other eight on 2026-12-06, all with one build.
 
 ## Benchmark scenes
 
@@ -18,18 +18,20 @@ In all eight videos every pixel traces its own lighting rays. See [Lighting rays
 
 | Video | Length | Median frame time | 99th percentile |
 | --- | --- | --- | --- |
-| [Pontiac GTO 67](#pontiac-gto-67) | 10 s | 43.90 ms | 47.85 ms |
-| [4060.b Spaceship](#4060b-spaceship) | 10 s | 24.55 ms | 26.49 ms |
-| [Old vintage car](#old-vintage-car) | 10 s | 45.29 ms | 49.02 ms |
-| [Victorian Style House](#victorian-style-house) | 10 s | 37.82 ms | 40.41 ms |
-| [Bedroom](#bedroom) | 10 s | 168.58 ms | 183.44 ms |
-| [Contemporary Bathroom](#contemporary-bathroom) | 10 s | 58.97 ms | 67.93 ms |
-| [Little Lamp](#little-lamp) | 10 s | 23.74 ms | 25.79 ms |
-| [Glass of Water](#glass-of-water) | 10 s | 144.01 ms | 176.62 ms |
+| [Pontiac GTO 67](#pontiac-gto-67) | 10 s | 48.50 ms | 52.36 ms |
+| [4060.b Spaceship](#4060b-spaceship) | 10 s | 29.40 ms | 30.88 ms |
+| [Old vintage car](#old-vintage-car) | 10 s | 49.78 ms | 55.10 ms |
+| [Victorian Style House](#victorian-style-house) | 10 s | 38.44 ms | 40.70 ms |
+| [Bedroom](#bedroom) | 10 s | 151.57 ms | 166.03 ms |
+| [Contemporary Bathroom](#contemporary-bathroom) | 10 s | 58.84 ms | 62.32 ms |
+| [Little Lamp](#little-lamp) | 10 s | 28.34 ms | 30.17 ms |
+| [Glass of Water](#glass-of-water) | 10 s | 135.45 ms | 160.34 ms |
 
-No video reaches the 16.7 ms that 60 frames per second allows. The bedroom, bathroom and house videos were recorded while a video player and a remote desktop stream ran on the same machine. In recordings made 10 minutes earlier without the video player, the bedroom's median frame time was 148.13 ms and the bathroom's 57.24 ms.
+None of these eight videos reaches the 16.7 ms that 60 frames per second allows. At the default lighting rate the first 120 frames of the bathroom video take a median of 41.3 ms, the bedroom's 125.6 ms, the old vintage car's 38.4 ms and the house's 32.0 ms ([Denoising of opaque surfaces](denoising.md#cost)).
 
 Each section lists the defects that are visible in its video. [Causes of the differences](benchmark-scenes.md#causes-of-the-differences) states the causes that are measured. Where a section states the change of luma between consecutive frames, the value is the mean absolute difference of 8-bit luma between frames 120 and 121, 300 and 301, and 540 and 541 of the 1920 × 1080 recording, given as the range of the three values. Camera motion and grain both add to it.
+
+All twelve videos use Bevy's temporal antialiasing. Measured on the bathroom scene with a still camera at 512 × 512, that antialiasing pass removes light from surfaces that hold detail narrower than a pixel: the tiled floor has 51%, the mirror 45% and the window with blinds 43% of the reference path tracer's brightness. With sample positions that move inside each pixel in the same way and no antialiasing pass, the three have 93% to 99% ([measurement](denoising.md#recorded-video)).
 
 ### Pontiac GTO 67
 
@@ -91,13 +93,14 @@ The video starts at the scene's own camera, 49.6 scene units from the house meas
 
 ![Left: Tungsten's image of a white two-storey wooden house with a porch. Right: the first frame of the video from the same camera](images/showcase/benchmark-house.jpg)
 
-[Watch the video (MP4, 2.4 MB)](videos/benchmark-house-720p.mp4)
+[Watch the video (MP4, 2.8 MB)](videos/benchmark-house-720p.mp4)
 
-The mean luma of the first frame is 91% of the mean luma of Tungsten's image, and 15 of 64 tiles are within 10%. Tungsten rendered its image with an analytic sky and sun. The Mitsuba file has a photographed sky instead, so the two images differ in the sky, in the direction of the light on the house and in the shadows.
+The mean luma of the first frame is 92% of the mean luma of Tungsten's image, and 16 of 64 tiles are within 10%. Tungsten rendered its image with an analytic sky and sun. The Mitsuba file has a photographed sky instead, so the two images differ in the sky, in the direction of the light on the house and in the shadows.
 
 Visible defects:
 
 - In the last 2 s of the video, separate bright pixels surround the sun's highlights on the porch gable and on the wall to the right of the porch, over a width of 40 to 70 pixels.
+- From 8.7 s to 9.8 s the panes of the ground-floor windows show an orange fill with grain; before and after they are dark. The video was recorded four more times: one of two recordings with this build and one of two with the earlier build show the same fill from 8.7 s or 8.8 s, and the other two show dark panes. The cause is not yet measured.
 - The `gamma` tone map turns every value above 1 into white, so the clouds and the sun's highlights have no detail.
 - The shaded porch shows grain 1 to 2 pixels wide.
 
@@ -109,13 +112,13 @@ The video starts at the scene's own camera, and the camera moves 1.4 scene units
 
 ![Left: Tungsten's image of a bedroom with a wooden bed, a wardrobe and two tall windows. Right: the first frame of the video from the same camera](images/showcase/benchmark-bedroom.jpg)
 
-[Watch the video (MP4, 2.9 MB)](videos/benchmark-bedroom-720p.mp4)
+[Watch the video (MP4, 2.4 MB)](videos/benchmark-bedroom-720p.mp4)
 
-The mean luma of the first frame is 101% of the mean luma of Tungsten's image, and 50 of 64 tiles are within 10%.
+The mean luma of the first frame is 102% of the mean luma of Tungsten's image, and 45 of 64 tiles are within 10%. 14 of the 16 tiles of the two bottom rows, which show the wooden floor, the carpet and the bed, have 1.11 to 1.47 times the luma of Tungsten's image. The wooden floor and the wooden furniture are `roughplastic` materials, which the importer converts with a brighter diffuse base than Tungsten's ([Diffuse base of a plastic](benchmark-scenes.md#diffuse-base-of-a-plastic)).
 
 Visible defects:
 
-- The median frame time is 10.1 times the 16.7 ms that 60 frames per second allows.
+- The median frame time is 9.1 times the 16.7 ms that 60 frames per second allows.
 - The curtains show as a pattern of light and dark pixels. Tungsten's image shows an even mix of curtain and wall.
 - The four lamp shades show as clear glass with bright pixels. Tungsten's image shows an even blur.
 - The mirror above the chest of drawers holds isolated bright pixels.
@@ -128,15 +131,16 @@ The video starts at the position and direction of the scene's own camera. Tungst
 
 ![Left: Tungsten's image of a bathroom with a window blind, a wall mirror, a wooden cabinet and a bathtub. Right: the first frame of the video from the same camera position, with a wider frame](images/showcase/benchmark-bathroom.jpg)
 
-[Watch the video (MP4, 3.7 MB)](videos/benchmark-bathroom-720p.mp4)
+[Watch the video (MP4, 3.9 MB)](videos/benchmark-bathroom-720p.mp4)
 
-In the part of the frame that Tungsten's image covers, the mean luma of the first frame is 101% of the mean luma of Tungsten's image, and 39 of 64 tiles are within 10%.
+In the part of the frame that Tungsten's image covers, the mean luma of the first frame is 105% of the mean luma of Tungsten's image, and 45 of 64 tiles are within 10%. The 9 tiles that show the wood cabinet have 1.29 to 1.55 times the luma of Tungsten's image. The wood is a `roughplastic` material, which the importer converts with a brighter diffuse base than Tungsten's ([Diffuse base of a plastic](benchmark-scenes.md#diffuse-base-of-a-plastic)).
 
 Visible defects:
 
-- The wall, the shelf and the wallpaper seen in the mirror carry grain 1 to 2 pixels wide that changes every frame. The same wall seen directly is smooth. The change of luma between consecutive frames is 4.0 to 6.8 of 255 levels, the highest of the eight videos.
+- The wall, the shelf and the wallpaper seen in the mirror carry grain 1 to 2 pixels wide that changes every frame. The same wall seen directly is smooth. The change of luma between consecutive frames is 2.7 to 5.3 of 255 levels. It was 4.0 to 6.8 before the denoiser averaged the wood and the floor tiles over nearby pixels.
 - Tungsten's image shows the reflection of the window as a bright arc on each glass bulb. The bulbs in the video lack it.
 - A glass bulb seen in the mirror is a grey disc with grain. Tungsten's image shows refracting glass.
+- In the far part of the floor, next to the bathtub, the white joints between the tiles show as rows of separate dots. The joints are narrower than a pixel there, and the floor texture has one mip level.
 - The median frame time is 3.5 times the 16.7 ms that 60 frames per second allows.
 
 Scene: [Contemporary Bathroom](https://benedikt-bitterli.me/resources/) by Mareck, CC0.
@@ -173,8 +177,8 @@ This video differs from Tungsten's image more than the other seven. Visible defe
 
 - The water, the inside of the glass and the bands of air bubbles in the ice are dark grey to black. In Tungsten's image they are bright.
 - The puddles and the faces of the ice cubes show squares of constant colour 8 to 12 pixels wide.
-- The inside of the glass and the ice show grain that changes every frame. The change of luma between consecutive frames is 3.5 to 4.4 of 255 levels.
-- The median frame time is 8.6 times the 16.7 ms that 60 frames per second allows.
+- The inside of the glass and the ice show grain that changes every frame. The change of luma between consecutive frames is 3.5 to 4.3 of 255 levels.
+- The median frame time is 8.1 times the 16.7 ms that 60 frames per second allows.
 
 Scene: [Glass of Water](https://benedikt-bitterli.me/resources/) by aXel, CC0.
 
@@ -212,11 +216,11 @@ Median frame time of 120 frames at 1920 × 1080 from each scene's own camera, wi
 
 | Scene | 4 × 4 cells | Every pixel |
 | --- | --- | --- |
-| 4060.b Spaceship | 11.32 ms | 22.26 ms |
-| Pontiac GTO 67 | 32.77 ms | 39.89 ms |
-| Victorian Style House | 30.78 ms | 33.81 ms |
-| Bedroom | 136.40 ms | 142.64 ms |
-| Glass of Water | 70.46 ms | 105.76 ms |
+| 4060.b Spaceship | 12.73 ms | 27.48 ms |
+| Pontiac GTO 67 | 33.49 ms | 44.24 ms |
+| Victorian Style House | 30.74 ms | 35.20 ms |
+| Bedroom | 122.55 ms | 146.76 ms |
+| Glass of Water | 71.26 ms | 117.05 ms |
 
 ## glTF scenes
 
@@ -224,12 +228,10 @@ These four videos use downloaded glTF models and the default lighting rate.
 
 | Video | Length | Median frame time | 99th percentile |
 | --- | --- | --- | --- |
-| [Marble bust](#marble-bust-and-candles) | 8 s | 12.48 ms | 26.66 ms |
-| [Sunlit glass](#sunlight-through-a-lens-wine-bottles-and-a-glass-ball) | 10 s | 47.76 ms | 54.81 ms |
-| [Chess focus pull](#chess-set-with-a-focus-pull) | 10 s | 25.57 ms | 27.67 ms |
-| [Smoke](#candles-and-a-moving-spotlight-in-smoke) | 10 s | 14.21 ms | 23.20 ms |
-
-Frame times differ between recording sessions. The chess video's median frame time was 23.85 ms in the session before this one.
+| [Marble bust](#marble-bust-and-candles) | 8 s | 12.80 ms | 21.72 ms |
+| [Sunlit glass](#sunlight-through-a-lens-wine-bottles-and-a-glass-ball) | 10 s | 41.82 ms | 46.76 ms |
+| [Chess focus pull](#chess-set-with-a-focus-pull) | 10 s | 22.58 ms | 25.29 ms |
+| [Smoke](#candles-and-a-moving-spotlight-in-smoke) | 10 s | 13.57 ms | 22.36 ms |
 
 ### Marble bust and candles
 
@@ -237,7 +239,7 @@ A spot light moves from the left of the bust to its right and dims from 600 to 2
 
 ![A marble bust on a black plinth lit from the side, with a brass candelabra of lit candles beside it](images/showcase/marble-bust.jpg)
 
-[Watch the video (MP4, 1.3 MB)](videos/marble-bust-720p.mp4)
+[Watch the video (MP4, 1.4 MB)](videos/marble-bust-720p.mp4)
 
 Models: [Marble Bust 01](https://polyhaven.com/a/marble_bust_01) by Rico Cilliers and [Brass Candleholders](https://polyhaven.com/a/brass_candleholders) by Tina, both CC0.
 
@@ -247,13 +249,13 @@ The sun is 32° above the horizon, behind the objects, so the shadows fall towar
 
 ![Four wine bottles, a magnifying glass and a glass ball on a wooden table, with long shadows and patches of focused sunlight](images/showcase/sunlit-glass.jpg)
 
-[Watch the video (MP4, 1.1 MB)](videos/sunlit-glass-720p.mp4)
+[Watch the video (MP4, 1.2 MB)](videos/sunlit-glass-720p.mp4)
 
 Visible defects:
 
 - The light that passes through the steep outer part of the lens shows as separate radial streaks in the lens shadow. The trace of the lens faces spreads it evenly.
 - The bottle shadows are almost black, although the red and white wine pass part of the light.
-- The median frame time is 2.9 times the 16.7 ms that 60 frames per second allows.
+- The median frame time is 2.5 times the 16.7 ms that 60 frames per second allows.
 
 Models: [Magnifying Glass 01](https://polyhaven.com/a/magnifying_glass_01) by Nazar Borodavka, [Wine Bottles 01](https://polyhaven.com/a/wine_bottles_01) by Rico Cilliers and Jurita Burger, and [Wooden Table 02](https://polyhaven.com/a/wooden_table_02) by Serhii Khromov, all CC0.
 
@@ -263,7 +265,7 @@ The sun is 20° above the horizon, behind the board. The camera lens has an f/2 
 
 ![A low view across a chess board in late sunlight, with the nearest white pieces in focus and the black pieces blurred behind them](images/showcase/chess-focus.jpg)
 
-[Watch the video (MP4, 1.4 MB)](videos/chess-focus-720p.mp4)
+[Watch the video (MP4, 1.5 MB)](videos/chess-focus-720p.mp4)
 
 Model: *A Beautiful Game* by Moeen and Mujtaba Sayed, © 2020 Academy Software Foundation. Ed Mackey made the glTF conversion. [Model and credits](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea/Models/ABeautifulGame/README.md) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The table is [Wooden Table 02](https://polyhaven.com/a/wooden_table_02) by Serhii Khromov, CC0. The video moves the camera, sets the pawn tops to glass with an index of refraction of 1.5 and adds the table and lighting.
 
@@ -273,7 +275,7 @@ A 2,400 lumen spot light shines from behind and above the candles onto the front
 
 ![Three brass candleholders with lit candles on a wooden table in a dark room, crossed by a diagonal beam of light through smoke](images/showcase/smoke-lantern.jpg)
 
-[Watch the video (MP4, 2.4 MB)](videos/smoke-lantern-720p.mp4)
+[Watch the video (MP4, 2.7 MB)](videos/smoke-lantern-720p.mp4)
 
 In the 1920 × 1080 recording, single faint orange pixels flicker on the dark back wall, which only the candle flames light. Their cause is not yet measured.
 
@@ -303,6 +305,7 @@ Options after the name go to the recorder:
 | `--width 960` | Render at 960 pixels wide, with the height at 9/16 of the width |
 | `--frames 120` | Record only the first 120 frames |
 | `--at 5.5` | Render one still image at 5.5 s instead of a video |
+| `--seed 2` | Use 2 as the seed of the lighting samples. Two stills of one time with different seeds differ only by sampling noise |
 
 The benchmark names are `benchmark-car2`, `benchmark-spaceship`, `benchmark-car`, `benchmark-house`, `benchmark-bedroom`, `benchmark-bathroom`, `benchmark-lamp` and `benchmark-glass-of-water`. The glTF names are `marble-bust`, `sunlit-glass`, `chess-focus` and `smoke-lantern`.
 

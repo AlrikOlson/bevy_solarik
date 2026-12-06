@@ -4,7 +4,10 @@
 //! `python3 tools/reference-capture/benchmark/fetch.py glass-of-water`, then
 //! `cargo test --release -p solarik-reference --bins benchmark -- --ignored --nocapture`.
 //! `SOLARIK_BENCHMARK_CAPTURE=DIRECTORY` writes the reference, the realtime
-//! mean and the reduced Tungsten image as scene-linear EXR files.
+//! mean and the reduced Tungsten image as scene-linear EXR files, and a
+//! fourth file whose red channel holds each realtime pixel's standard
+//! deviation of luminance over consecutive frames and whose green channel
+//! holds the pixel's mean luminance.
 //! `docs/benchmark-scenes.md` records the measured ratios and their causes.
 //!
 //! `survey` compares every scene of the manifest. Fetch all scenes with
@@ -12,7 +15,18 @@
 //! `cargo test --release -p solarik-reference --bins survey -- --ignored --nocapture`.
 //! `SOLARIK_BENCHMARK_ONLY=ID,ID` limits the survey to the named scenes, and
 //! `SOLARIK_BENCHMARK_SAMPLES=COUNT` sets the reference samples per pixel
-//! (1,024 when unset).
+//! (1,024 when unset). `SOLARIK_BENCHMARK_COVERAGE` selects where the realtime
+//! camera samples each pixel. `fixed` (the default) samples the pixel centre in
+//! every frame. `taa` adds Bevy's temporal antialiasing, as the showcase
+//! recorder does. `grid` moves the sample position to the four centres of a
+//! 2 x 2 grid inside the pixel, one centre per frame, with no antialiasing
+//! pass, so the mean of the measured frames is the mean of the four positions.
+//! `spatial` adds `SolarikReflectionAntialiasing`.
+//! `SOLARIK_BENCHMARK_SETTLE=FRAMES` sets the number of realtime frames
+//! rendered before the 60 measured frames (30 when unset). The realtime
+//! image of an interior keeps getting brighter for about 300 frames after the
+//! scene starts, so the default measures frames 31 to 90 of that rise and a
+//! count of 400 measures the final image.
 use super::kitchen_sun::luminance;
 use super::*;
 use crate::output::write_linear;
@@ -23,7 +37,7 @@ use std::{path::PathBuf, time::Instant};
 const REDUCTION: usize = 2;
 /// The image is divided into this many tiles across and down.
 const TILES: usize = 8;
-/// Realtime frames averaged after 30 frames to settle.
+/// Realtime frames averaged after the frames that `settle_frames` gives.
 const FRAMES: usize = 60;
 
 /// Tungsten's image reduced by `REDUCTION`, as RGBA, and the number of its
@@ -196,14 +210,34 @@ struct Realtime {
     notes: Vec<String>,
 }
 
+/// How the realtime camera covers each pixel: the mode named by
+/// `SOLARIK_BENCHMARK_COVERAGE`, or one fixed sample position per pixel when
+/// the variable is unset.
+fn coverage() -> Result<Coverage> {
+    std::env::var("SOLARIK_BENCHMARK_COVERAGE")
+        .map_or(Ok(Coverage::Fixed), |name| Coverage::parse(&name))
+}
+
+/// Realtime frames rendered before the measured frames: the count given by
+/// `SOLARIK_BENCHMARK_SETTLE`, or 30 when the variable is unset.
+fn settle_frames() -> Result<usize> {
+    match std::env::var("SOLARIK_BENCHMARK_SETTLE") {
+        Ok(value) => value
+            .parse()
+            .map_err(|_| format!("SOLARIK_BENCHMARK_SETTLE is not a frame count: {value}").into()),
+        Err(_) => Ok(30),
+    }
+}
+
 fn realtime(index: usize, size: UVec2) -> Result<Realtime> {
     let mut game = Renderer::new(&[Mode::Realtime])?;
+    let coverage = coverage()?;
     let run = game.start(
         Subject::Benchmark(index),
         Mode::Realtime,
         size,
         17,
-        Coverage::Fixed,
+        coverage,
     )?;
     let notes = game
         .app
@@ -211,15 +245,22 @@ fn realtime(index: usize, size: UVec2) -> Result<Realtime> {
         .get_resource::<scene::benchmark::Notes>()
         .map(|notes| notes.0.clone())
         .unwrap_or_default();
-    for _ in 0..30 {
-        game.frame()?;
+    // `Coverage::Grid` takes another sample position in every frame.
+    let mut rendered = 0u32;
+    let mut render = |game: &mut Renderer| {
+        coverage.prepare_frame(&mut game.app.world_mut().entity_mut(run.camera), rendered);
+        rendered += 1;
+        game.frame()
+    };
+    for _ in 0..settle_frames()? {
+        render(&mut game)?;
     }
     let pixels = (size.x * size.y) as usize;
     let mut sum = vec![[0.0f32; 4]; pixels];
     let (mut light, mut squares) = (vec![0.0f64; pixels], vec![0.0f64; pixels]);
     let mut times = Vec::with_capacity(FRAMES);
     for _ in 0..FRAMES {
-        times.push(game.frame()?);
+        times.push(render(&mut game)?);
         let count = game.sample_count(&run).ok_or("camera not ready")?;
         let frame = game.linear_frame(&run, count)?;
         for (i, pixel) in frame.iter().enumerate() {
@@ -299,6 +340,19 @@ fn compare(id: &str, samples: u32) -> Result<Comparisons> {
         )?;
     }
     let mean_light: Vec<f64> = realtime.mean.iter().map(luminance).collect();
+    if let Some(directory) = std::env::var_os("SOLARIK_BENCHMARK_CAPTURE").map(PathBuf::from) {
+        let change: Vec<[f32; 4]> = realtime
+            .deviation
+            .iter()
+            .zip(&mean_light)
+            .map(|(deviation, mean)| [*deviation as f32, *mean as f32, 0.0, 1.0])
+            .collect();
+        write_linear(
+            &directory.join(format!("{id}-deviation.exr")),
+            size,
+            &change,
+        )?;
+    }
     Ok(Comparisons {
         reference: Comparison::new(&reference, &tungsten, size),
         realtime: Comparison::new(&realtime.mean, &tungsten, size),

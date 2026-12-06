@@ -101,11 +101,13 @@ fn two_moving_mirrors() -> Result<()> {
                             .unwrap();
                     let values = read_rows(&game.device, &game.queue, guides.texture(), 16)?;
                     fs::write(dir.join(format!("{stem}.guides")), values)?;
-                    let signal =
-                        bevy_solarik::realtime::graphics_debug::denoised_signal(world, view)
+                    // A mirror pixel's reflected light and the number of
+                    // frames it averages are in the specular texture.
+                    let specular =
+                        bevy_solarik::realtime::graphics_debug::denoised_specular(world, view)
                             .unwrap();
-                    let values = read_rows(&game.device, &game.queue, signal.texture(), 8)?;
-                    fs::write(dir.join(format!("{stem}.signal")), values)?;
+                    let values = read_rows(&game.device, &game.queue, specular.texture(), 8)?;
+                    fs::write(dir.join(format!("{stem}.specular")), values)?;
                 }
                 if matches!(frame, 0 | 30 | 60 | 90) {
                     replay::export_scene(

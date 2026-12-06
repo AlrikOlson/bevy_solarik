@@ -43,13 +43,28 @@ pub fn primary_glass_ready(world: &World, view: bevy_ecs::entity::Entity) -> boo
         })
 }
 
-/// Last reconstructed scene-linear signal. Alpha is its effective history length.
-pub fn denoised_signal(
+/// The opaque denoiser's diffuse light of the last frame in scene units,
+/// without the surfaces' diffuse colour factors. Alpha is the number of frames
+/// the value averages; 0 where the denoiser filtered no diffuse light; -1
+/// where the pixel shows the value of the pixel at the offset in red and green.
+pub fn denoised_diffuse(
     world: &World,
     view: bevy_ecs::entity::Entity,
 ) -> Option<&bevy_render::render_resource::TextureView> {
     let history = world.get::<super::denoise::History>(view)?;
-    history.last.map(|_| &history.previous.signal)
+    history.last.map(|_| &history.previous.diffuse)
+}
+
+/// The opaque denoiser's specular light of the last frame in scene units,
+/// without the surfaces' specular factors. Alpha is the number of frames the
+/// value averages; 0 where the denoiser filtered no specular light. A mirror
+/// pixel holds the light that its mirror reflects.
+pub fn denoised_specular(
+    world: &World,
+    view: bevy_ecs::entity::Entity,
+) -> Option<&bevy_render::render_resource::TextureView> {
+    let history = world.get::<super::denoise::History>(view)?;
+    history.last.map(|_| &history.previous.specular)
 }
 
 /// Current camera guides. A mirror stores tagged virtual depth, path identity,

@@ -151,7 +151,7 @@ The stone counter was 0.94% and 1.07% from Cycles at the two fixed control patch
 
 ![First-seed camera frames alongside the progressive reference and Cycles during the dive](images/guides/kitchen-lighting-reconstruction.png)
 
-`SolarikDenoising::Spatiotemporal` is the default on a realtime camera. It reconstructs rough-surface radiance before camera effects using the material, depth, normal, motion and recent luminance variance. A changed light, seed, target or projection invalidates history. `SolarikDenoising::Raw` exposes directly sampled lighting. A camera using DLSS Ray Reconstruction delegates reconstruction to that provider.
+`SolarikDenoising::Spatiotemporal` is the default on a realtime camera. Before camera effects it averages the diffuse light and the specular light of each opaque pixel, stored without the surface's colour, with nearby pixels of the same plane and with previous frames. It uses the depth, normal, roughness, motion and recent luminance deviation of each pixel ([Denoising of opaque surfaces](denoising.md)). A changed light, seed, target or projection invalidates history. `SolarikDenoising::Raw` exposes directly sampled lighting. A camera using DLSS Ray Reconstruction delegates reconstruction to that provider.
 
 The image shows the moving frames for seed 17. Across both seeds, the largest realtime HDR patch error was 4.36% and the largest spoon-edge error was 1.24 pixels. The corresponding progressive results were 4.54% and 0.15 pixels. This comparison used 1,024 progressive paths at each pose, 256 frames per settled realtime image and 512 Cycles paths per seed. The original realtime moving counter reached 17.81% error outside the water.
 

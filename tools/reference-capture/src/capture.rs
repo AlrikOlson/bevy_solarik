@@ -64,6 +64,9 @@ mod caustic_bench_tests;
 #[path = "coarse_shading_tests.rs"]
 mod coarse_shading_tests;
 #[cfg(test)]
+#[path = "contact_shadow_tests.rs"]
+mod contact_shadow_tests;
+#[cfg(test)]
 #[path = "kitchen_sun.rs"]
 mod kitchen_sun;
 #[cfg(test)]
@@ -72,6 +75,9 @@ mod shader_compile_tests;
 #[cfg(test)]
 #[path = "shadow_edge_tests.rs"]
 mod shadow_edge_tests;
+#[cfg(test)]
+#[path = "textured_panel_tests.rs"]
+mod textured_panel_tests;
 #[cfg(test)]
 #[path = "two_sided_tests.rs"]
 mod two_sided_tests;
@@ -431,14 +437,14 @@ impl Renderer {
     fn primary_ready(&self, run: &CameraRun) -> bool {
         use bevy_solarik::realtime::{
             SolarikDenoising,
-            graphics_debug::{denoised_signal, primary_glass_ready},
+            graphics_debug::{denoised_diffuse, primary_glass_ready},
         };
         run.mode == Mode::Reference
             || self.render_entity(run.camera).is_some_and(|view| {
                 let world = self.app.sub_app(RenderApp).world();
                 primary_glass_ready(world, view)
                     && (self.denoising == SolarikDenoising::Raw
-                        || denoised_signal(world, view).is_some())
+                        || denoised_diffuse(world, view).is_some())
             })
     }
 

@@ -69,6 +69,11 @@ pub(super) struct ViewLightingScratch {
     // its inputs. Both passes address this allocation at native pixel coordinates.
     pub records: Buffer,
     pub camera_hits: super::camera_visibility::CameraHits,
+    /// Diffuse and specular light of each pixel's opaque surface, divided by
+    /// the surface's colour factors (`surface_light.wesl`). The lighting
+    /// passes write it; the opaque denoiser and the compose pass of the same
+    /// view read it: 16 bytes per pixel, 33.2 MB at 1920 × 1080.
+    pub surface_light: TextureView,
 }
 
 /// Internal rendering resources used for Solarik lighting.
@@ -229,7 +234,7 @@ pub(super) fn prepare_solari_lighting_resources(
             })
             .create_view(&Default::default());
 
-        let uint_history = |name| {
+        let uint_storage = |name, usage| {
             render_device
                 .create_texture(&TextureDescriptor {
                     label: Some(name),
@@ -238,13 +243,14 @@ pub(super) fn prepare_solari_lighting_resources(
                     sample_count: 1,
                     dimension: TextureDimension::D2,
                     format: TextureFormat::Rgba32Uint,
-                    usage: TextureUsages::STORAGE_BINDING,
+                    usage: TextureUsages::STORAGE_BINDING | usage,
                     view_formats: &[],
                 })
                 .create_view(&TextureViewDescriptor::default())
         };
-        let di_reservoirs_a = uint_history("solarik_lighting_di_reservoirs_a");
-        let previous_surface = uint_history("solarik_previous_surface");
+        let di_reservoirs_a =
+            uint_storage("solarik_lighting_di_reservoirs_a", TextureUsages::empty());
+        let previous_surface = uint_storage("solarik_previous_surface", TextureUsages::empty());
 
         let gi_reservoirs = |name| {
             render_device.create_buffer(&BufferDescriptor {
@@ -264,6 +270,11 @@ pub(super) fn prepare_solari_lighting_resources(
                 let storage = Arc::new(ViewLightingScratch {
                     records: gi_reservoirs("solarik_lighting_spatial_input"),
                     camera_hits: Default::default(),
+                    // The opaque denoiser binds it as a sampled texture.
+                    surface_light: uint_storage(
+                        "solarik_surface_light",
+                        TextureUsages::TEXTURE_BINDING,
+                    ),
                 });
                 scratch.insert(key, Arc::downgrade(&storage));
                 storage
