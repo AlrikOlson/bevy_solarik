@@ -29,6 +29,8 @@ Development uses Bevy 0.20.0. Applications need the [root dependency patches and
 
 ### Captures and integration
 
+- With the `dlss` feature, Solarik creates one Ray Reconstruction feature as a trial before a camera can ask Bevy for one. Where NGX cannot create it, as with an empty `nvngx_dlssd.dll`, Solarik removes `DlssRayReconstructionSupported` and logs NGX's reason. A camera then keeps Solarik's own denoiser instead of panicking the render thread. [Ray Reconstruction setup](docs/renderer-fork.md#enable-optional-dlss-ray-reconstruction).
+- A game can turn Solarik off after Bevy opens the device by inserting `SolarikDeviceStatus::declined()` from a plugin added before `SolarikPlugins`. Solarik then compiles no pipelines and publishes no geometry. [Device check](docs/renderer-fork.md#check-what-the-games-gpu-device-can-run).
 - A realtime camera now lights the part of the render target selected by its Bevy viewport. Moving the drafting-desk camera away from the target origin keeps the lamp and paper visible. [Drafting-desk regression](tools/reference-capture/src/viewport_tests.rs).
 
 - Eight CC0 benchmark scenes are recorded as 10 s MP4 videos at 1920 × 1080 with the tone curve of the scenes' Tungsten images. The guide shows the first frame of each video next to the scene's Tungsten image, states the mean brightness of the frame as a share of the image's, and lists the video's visible defects. [Showcase videos](docs/showcase.md#benchmark-scenes).

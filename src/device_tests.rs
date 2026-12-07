@@ -158,6 +158,18 @@ fn measured_scene_array_counts_stay_in_step_with_the_bind_group() {
 }
 
 #[test]
+fn a_status_the_game_inserted_is_taken_in_place_of_the_device_check() {
+    let mut app = App::new();
+    app.insert_resource(SolarikDeviceStatus::declined());
+    let status = resolve(&mut app);
+    assert_eq!(status, SolarikDeviceStatus::declined());
+    assert!(!status.scene.is_available());
+    assert!(!status.realtime.is_available());
+    assert!(!status.reference.is_available());
+    assert_eq!(status.realtime.to_string(), "turned off by the game");
+}
+
+#[test]
 fn a_viewport_can_exceed_its_binding_while_the_shared_cache_still_fits() {
     let physical = desktop_limits();
     let mut device = physical.clone();

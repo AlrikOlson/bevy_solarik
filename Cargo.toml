@@ -23,8 +23,9 @@ default = ["zstd_rust"]
 zstd_rust = ["bevy_image/zstd_rust"]
 zstd_c = ["bevy_image/zstd_c"]
 # DLSS Ray Reconstruction as the denoiser (dlss_wgpu through bevy_anti_alias;
-# needs DLSS_SDK, VULKAN_SDK and libclang at build time).
-dlss = ["bevy_anti_alias/dlss"]
+# needs DLSS_SDK, VULKAN_SDK and libclang at build time). Solarik also creates one
+# feature through dlss_wgpu as a trial (src/ray_reconstruction.rs).
+dlss = ["bevy_anti_alias/dlss", "dep:dlss_wgpu"]
 force_disable_dlss = ["bevy_anti_alias/force_disable_dlss"]
 # Use preprocessed meshlet pages for raster when the game installs Bevy’s MeshletPlugin.
 meshlet = ["bevy_pbr/meshlet"]
@@ -48,6 +49,9 @@ serde_json = "1"
 [dependencies]
 wgpu = { version = "=30.0.1", default-features = false }
 bevy_anti_alias = "0.20.0"
+# Within bevy_anti_alias 0.20.0's ^6.0.0, so both share one dlss_wgpu; only the `dlss`
+# feature uses it.
+dlss_wgpu = { version = "6.0.1", optional = true }
 bevy_app = "0.20.0"
 bevy_asset = "0.20.0"
 bevy_camera = "0.20.0"

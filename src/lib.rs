@@ -47,6 +47,8 @@ pub mod pathtracer;
 pub mod point_sky;
 pub mod publication;
 pub mod radiance_sky;
+#[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
+pub mod ray_reconstruction;
 pub mod realtime;
 pub mod rings;
 pub mod scene;

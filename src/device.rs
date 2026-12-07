@@ -22,6 +22,9 @@ pub enum SolarikAvailability {
     Initializing,
     /// The app did not create a render device.
     NoRenderDevice,
+    /// The game turned this path off before Solarik's plugins finished, for example to
+    /// draw with Bevy's raster path alone. See [`SolarikDeviceStatus::declined`].
+    Declined,
     /// This device can prepare the path's GPU resources.
     Available,
     /// The physical adapter lacks some flags, or the game left supported flags disabled.
@@ -68,6 +71,7 @@ impl fmt::Display for SolarikAvailability {
                 f,
                 "No render device. Start the game with Bevy's renderer enabled."
             ),
+            Self::Declined => f.write_str("turned off by the game"),
             Self::Available => f.write_str("available"),
             Self::MissingFeatures {
                 unsupported,
@@ -127,6 +131,13 @@ impl fmt::Display for SolarikAvailability {
 /// Read this resource from a startup or update system to choose a rendering path.
 /// The progressive path can run on a device with smaller compute workgroups
 /// than the realtime lighting path. Bevy can still draw ordinary raster materials.
+///
+/// A game can also choose for Solarik. Insert a status from the `finish` of a plugin
+/// added before [`crate::SolarikPlugins`]: Bevy finishes plugins in the order they were
+/// added, after it has opened the device. Solarik then takes that status in place of its
+/// own check and installs only the paths it marks available. [`Self::declined`] turns
+/// every path off, so Solarik compiles no pipelines, publishes no geometry and leaves
+/// Bevy's opaque renderer as the game set it.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SolarikDeviceStatus {
     /// Geometry publication and shared scene bindings.
@@ -188,6 +199,16 @@ fn missing(
 }
 
 impl SolarikDeviceStatus {
+    /// Every path turned off by the game. Insert it before Solarik's plugins finish to
+    /// keep Solarik idle on a device it could otherwise use.
+    pub fn declined() -> Self {
+        Self {
+            scene: SolarikAvailability::Declined,
+            realtime: SolarikAvailability::Declined,
+            reference: SolarikAvailability::Declined,
+        }
+    }
+
     /// Check a device before installing any Solarik plugins. For a normal game the
     /// plugins run this once and put the result in the main world.
     pub fn from_device(adapter: &RenderAdapter, device: &RenderDevice) -> Self {

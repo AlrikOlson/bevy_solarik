@@ -158,6 +158,9 @@ impl Plugin for SolarikLightingPlugin {
         if !supported {
             return;
         }
+        // Before any camera can ask Bevy for the feature, which Bevy creates with `expect`.
+        #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
+        crate::ray_reconstruction::try_ray_reconstruction(app);
         app.add_systems(
             PostUpdate,
             configure_game_cameras.before(bevy_core_pipeline::core_3d::check_msaa),

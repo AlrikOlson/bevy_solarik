@@ -50,6 +50,8 @@ The M5 Max also runs the desk through MoltenVK 1.4.1. That driver reports ray qu
 
 Once the device admits a path, check what reached the game camera. [Read the camera’s frame report](camera-status.md).
 
+A game can also turn Solarik off once Bevy has opened the device. From the `finish` of a plugin added before `SolarikPlugins`, insert `SolarikDeviceStatus::declined()`. Bevy finishes plugins in the order they were added, so Solarik's plugins take that status in place of their own check and install nothing: no pipelines, no geometry, and Bevy's opaque renderer stays as the game set it. A driving game does this when its camera stays raster for lack of Ray Reconstruction. On an AMD Radeon integrated GPU, Solarik's installed but unused paths had lost the device 25 seconds into such a run.
+
 ## Enable optional DLSS Ray Reconstruction
 
 Add a feature in the game's root manifest so Bevy and Solarik enable DLSS together.
@@ -60,6 +62,8 @@ ray-reconstruction = ["bevy/dlss", "bevy_solarik/dlss"]
 ```
 
 On the realtime camera, insert `bevy::anti_alias::dlss::Dlss<DlssRayReconstructionFeature>` from Bevy’s DLSS module. Select `DlssPerfQualityMode::Dlaa` for native resolution and initialize `reset` to `false`. Once the NVIDIA SDK and runtime are installed, start the game with `cargo run --features ray-reconstruction`. [SDK and driver requirements](../README.md#requirements).
+
+Insert it only where the `DlssRayReconstructionSupported` resource exists. Bevy inserts that resource from the GPU and driver without loading `nvngx_dlssd.dll`, then creates the feature on the camera's first frame with `expect`: an empty `nvngx_dlssd.dll` panicked the render thread with `Failed to create DlssRenderContext: OutOfDate`. With the `dlss` feature, Solarik creates one Ray Reconstruction feature as a trial when its realtime path installs. Where NGX cannot create it, Solarik removes the resource, logs NGX's reason and records it in `RayReconstructionTrial`, so the camera keeps Solarik's own denoiser. A game that decides before Solarik's plugins finish calls `bevy_solarik::ray_reconstruction::try_ray_reconstruction(app)` from its own plugin's `finish`; the trial runs once.
 
 ## Build the original tag
 
