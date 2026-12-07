@@ -10,7 +10,7 @@ The cache divides space into cubic cells. A cell is 0.15 m wide at the camera, a
 
 **Stored point.** This page calls the following the *stored-point rule*; the renderer has it since 2026-12-06. Every lookup offers its point and its normal to its own cell, when that cell has a record. With the offer the lookup draws a random 31-bit number, and the record keeps the offer with the largest number. The cell's next update moves the stored point and the stored normal to the kept offer and clears it. Each lookup whose own cell this is has the same chance to supply the stored point of the next update. Every stored point therefore lies on a surface inside its own cell, and a cell's irradiance is an average over the surface points that lookups reach inside the cell. The lookups that a cell's update makes offer their points in the same way as the lookups of pixels.
 
-**Update.** In each frame the renderer updates up to 40,000 cells. One update takes one light sample at the cell's stored point, chosen among 32 candidates and tested with one shadow ray. It also traces one cosine-distributed ray from the stored point. Where that ray ends on a surface, the update looks up the cell of that point, multiplies its stored irradiance by the base colour of the surface and adds the product. A ray that leaves the scene adds π times the sky's radiance.
+**Update.** In each frame the renderer updates up to 40,000 cells. One update takes one light sample at the cell's stored point, chosen among 32 candidates and tested with one shadow ray. It also traces one cosine-distributed ray from the stored point. Where that ray ends on a surface, the update adds two parts. The diffuse part is the stored irradiance of that point's cell times the directional albedo of the surface's diffuse lobe. The specular part follows the surface's specular lobe ([cause 3](#3-an-update-left-out-specular-reflection-changed)): 8 light proposals, resampled by the light that the lobe reflects from each, with one shadow ray, and one ray drawn from the lobe, which reads the cell where it ends. A ray that leaves the scene adds π times the sky's radiance. [Update shader](../src/realtime/world_cache_update.wesl).
 
 **History.** A cell's stored irradiance is a running average of its updates. A new update gets the weight 1/N. N is the number of updates counted so far, with two limits. The first limit is 16 when at most 40,000 cells can be updated, and 16 × (40,000 / number of cells that can be updated) otherwise. The second limit falls from 32 toward 1 as the recent change of the cell's luminance grows relative to the luminance.
 
@@ -50,17 +50,17 @@ The *light ratio* of a set of lookups is the light that the audited pixels refle
 
 ## Results
 
-Measured on 2026-12-06 on an Apple M5 Max, after 400 frames. Cell values are means over the following 256 frames. Each table states the first of three runs. The rows of `house` in this table, in [Cells and lookups](#cells-and-lookups) and in [Change between frames and after a reset](#change-between-frames-and-after-a-reset) were measured after the realtime renderer began to sample the sky image of `house` as a light ([The house](#the-house)). The six other scenes have no sky image; an audit of that build measures 0.991, 0.900, 0.975, 1.002, 0.961 and 0.951 for their light ratios, within 0.006 of the rows below.
+Measured on 2026-12-06 on an Apple M5 Max, after 400 frames, with the renderer whose cache updates follow the specular lobe ([cause 3](#3-an-update-left-out-specular-reflection-changed)). Cell values are means over the following 256 frames. Each table states the first of three runs. The light ratios of the three runs are 0.990 to 0.992, 0.910 to 0.914, 0.975 to 0.978, 0.987 to 0.995, 0.972 to 0.978, 0.949 to 0.950 and 0.926 to 0.935.
 
 | Scene | Points read | Light ratio of the cells | Stored points / points read | Cells / stored points | Lookups within 10% | Within 25% | Image after 30 frames | After 400 frames |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `cornell-box` | 48,322 | 0.991 | 1.004 | 0.987 | 70.8% | 92.8% | 0.975 | 0.983 |
-| `veach-ajar` | 57,596 | 0.898 | 0.994 | 0.899 | 28.4% | 73.7% | 0.686 | 0.904 |
-| `veach-bidir` | 51,936 | 0.974 | 1.006 | 0.968 | 35.9% | 71.1% | 0.922 | 0.939 |
-| `bathroom` | 60,849 | 0.998 | 0.995 | 1.023 | 36.1% | 72.6% | 0.971 | 0.986 |
-| `bedroom` | 53,905 | 0.967 | 1.006 | 0.958 | 50.6% | 87.7% | 0.950 | 0.966 |
-| `lamp` | 17,921 | 0.950 | 0.996 | 0.954 | 64.0% | 86.8% | 0.999 | 0.991 |
-| `house` | 16,109 | 0.926 | 0.957 | 0.959 | 49.1% | 76.0% | 0.993 | 0.992 |
+| `cornell-box` | 48,322 | 0.990 | 1.003 | 0.987 | 70.8% | 92.8% | 0.975 | 0.983 |
+| `veach-ajar` | 57,596 | 0.914 | 0.994 | 0.916 | 38.0% | 84.1% | 0.749 | 0.926 |
+| `veach-bidir` | 51,936 | 0.975 | 1.003 | 0.971 | 35.5% | 70.4% | 0.928 | 0.943 |
+| `bathroom` | 60,855 | 0.995 | 0.993 | 1.012 | 42.2% | 78.1% | 0.974 | 0.983 |
+| `bedroom` | 53,896 | 0.978 | 1.002 | 0.975 | 63.0% | 88.2% | 0.953 | 0.968 |
+| `lamp` | 17,921 | 0.949 | 0.992 | 0.957 | 62.7% | 85.1% | 0.999 | 0.991 |
+| `house` | 16,046 | 0.926 | 0.943 | 0.963 | 49.0% | 75.8% | 0.993 | 0.992 |
 
 - **Light ratio of the cells** is the light ratio of all lookups that return a value.
 - **Stored points / points read** is the same ratio with the path-traced irradiance at the cells' stored points in place of the cells' values.
@@ -68,7 +68,7 @@ Measured on 2026-12-06 on an Apple M5 Max, after 400 frames. Cell values are mea
 - **Lookups within 10%** and **within 25%** are the shares of lookups whose cell value is within that distance of the path-traced irradiance at the point read. Lookups whose path-traced irradiance is below 1% of the scene's mean are left out.
 - **Image** is the mean luminance of 60 realtime frames divided by the mean luminance of the reference image.
 
-Two path-traced measurements of 4,096 paths at one point agree within 10% at 99.8% of the points in `cornell-box`, 55.8% in `veach-ajar`, 52.5% in `veach-bidir`, 71.3% in `bathroom`, 95.7% in `bedroom`, 97.2% in `lamp` and 95.6% in `house`. They agree within 25% at 100.0%, 92.1%, 83.8%, 97.1%, 99.8%, 99.6% and 99.4%. A share of lookups within 10% cannot exceed these numbers. The light ratios are sums over 32,000 to 122,000 lookups and do not have this limit.
+Two path-traced measurements of 4,096 paths at one point agree within 10% at 99.7% of the points in `cornell-box`, 55.3% in `veach-ajar`, 53.7% in `veach-bidir`, 71.8% in `bathroom`, 94.6% in `bedroom`, 97.2% in `lamp` and 95.8% in `house`. They agree within 25% at 100.0%, 92.4%, 84.1%, 97.0%, 99.7%, 99.7% and 99.3%. A share of lookups within 10% cannot exceed these numbers. The light ratios are sums over 32,000 to 122,000 lookups and do not have this limit.
 
 ### Before and after the stored-point rule
 
@@ -102,13 +102,13 @@ Until 2026-12-06 a new cell stored the moved point of the lookup that created it
 
 | Scene | Cells with a record | Cells updated per frame | Counted updates per cell, median | Cells whose stored point is off the surface | Lookups that read a hidden cell | Update rays that read a cell without a value | Update rays that read a hidden cell |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `cornell-box` | 2,040 | 2,015 | 32 | 0.0% | 0.3% | 0.1% | 0.9% |
-| `veach-ajar` | 33,942 | 33,165 | 32 | 0.0% | 1.5% | 0.1% | 2.0% |
-| `veach-bidir` | 8,327 | 8,283 | 32 | 0.0% | 2.3% | 0.1% | 2.4% |
-| `bathroom` | 16,300 | 16,090 | 32 | 0.5% | 12.1% | 0.3% | 16.2% |
-| `bedroom` | 53,996 | 40,000 of 52,807 | 32 | 1.2% | 10.6% | 0.5% | 21.0% |
-| `lamp` | 66,848 | 40,000 of 64,626 | 26 | 0.0% | 5.8% | 2.2% | 7.9% |
-| `house` | 52,333 | 40,000 of 49,325 | 25 | 0.0% | 27.7% | 2.0% | 37.9% |
+| `cornell-box` | 2,053 | 2,035 | 32 | 0.0% | 0.3% | 0.1% | 0.8% |
+| `veach-ajar` | 34,496 | 33,780 | 32 | 0.0% | 1.6% | 0.1% | 2.1% |
+| `veach-bidir` | 8,497 | 8,453 | 32 | 0.0% | 2.5% | 0.1% | 2.9% |
+| `bathroom` | 16,730 | 16,523 | 32 | 0.5% | 12.2% | 0.3% | 16.8% |
+| `bedroom` | 55,339 | 40,000 of 54,220 | 32 | 1.2% | 10.7% | 0.5% | 21.6% |
+| `lamp` | 70,416 | 40,000 of 68,201 | 26 | 0.0% | 7.0% | 2.0% | 11.5% |
+| `house` | 52,683 | 40,000 of 49,655 | 24 | 0.0% | 28.0% | 1.9% | 37.9% |
 
 - A stored point is **off the surface** when none of 8 rays finds its surface. Ray k (k = 1 to 8) starts k × 1.25 mm in front of the stored point and runs against the stored normal. It finds the surface when it meets, within k × 1.25 mm + 1 cm, a surface whose normal is within 25° of the stored normal. One ray is not enough on a surface with partial coverage: a single ray passes through the curtain of `bedroom`, whose material covers 53.1% of its surface, with a probability of 46.9%.
 - A cell is **hidden** from a point when geometry lies on the straight line between the point and the cell's stored point.
@@ -122,15 +122,15 @@ No lookup waited for a record. At most 9 lookups per frame found all 3 slots of 
 
 | Scene | Standard deviation / mean of a cell's value over 256 frames, median | 90th percentile | Lookups whose cell's largest value is above 4 times its mean | Frame after a reset from which the image stays within 5% of its final brightness | Brightness 30 frames after the reset |
 |---|---:|---:|---:|---:|---:|
-| `cornell-box` | 0.079 | 0.224 | 0.0% | 0 | 97.1% |
-| `veach-ajar` | 0.219 | 0.354 | 1.9% | 161 | 59.4% |
-| `veach-bidir` | 0.392 | 0.811 | 16.9% | 32 | 94.2% |
-| `bathroom` | 0.239 | 0.440 | 2.3% | 3 | 97.5% |
-| `bedroom` | 0.128 | 0.239 | 0.4% | 0 | 96.4% |
-| `lamp` | 0.161 | 0.351 | 0.9% | 0 | 100.8% |
-| `house` | 0.162 | 0.345 | 2.5% | 0 | 99.9% |
+| `cornell-box` | 0.080 | 0.225 | 0.0% | 0 | 97.1% |
+| `veach-ajar` | 0.266 | 0.442 | 3.9% | 154 | 65.8% |
+| `veach-bidir` | 0.396 | 0.818 | 17.4% | 30 | 95.1% |
+| `bathroom` | 0.262 | 0.505 | 6.8% | 1 | 97.8% |
+| `bedroom` | 0.136 | 0.315 | 0.9% | 12 | 96.3% |
+| `lamp` | 0.167 | 0.405 | 1.7% | 0 | 100.8% |
+| `house` | 0.161 | 0.347 | 2.5% | 0 | 99.9% |
 
-The first three columns weigh each cell by the number of lookups that read it. In three runs the image stays within 5% from frame 0, 159 to 161, 32 to 35, 3 to 4, 0, 0 and 0. Before the stored-point rule the medians of the first column were 0.081, 0.228, 0.379, 0.263, 0.178, 0.196 and 0.248, the 90th percentiles 0.234, 0.365, 0.650, 0.445, 0.302, 0.631 and 0.613, and the frames 0, 151, 3, 11, 24, 2 and 60. The cells of `veach-bidir` change more between frames than before: the 90th percentile rose from 0.650 to 0.811. A test build that never moves a stored point (rule 2 of [cause 1](#1-a-cell-stored-a-point-that-was-off-the-surface-removed)) measures 0.779, so the moving point accounts for 0.03 of that rise. In `house`, frame 0 after a reset has 100.3% to 100.5% of the final brightness, frame 10 has 99.6% and frame 30 has 99.9% in three runs. Before the sky image of `house` became a light, the image was brighter than its final level in the first frames after a reset: frame 30 had 120.4% to 124.5% and the image stayed within 5% only from frame 135 to 272. The cells then held rare samples of the sun, each up to π × 174,123 = 547,023 ([The house](#the-house)). In every scene the first frame after every emitter is set to zero has 0.0% of the lit brightness: the cache discards its values when the view's direct light falls by 50% or more ([temporal response](temporal-response.md)).
+The first three columns weigh each cell by the number of lookups that read it. In three runs the image stays within 5% from frame 0, 139 to 154, 26 to 32, 1 to 5, 0 to 12, 0 and 0. Before an update followed the specular lobe, the first three columns were 0.219, 0.354 and 1.9% in `veach-ajar`, 0.239, 0.440 and 2.3% in `bathroom`, 0.128, 0.239 and 0.4% in `bedroom` and 0.161, 0.351 and 0.9% in `lamp`: the cells of these four scenes change more between frames now ([cause 3](#3-an-update-left-out-specular-reflection-changed)). Before the stored-point rule the medians of the first column were 0.081, 0.228, 0.379, 0.263, 0.178, 0.196 and 0.248, the 90th percentiles 0.234, 0.365, 0.650, 0.445, 0.302, 0.631 and 0.613, and the frames 0, 151, 3, 11, 24, 2 and 60. The cells of `veach-bidir` change more between frames than before: the 90th percentile rose from 0.650 to 0.811 with the stored-point rule. A test build that never moves a stored point (rule 2 of [cause 1](#1-a-cell-stored-a-point-that-was-off-the-surface-removed)) measures 0.779, so the moving point accounts for 0.03 of that rise. In `house`, frame 0 after a reset has 100.3% to 100.5% of the final brightness, frame 10 has 99.6% and frame 30 has 99.9% in three runs. Before the sky image of `house` became a light, the image was brighter than its final level in the first frames after a reset: frame 30 had 120.4% to 124.5% and the image stayed within 5% only from frame 135 to 272. The cells then held rare samples of the sun, each up to π × 174,123 = 547,023 ([The house](#the-house)). In every scene the first frame after every emitter is set to zero has 0.0% of the lit brightness: the cache discards its values when the view's direct light falls by 50% or more ([temporal response](temporal-response.md)).
 
 ## Causes of the differences
 
@@ -186,17 +186,56 @@ A record has no value until its first update completes. An update ray that ends 
 
 On the renderer before the stored-point rule, test build B raised `house` from 0.648 to 0.909, `veach-ajar` from 0.884 to 0.923, `lamp` from 0.937 to 0.975 and `bathroom` from 0.980 to 1.009. After a reset, the image of `veach-ajar` had 87% of its final brightness at frame 30 and stayed within 5% of it from frame 96. With A alone it had 60% at frame 30 and stayed within 5% from frame 152. With the stored-point rule it has 59.4% to 59.9% at frame 30 and stays within 5% from frame 159 to 161.
 
-### 3. An update leaves out specular reflection
+### 3. An update left out specular reflection (changed)
 
-An update multiplies the irradiance of the cell that its ray reads by the base colour of that surface. The product is the light that a diffuse reflector of that colour reflects. It leaves out the light that the surface reflects specularly, and it treats a metal as a diffuse reflector of its base colour. The floor of `veach-ajar` is a rough conductor with a GGX roughness of 0.1.
+Until 2026-12-06 an update multiplied the irradiance of the cell that its ray reads by the base colour of that surface. The product is the light that a diffuse reflector of that colour reflects. It leaves out the light that the surface reflects specularly, and it treats a metal as a diffuse reflector of its base colour. The floor of `veach-ajar` is a rough conductor with a GGX roughness of 0.1.
 
-Test build C makes the product exact by changing the scene. On top of A and B, `bedroom` moved from 0.957 to 0.998 and `veach-ajar` from 0.923 to 0.949. Along `veach-ajar`, in 8 slabs from the door to the far wall, the ratio of cell values to path-traced irradiance at the stored points ran from 0.956 to 0.789 with A and B and from 0.956 to 0.904 with A, B and C.
+Test build C made the product exact by changing the scene. On top of A and B, `bedroom` moved from 0.957 to 0.998 and `veach-ajar` from 0.923 to 0.949. Along `veach-ajar`, in 8 slabs from the door to the far wall, the ratio of cell values to path-traced irradiance at the stored points ran from 0.956 to 0.789 with A and B and from 0.956 to 0.904 with A, B and C.
+
+**The change.** An update now follows the specular lobe of the surface that its ray hits:
+
+1. It resamples 8 light proposals by the light that the lobe would reflect from each toward the cell, and traces one shadow ray to the selected one. This part brings the light of emitters, and of a sky that is sampled as a light.
+2. It draws one direction from the lobe and traces one ray. Where the ray ends on a surface, it reads the cell there and multiplies the stored irradiance by that surface's diffuse and specular directional albedo. Where the ray leaves the scene, it takes a sky that is not sampled as a light. The ray of a mirror also takes the emission of the surface that it hits.
+
+The specular part runs with a probability of 4 times the lobe's directional albedo, at most 1, and its result is divided by that probability: a metal always runs it, and a non-metal with 4% reflectance runs it in about 1 of 6 updates. The diffuse part uses the directional albedo of the coated diffuse lobe in place of the base colour, so a metal has no diffuse part.
+
+A test room isolates the light that the old product left out. The room is 3 m wide, 2.5 m high and 8 m long. Its floor is a metal of GGX roughness 0.09, and its only light is a strip 2 m wide and 0.3 m high, low on one end wall. The other end wall receives the strip's light directly and again by reflection from the floor.
+
+| Measurement | Before | Now |
+|---|---:|---:|
+| Test room: cells of the far wall / path-traced irradiance at their stored points | 0.706 | 0.925 to 0.936 |
+| Test room with a diffuse floor in place of the metal | not measured | 0.994 |
+| `veach-ajar`: slab at the far wall | 0.773 | 0.875 to 0.877 |
+| `veach-ajar`: light ratio of the cells, three runs | 0.898 to 0.903 | 0.910 to 0.914 |
+| `veach-ajar`: lookups within 10% | 28.4% | 37.4% to 38.0% |
+| `veach-ajar`: image / reference after 400 frames | 0.904 | 0.926 to 0.929 |
+| `veach-ajar`: image tiles (8 x 8) within 10% and within 20% of the reference | 15 and 47 | 21 and 60 |
+| `bedroom`: light ratio of the cells, three runs | 0.960 to 0.967 | 0.972 to 0.978 |
+| `bedroom`: lookups within 10% | 50.6% | 62.4% to 63.0% |
+| `bedroom`: image tiles within 10% of the reference | 39 | 46 |
+| `bathroom`: light ratio of the cells, three runs | 0.996 to 0.998 | 0.987 to 0.995 |
+| `bathroom`: lookups within 10% | 36.1% | 42.2% to 42.8% |
+
+- **The rest of the test room's difference is cause 4.** In a test build whose cells keep a history of 16 updates at all times, the cells of the far wall hold 0.996 of the path-traced irradiance.
+- **Cells change more between frames.** An update that meets the reflection of a lamp in a glossy surface adds far more light than the other updates of its cell. In the test room the standard deviation of a cell's value over 256 frames is 0.137 of its mean at the median and 0.553 at the 90th percentile, where it was 0.087 and 0.144. The [table above](#change-between-frames-and-after-a-reset) states the benchmark scenes.
+- **A wider lobe was measured and not used.** With the lobe's GGX roughness raised to at least 0.2 in the update, the 90th percentile of the test room falls to 0.360, and the far wall holds 0.871 (0.893 with the history of 16 updates): the wider lobe sends 10% of the far wall's light elsewhere.
+- **Frame time.** Median of the survey's realtime frames in four alternating runs of both builds: `bathroom` 11.5 to 11.7 ms before and 11.7 to 11.8 ms now; `lamp` 7.3 to 7.4 ms and 7.5 to 7.9 ms; `bedroom` 28.2 to 28.9 ms and 27.8 to 29.2 ms; `veach-ajar` 7.0 to 7.5 ms and 6.8 to 7.3 ms; `veach-bidir` 5.2 to 5.4 ms and 5.2 to 5.3 ms.
+- **Not changed.** A camera pixel's first indirect ray still multiplies the cell that it reads by the base colour of the surface, so the image lacks the light that this surface reflects specularly toward the pixel.
+
+The test renders the room in both renderers and compares the far wall's cells within 10%:
+
+```sh
+cargo test --release --locked -p solarik-reference --bin solarik-reference \
+  cells_of_a_wall_lit_by_way_of_a_metal_floor -- --ignored --nocapture
+```
 
 ### 4. The second history limit lowers the mean of updates with rare bright samples
 
 The second limit of the history is 32 − 31 × r^(1/8). r is the running mean of the change of the cell's luminance per update, in which a new change counts with the weight 1/8, divided by the cell's luminance. Example with N = 16: an update of 17 times the cell's value doubles the value. r is then 1/16 and the second limit is 10.1, so the next update gets the weight 1/10.1 in place of 1/16, and the following updates remove the bright update's contribution in fewer updates than a constant weight would. An update of 0 lowers the value by 1/16 of it; r is then 1/120 and the second limit is 15.0. A bright update shortens the history more than a dark update does. The cell's mean over time is therefore below the mean of its updates when few updates carry a large share of the light.
 
 On top of A, B and C, test build D moved `veach-ajar` from 0.949 to 0.975, and the ratio along the room was 0.968 to 0.985 in all 8 slabs. `lamp` stayed at 0.971 to 0.975. `veach-ajar` is lit through the gap of a door.
+
+Since an update follows the specular lobe ([cause 3](#3-an-update-left-out-specular-reflection-changed)), more cells receive rare bright updates. With the present renderer and a history of 16 updates at all times, the far wall of the test room holds 0.996 where it holds 0.925 to 0.936 with the second limit, and the cells of `veach-ajar` hold 0.947 where they hold 0.908 in the same build with the second limit.
 
 The first limit of the history is 16 updates in `cornell-box`, `veach-ajar`, `veach-bidir` and `bathroom`, 13.0 in `house`, 12.1 in `bedroom` and 9.9 in `lamp`. A cell with a shorter history changes more between frames.
 
@@ -206,9 +245,9 @@ A shadow ray of a cache update counts a solid glass object as an occluder, and a
 
 ### What remains
 
-With the stored-point rule the light ratio of the cells is 0.990 to 0.992 in `cornell-box`, 0.996 to 0.998 in `bathroom`, 0.973 to 0.975 in `veach-bidir`, 0.960 to 0.967 in `bedroom`, 0.949 to 0.951 in `lamp` and 0.898 to 0.903 in `veach-ajar`. Causes 2 to 5 are unchanged.
+With the stored-point rule and the specular lobe in the update, the light ratio of the cells is 0.990 to 0.992 in `cornell-box`, 0.987 to 0.995 in `bathroom`, 0.975 to 0.978 in `veach-bidir`, 0.972 to 0.978 in `bedroom`, 0.949 to 0.950 in `lamp` and 0.910 to 0.914 in `veach-ajar`. Causes 2, 4 and 5 are unchanged.
 
-**The image of `bedroom` is darker than before.** Of the 64 tiles of an 8 x 8 grid over the image after 400 frames, 39 are within 10% of the reference, where 57 were before, and the whole image is 0.966 of the reference, where it was 0.975. The median tile is 6.3% darker than before. Before the rule, the stored points of `bedroom` received 1.021 to 1.032 of the light at the points read, and the cells held 0.986 of the light at their stored points: two errors of opposite sign. Now the stored points receive 1.000 to 1.008 and the cells hold 0.953 to 0.958. The remaining loss matches cause 3: with every material diffuse, test builds A, B and C gave 0.998.
+**The image of `bedroom` is darker than before the stored-point rule.** Of the 64 tiles of an 8 x 8 grid over the image after 400 frames, 39 were within 10% of the reference with the rule, where 57 were before it, and the whole image was 0.966 of the reference, where it was 0.975. With the specular lobe in the update, 46 tiles are within 10% and the image is 0.968. The median tile is 6.3% darker than before. Before the rule, the stored points of `bedroom` received 1.021 to 1.032 of the light at the points read, and the cells held 0.986 of the light at their stored points: two errors of opposite sign. With the rule the stored points received 1.000 to 1.008 and the cells held 0.953 to 0.958. With every material diffuse, test builds A, B and C gave 0.998, and with the specular lobe in the update the cells hold 0.970 to 0.975 of the light at their stored points.
 
 **Points that update rays offer.** The lookups that a cell's update makes offer their points like the lookups of pixels. An update ray reaches surface points that the pixels' rays reach less often. On the floor of `cornell-box`, the cells of the finest level that are 0.45 m or more from a wall, with 4 or more points read inside them, hold 0.954 to 0.962 of the mean path-traced irradiance of those points, in three runs; the two boxes of the scene cast their shadows there. The cells nearer to a wall hold 0.987 to 1.001. A test build in which update rays offer no point gives 0.995 to 0.999 in these groups and a light ratio of 0.993 for the scene. Its absolute error is 0.001 to 0.006 lower in the four scenes measured (`cornell-box`, `veach-ajar`, `bathroom`, `bedroom`), where two runs of the kept rule differ by up to 0.003. The test build is not part of the renderer: a cell that only update rays reach would keep the point of the lookup that created it, also after the geometry at that point has moved. The share of the offers that updates supply depends on the film. In each frame `cornell-box` has 2,015 update rays and at most 16,384 rays of pixels (512 x 512 pixels, of which one in 16 traces its own ray), `bathroom` has 16,090 and at most 262,144, and `bedroom` has 40,000 and at most 230,400.
 

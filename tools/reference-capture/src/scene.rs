@@ -73,6 +73,9 @@ pub enum Subject {
     EmitterSides(usize),
     /// One case of `sky_disc::CASES`, by index.
     SkyDisc(usize),
+    /// A closed room with a rough metal floor and an emitting strip low on
+    /// one end wall; the camera looks at the other end wall.
+    GlossyRoom,
 }
 
 /// A camera pose with its vertical field of view and near plane.
@@ -92,6 +95,7 @@ impl Subject {
             Self::LowBoard => "low-board",
             Self::EmitterSides(case) => emitter_sides::CASES[case].name,
             Self::SkyDisc(case) => sky_disc::CASES[case].name,
+            Self::GlossyRoom => "glossy-room",
             Self::Arcade => "arcade",
             Self::Desk => "desk",
             Self::Vanity => "vanity",
@@ -164,6 +168,7 @@ impl Subject {
             Self::LowBoard => (Vec3::new(0.0, 0.9, 4.0), Vec3::new(0.0, 0.0, -0.1), 40.0),
             Self::EmitterSides(case) => emitter_sides::camera(case),
             Self::SkyDisc(case) => sky_disc::camera(case),
+            Self::GlossyRoom => (Vec3::new(0.0, 1.5, 3.2), Vec3::new(0.0, 1.0, -4.0), 55.0),
             Self::Actor | Self::ActorBaked => actor::camera(),
             Self::Kitchen | Self::KitchenPanes | Self::KitchenCounter => kitchen::camera(0.0),
             Self::Desk => (Vec3::new(1.85, 1.55, 3.25), Vec3::new(0.0, 0.74, 0.0), 35.0),
@@ -309,6 +314,7 @@ pub fn setup(world: &mut World, subject: Subject) -> Result<usize> {
         Subject::LowBoard => low_board(world)?,
         Subject::EmitterSides(case) => emitter_sides::setup(world, case)?,
         Subject::SkyDisc(case) => sky_disc::setup(world, case)?,
+        Subject::GlossyRoom => glossy_room(world)?,
         Subject::Arcade => arcade::setup(world)?,
         Subject::Actor | Subject::ActorBaked => {
             actor::setup(world, (subject == Subject::ActorBaked).then_some(120))?
@@ -570,6 +576,81 @@ fn low_board(world: &mut World) -> Result<()> {
         image: Some(sky),
         intensity: 1.0,
     });
+    Ok(())
+}
+
+/// Half of the length in metres of the `GlossyRoom` room along z. The far end
+/// wall, which the camera looks at, is at z = -`GLOSSY_ROOM_HALF_LENGTH`.
+pub const GLOSSY_ROOM_HALF_LENGTH: f32 = 4.0;
+
+/// A closed room 3 m wide, 2.5 m high and 8 m long. The floor is a metal of
+/// base colour 0.8 and perceptual roughness 0.3, which is a GGX roughness of
+/// 0.09. The walls and the ceiling are rough non-metals of base colour 0.7.
+/// The only light is a strip 2 m wide and 0.3 m high of radiance 20 on the
+/// near end wall, 0.3 m to 0.6 m above the floor. The far end wall receives
+/// the strip's light directly and again by reflection from the floor; the
+/// reflected light leaves the floor at 2 to 21 degrees from the floor's
+/// plane. The camera at (0, 1.5, 3.2) has the strip behind it.
+fn glossy_room(world: &mut World) -> Result<()> {
+    const WIDTH: f32 = 3.0;
+    const HEIGHT: f32 = 2.5;
+    const LENGTH: f32 = 2.0 * GLOSSY_ROOM_HALF_LENGTH;
+    let metal = material(world, [0.8, 0.8, 0.8], 0.3, 1.0);
+    let wall = material(world, [0.7, 0.7, 0.7], 1.0, 0.0);
+    // A `Rectangle` faces +z. Each face of the room faces the room's inside.
+    let level = ray_mesh(world, Mesh::from(Rectangle::new(WIDTH, LENGTH)))?;
+    let end = ray_mesh(world, Mesh::from(Rectangle::new(WIDTH, HEIGHT)))?;
+    let side = ray_mesh(world, Mesh::from(Rectangle::new(LENGTH, HEIGHT)))?;
+    let faces = [
+        (&level, &metal, Vec3::ZERO, Quat::from_rotation_x(-PI / 2.0)),
+        (
+            &level,
+            &wall,
+            Vec3::new(0.0, HEIGHT, 0.0),
+            Quat::from_rotation_x(PI / 2.0),
+        ),
+        (
+            &end,
+            &wall,
+            Vec3::new(0.0, 0.5 * HEIGHT, -GLOSSY_ROOM_HALF_LENGTH),
+            Quat::IDENTITY,
+        ),
+        (
+            &end,
+            &wall,
+            Vec3::new(0.0, 0.5 * HEIGHT, GLOSSY_ROOM_HALF_LENGTH),
+            Quat::from_rotation_y(PI),
+        ),
+        (
+            &side,
+            &wall,
+            Vec3::new(-0.5 * WIDTH, 0.5 * HEIGHT, 0.0),
+            Quat::from_rotation_y(PI / 2.0),
+        ),
+        (
+            &side,
+            &wall,
+            Vec3::new(0.5 * WIDTH, 0.5 * HEIGHT, 0.0),
+            Quat::from_rotation_y(-PI / 2.0),
+        ),
+    ];
+    for (mesh, material, position, rotation) in faces {
+        place(
+            world,
+            mesh,
+            material,
+            Transform::from_translation(position).with_rotation(rotation),
+        );
+    }
+    let strip = ray_mesh(world, Mesh::from(Rectangle::new(2.0, 0.3)))?;
+    let light = emissive(world, [20.0, 20.0, 20.0]);
+    place(
+        world,
+        &strip,
+        &light,
+        Transform::from_xyz(0.0, 0.45, GLOSSY_ROOM_HALF_LENGTH - 0.01)
+            .with_rotation(Quat::from_rotation_y(PI)),
+    );
     Ok(())
 }
 

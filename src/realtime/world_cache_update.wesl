@@ -21,7 +21,7 @@ import bevy_solarik::scene::sampling::trace_shadow_transmission_impl;
 import bevy_solarik::scene::raytracing_scene_bindings::trace_ray;
 import bevy_solarik::scene::raytracing_scene_bindings::resolve_ray_hit_full;
 import bevy_solarik::scene::raytracing_scene_bindings::sample_sky;
-import bevy_solarik::scene::sky_light::{sky_ray_weight, sky_sample_weight};
+import bevy_solarik::scene::sky_light::{sky_ray_weight, sky_sample_weight, sky_light_share};
 import bevy_solarik::scene::sampling::LIGHT_SAMPLE_SKY;
 import bevy_solarik::scene::raytracing_scene_bindings::RAY_T_MIN;
 import bevy_solarik::scene::raytracing_scene_bindings::ray_max_distance;
@@ -37,6 +37,10 @@ import bevy_solarik::realtime::realtime_bindings::view;
 import bevy_solarik::realtime::realtime_bindings::constants;
 import bevy_solarik::realtime::realtime_bindings::world_cache_active_cells_count;
 import bevy_solarik::realtime::realtime_bindings::world_cache_b;
+import bevy_solarik::scene::brdf::{view_facing_normal, specular_albedo, sample_specular_brdf, evaluate_specular_brdf, evaluate_diffuse_brdf, has_zero_scattering};
+import bevy_solarik::scene::coating::coating_sample;
+import bevy_solarik::scene::raytracing_scene_bindings::{emitted_radiance, ResolvedRayHitFull};
+import bevy_solarik::scene::thin_glass::offset_thin_glass_ray;
 
 enable wgpu_ray_query;
 
@@ -111,8 +115,9 @@ fn sample_gi(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(global_inv
             // The fallback traces several segments whose combined bounds are unknown.
             pending.w = bitcast<f32>(0x7f800000u);
         } else {
-            incoming = ray_hit.material.base_color * radiance.rgb;
-            pending.w = max(pending.w, distance(geometry_data.world_position, ray_hit.world_position) + radiance.w);
+            let reflected = specular_bounce(ray_hit, -ray_direction, cell_life, workgroup_id.xy, &rng);
+            incoming = cached_albedo(ray_hit, -ray_direction, false, &rng) * radiance.rgb + PI * reflected.rgb;
+            pending.w = max(pending.w, distance(geometry_data.world_position, ray_hit.world_position) + max(radiance.w, reflected.w));
         }
     }
     if any(incoming != vec3f(0.0)) {
@@ -120,6 +125,128 @@ fn sample_gi(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(global_inv
         pending = vec4f(pending.rgb + incoming * trace_shadow_transmission_impl(origin, ray_direction, connection_distance, false).rgb, pending.w);
     }
     world_cache.active_cells_new_radiance[active_cell_id.x] = pending;
+}
+
+// The specular lobe's directional albedo above which `specular_bounce` always
+// traces its ray. Below it the ray is traced with a probability equal to the
+// albedo's share of this value, and its result is divided by that probability.
+const SPECULAR_BOUNCE_FULL_ALBEDO: f32 = 0.25;
+
+// The factor between the irradiance that the cache holds at `hit` and pi
+// times the radiance that `hit` sends toward `wo`, under the cache's
+// approximation that light arrives at `hit` evenly from all directions: the
+// directional albedo of the coated diffuse lobe, estimated with one
+// cosine-distributed direction, plus that of the specular lobe when
+// `with_specular` is set. A surface whose diffuse light the coated lobe does
+// not describe (particles, subsurface scattering, diffuse transmission)
+// keeps its base colour.
+fn cached_albedo(hit: ResolvedRayHitFull, wo: vec3f, with_specular: bool, rng: ptr<function, u32>) -> vec3f {
+    let material = hit.material;
+    if material.lommel || material.subsurface || material.diffuse_transmission > 0.0 { return material.base_color; }
+    let normal = view_facing_normal(hit.world_normal, wo);
+    let cosine_out = dot(normal, wo);
+    if cosine_out < 0.0001 { return vec3f(0.0); }
+    var albedo = vec3f(0.0);
+    let wi = sample_cosine_hemisphere(normal, rng);
+    let cosine_in = dot(normal, wi);
+    if cosine_in >= 0.0001 { albedo = PI * evaluate_diffuse_brdf(wo, wi, normal, material) / cosine_in; }
+    if with_specular {
+        albedo += specular_albedo(coating_sample(cosine_out, material.perceptual_roughness, material.reflectance), material);
+    }
+    return albedo;
+}
+
+// Light proposals that `specular_bounce` resamples for its one shadow ray.
+const SPECULAR_BOUNCE_LIGHT_PROPOSALS: u32 = 8u;
+
+// Radiance that the specular lobe of `hit` sends toward `wo`, in rgb, and
+// in w the length of the path beyond `hit` that supplied it. The cache holds
+// irradiance, which describes the light that a diffuse lobe reflects; a
+// mirror or a glossy surface reflects the light of a narrow cone of
+// directions, so this function samples that cone:
+//
+// - `SPECULAR_BOUNCE_LIGHT_PROPOSALS` light proposals of the tile, resampled
+//   by the light that the lobe would reflect from each, with one shadow ray:
+//   the emitters, and the sky where it is sampled as a light. A mirror
+//   reflects none of them, because no proposal lies in its one direction;
+// - one ray drawn from the lobe for all other light. Where it leaves the
+//   scene it takes a sky that is not sampled as a light. Where it hits a
+//   surface it takes the cached irradiance there times the surface's diffuse
+//   and specular directional albedo. The ray of a mirror also takes the
+//   emission of the surface that it hits and a sky that is sampled as a light.
+//
+// The function runs with a probability that follows the lobe's directional
+// albedo (`SPECULAR_BOUNCE_FULL_ALBEDO`), so a surface without a specular
+// lobe costs nothing. The lobe keeps the material's roughness: with a
+// roughness of at least 0.2 in its place, the cells of a wall that a metal
+// floor of roughness 0.09 lights hold 10% less light
+// (`cells_of_a_wall_lit_by_way_of_a_metal_floor_hold_the_path_traced_light`).
+fn specular_bounce(hit: ResolvedRayHitFull, wo: vec3f, cell_life: u32, workgroup_id: vec2<u32>, rng: ptr<function, u32>) -> vec4f {
+    let material = hit.material;
+    if material.lommel || material.diffuse_transmission > 0.0 { return vec4f(0.0); }
+    let normal = view_facing_normal(hit.world_normal, wo);
+    let cosine_out = dot(normal, wo);
+    if cosine_out < 0.0001 { return vec4f(0.0); }
+    let albedo = specular_albedo(coating_sample(cosine_out, material.perceptual_roughness, material.reflectance), material);
+    let survive = min(luminance(albedo) / SPECULAR_BOUNCE_FULL_ALBEDO, 1.0);
+    if survive <= 0.0 || rand_f(rng) >= survive { return vec4f(0.0); }
+
+    var radiance = vec3f(0.0);
+    var reach = 0.0;
+    var workgroup_rng = (workgroup_id.x * 5782582u) + workgroup_id.y;
+    let tile = rand_range_u(light_tile_count(), &workgroup_rng) * 1024u;
+    var weight_sum = 0.0;
+    var selected = vec3f(0.0);
+    var selected_target = 0.0;
+    var selected_position = vec4f(0.0);
+    var selected_wi = vec3f(0.0);
+    for (var i = 0u; i < SPECULAR_BOUNCE_LIGHT_PROPOSALS; i++) {
+        let proposal = resolved_light_proposal(tile + rand_range_u(1024u, rng));
+        let light = calculate_resolved_light_contribution(proposal, hit.world_position, normal);
+        let scattered = light.radiance * evaluate_specular_brdf(wo, light.wi, normal, material);
+        let target_function = luminance(scattered);
+        let resampling_weight = target_function * light.inverse_pdf / f32(SPECULAR_BOUNCE_LIGHT_PROPOSALS);
+        weight_sum += resampling_weight;
+        if resampling_weight > 0.0 && rand_f(rng) < resampling_weight / weight_sum {
+            selected = scattered;
+            selected_target = target_function;
+            selected_position = proposal.world_position;
+            selected_wi = light.wi;
+        }
+    }
+    if selected_target > 0.0 {
+        let shadow = trace_light_transmission_with_support(
+            offset_thin_glass_ray(hit.world_position, hit.geometric_world_normal, selected_wi, RAY_T_MIN), selected_position);
+        radiance += selected * (weight_sum / selected_target) * shadow.energy.rgb;
+        reach = shadow.distance + RAY_T_MIN;
+    }
+
+    let next = sample_specular_brdf(wo, hit.world_normal, material, rng);
+    if any(next.throughput > vec3f(0.0)) {
+        let origin = offset_thin_glass_ray(hit.world_position, hit.geometric_world_normal, next.wi, RAY_T_MIN);
+        let ray = trace_ray(origin, next.wi, RAY_T_MIN, ray_max_distance(), RAY_FLAG_NONE);
+        let length = select(ray.t - RAY_T_MIN, ray_max_distance(), scene_hit_is_miss(ray));
+        var incoming = vec3f(0.0);
+        if scene_hit_is_miss(ray) {
+            if next.is_delta || sky_light_share() == 0.0 { incoming = sample_sky(next.wi); }
+        } else if ray.t <= WORLD_CACHE_MAX_GI_RAY_DISTANCE {
+            let end = resolve_ray_hit_full(ray);
+            if next.is_delta { incoming = emitted_radiance(end, -next.wi); }
+            if !has_zero_scattering(end.material) {
+                let cached = query_two_sided_world_cache_with_support(end.world_position, end.geometric_world_normal,
+                    end.material.diffuse_transmission, view.world_position, ray.t, cell_life, rng);
+                if cached.w >= 0.0 {
+                    incoming += cached_albedo(end, -next.wi, true, rng) * cached.rgb / PI;
+                    reach = max(reach, length + cached.w);
+                }
+            }
+        }
+        reach = max(reach, length);
+        if any(incoming != vec3f(0.0)) {
+            radiance += next.throughput * incoming * trace_shadow_transmission_impl(origin, next.wi, length, false).rgb;
+        }
+    }
+    return vec4f(radiance / survive, reach);
 }
 
 // Moves the stored point and normal of the cell of `record` to the surface point and normal of

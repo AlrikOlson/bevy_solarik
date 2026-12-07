@@ -1052,18 +1052,42 @@ impl Analysis<'_> {
     }
 }
 
-/// Renders `id` in both renderers, measures its world cache and returns the
-/// report. With `SOLARIK_CACHE_AUDIT_CAPTURE` set to a directory, it also
-/// writes there the report, both images, and one CSV row per lookup.
+/// A cell that a lookup of the last copy of the cache found.
+struct AuditedCell {
+    /// The cell's stored point and normal.
+    position: Vec3,
+    normal: Vec3,
+    /// Luminance of the cell's mean stored irradiance over the window.
+    value: f64,
+    /// Luminance of the path-traced irradiance at the stored point.
+    truth: f64,
+}
+
+/// The measurements of one scene.
+struct Audit {
+    report: String,
+    /// The cells that the lookups of the copy after the last settle period found.
+    cells: Vec<AuditedCell>,
+}
+
+/// Audits the benchmark scene `id` at half of its film size and returns the report.
 fn audit(id: &str) -> Result<String> {
     let index = scene::benchmark::index(id).ok_or("scene missing from benchmark/scenes.json")?;
-    let subject = Subject::Benchmark(index);
     let size = scene::benchmark::view(&scene::benchmark::read(index)?).size / REDUCTION;
+    Ok(audit_subject(Subject::Benchmark(index), id, size, 0x5EED + index as u64)?.report)
+}
+
+/// Renders `subject` in both renderers on a film of `size` pixels and
+/// measures its world cache. `id` names the scene in the report, and `seed`
+/// starts the random numbers of the audit's own rays. With
+/// `SOLARIK_CACHE_AUDIT_CAPTURE` set to a directory, it also writes there the
+/// report, both images, and one CSV row per lookup.
+fn audit_subject(subject: Subject, id: &str, size: UVec2, seed: u64) -> Result<Audit> {
     let realtime = realtime(subject, size)?;
     let reference = reference_image(subject, size)?;
     let view = subject.view()?;
     let camera = view.transform.translation;
-    let mut random = Random(0x5EED + index as u64);
+    let mut random = Random(seed);
 
     let mut game = Renderer::new(&[Mode::Reference])?;
     let run = game.start_probes(subject)?;
@@ -1517,7 +1541,22 @@ fn audit(id: &str) -> Result<String> {
         }
         std::fs::write(directory.join(format!("{id}-counters.csv")), series)?;
     }
-    Ok(out)
+    let cells = analyses.last().map_or_else(Vec::new, |analysis| {
+        analysis
+            .cells
+            .iter()
+            .map(|(record, cell)| {
+                let stored = &analysis.snapshot.table.records[*record];
+                AuditedCell {
+                    position: stored.position,
+                    normal: stored.normal,
+                    value: light(analysis.snapshot.mean_of(*record)),
+                    truth: light(cell.truth),
+                }
+            })
+            .collect()
+    });
+    Ok(Audit { report: out, cells })
 }
 
 impl Analysis<'_> {
@@ -1625,6 +1664,61 @@ fn world_cache_against_path_traced_irradiance() -> Result<()> {
     for id in scenes.split(',').map(str::trim).filter(|id| !id.is_empty()) {
         eprintln!("{}", audit(id)?);
     }
+    Ok(())
+}
+
+/// Tolerance of the summed cell values of the far wall of `Subject::GlossyRoom`
+/// against the summed path-traced irradiance at the cells' stored points.
+/// Measured: 0.925 to 0.936 in three runs. In a test build whose cells keep a
+/// history of 16 updates at all times it is 0.996: a cell shortens its
+/// history after a large change of its value, a bright update is such a
+/// change, and the updates after it then replace it sooner than they replace
+/// other updates (`cache_blend_amount` in `world_cache_update.wesl`).
+const GLOSSY_ROOM_TOLERANCE: f64 = 0.10;
+
+/// The far end wall of `Subject::GlossyRoom` receives the light of the strip
+/// directly and again by reflection from the metal floor. That light meets
+/// the floor at 2 to 21 degrees from its plane, and the floor reflects it
+/// within a narrow cone around the mirror direction.
+/// A cache update that treats the floor as a diffuse reflector of its base
+/// colour leaves most of the reflected part out: the cells of the far wall
+/// then hold 0.706 of the path-traced irradiance. An update follows the
+/// floor's specular lobe (`specular_bounce` in `world_cache_update.wesl`).
+/// This test audits the room and compares the cells whose stored point lies
+/// on the far wall with the path-traced irradiance at those points.
+#[test]
+#[ignore = "needs a GPU with ray queries; several minutes"]
+fn cells_of_a_wall_lit_by_way_of_a_metal_floor_hold_the_path_traced_light() -> Result<()> {
+    let audit = audit_subject(
+        Subject::GlossyRoom,
+        "glossy-room",
+        UVec2::new(320, 180),
+        0x5EED,
+    )?;
+    eprintln!("{}", audit.report);
+    let far = -scene::GLOSSY_ROOM_HALF_LENGTH;
+    let wall: Vec<_> = audit
+        .cells
+        .iter()
+        .filter(|cell| (cell.position.z - far).abs() < 0.02 && cell.normal.z > 0.9)
+        .collect();
+    assert!(
+        wall.len() >= 40,
+        "only {} cells on the far wall",
+        wall.len()
+    );
+    let value: f64 = wall.iter().map(|cell| cell.value).sum();
+    let truth: f64 = wall.iter().map(|cell| cell.truth).sum();
+    eprintln!(
+        "glossy-room: {} cells on the far wall hold {:.3} of the path-traced irradiance at their stored points",
+        wall.len(),
+        value / truth
+    );
+    assert!(
+        (value / truth - 1.0).abs() <= GLOSSY_ROOM_TOLERANCE,
+        "the cells of the far wall hold {:.3} of the path-traced irradiance",
+        value / truth
+    );
     Ok(())
 }
 
