@@ -121,6 +121,10 @@ fn isnan(x: f32) -> bool {
 }
 
 const NULL_LIGHT_ID = 0xFFFFFFFFu;
+// The `light_id` of a sample of the sky image (`sky_light.wesl`). Its `seed`
+// holds the direction as a cell of the sky table. It is no entry of
+// `light_sources`.
+const SKY_LIGHT_ID: u32 = 0xFFFFFFFEu;
 
 
 struct LightSample {
@@ -134,6 +138,12 @@ const LIGHT_SAMPLE_DIRECTIONAL: f32 = 0.0;   // xyz is the direction to the ligh
 const LIGHT_SAMPLE_EMISSIVE_MESH: f32 = 1.0; // xyz is a point on a triangle that emits from its front face
 const LIGHT_SAMPLE_LOCAL: f32 = 2.0;         // xyz is a point on a point/spot light's sphere
 const LIGHT_SAMPLE_TWO_SIDED_MESH: f32 = 3.0; // xyz is a point on a triangle that emits from both faces
+const LIGHT_SAMPLE_SKY: f32 = 4.0;           // xyz is the direction to a point of the sky image
+
+// The sample's xyz is a direction and its light is infinitely far away.
+fn light_sample_is_direction(kind: f32) -> bool {
+    return kind == LIGHT_SAMPLE_DIRECTIONAL || kind == LIGHT_SAMPLE_SKY;
+}
 
 struct ResolvedLightSample {
     world_position: vec4<f32>,
@@ -336,7 +346,7 @@ fn resolve_light_sample(light_sample: LightSample, light_source: LightSource) ->
 }
 
 fn calculate_resolved_light_contribution(resolved_light_sample: ResolvedLightSample, ray_origin: vec3<f32>, origin_world_normal: vec3<f32>) -> LightContribution {
-    let positional = resolved_light_sample.world_position.w != LIGHT_SAMPLE_DIRECTIONAL;
+    let positional = !light_sample_is_direction(resolved_light_sample.world_position.w);
     let ray = resolved_light_sample.world_position.xyz - select(vec3(0.0), ray_origin, positional);
     let light_distance = length(ray);
     if light_distance <= 0.0 || resolved_light_sample.inverse_pdf <= 0.0 { return LightContribution(); }
@@ -358,9 +368,13 @@ fn calculate_resolved_light_contribution(resolved_light_sample: ResolvedLightSam
         radiance *= collimated_weight(vec4(resolved_light_sample.spot_direction, resolved_light_sample.spot_cos.x), -wi);
     }
 
-    // Only emissive meshes are geometry a BRDF ray can hit; the others are
-    // reached by next-event estimation alone, so their MIS weight is 1.
-    let brdf_rays_can_hit = two_sided || resolved_light_sample.world_position.w == LIGHT_SAMPLE_EMISSIVE_MESH;
+    // A BRDF ray meets the light of an emissive mesh when it hits the mesh, and
+    // the light of the sky image when it leaves the scene. The other lights
+    // are reached by next-event estimation alone, so their MIS weight is 1.
+    // A sky sample has unit distance and unit cosine, so the conversion below
+    // returns its density per steradian unchanged.
+    let brdf_rays_can_hit = two_sided || resolved_light_sample.world_position.w == LIGHT_SAMPLE_EMISSIVE_MESH
+        || resolved_light_sample.world_position.w == LIGHT_SAMPLE_SKY;
     var solid_angle_pdf = 0.0;
     if brdf_rays_can_hit && resolved_light_sample.inverse_pdf > 0.0 {
         solid_angle_pdf = area_to_solid_angle_pdf(1.0 / resolved_light_sample.inverse_pdf,
@@ -514,16 +528,19 @@ fn trace_light_transmission_with_support(origin: vec3<f32>, light_position: vec4
 fn trace_light_footprint(origin: vec3f, light_position: vec4f, diameter: f32) -> ShadowTransmission {
     var direction = light_position.xyz;
     var distance = ray_max_distance();
-    if light_position.w != LIGHT_SAMPLE_DIRECTIONAL {
+    if !light_sample_is_direction(light_position.w) {
         let delta = light_position.xyz - origin;
         distance = length(delta);
         if distance <= RAY_T_MIN { return ShadowTransmission(vec4(0.0), 0.0); }
         direction = delta / distance;
         return trace_shadow_transmission_with_support(origin, direction, distance - RAY_T_MIN, true, vec2f(diameter, -diameter/distance));
     }
-    // A directional light comes from beyond the air.
     var shadow = trace_shadow_transmission_with_support(origin, direction, distance - RAY_T_MIN, true, vec2f(diameter, 0.0));
-    shadow.energy = vec4(shadow.energy.rgb * directional_light_transmittance(origin, direction), shadow.energy.a);
+    // A directional light comes from beyond the air. The sky image holds the
+    // radiance that arrives below the air.
+    if light_position.w == LIGHT_SAMPLE_DIRECTIONAL {
+        shadow.energy = vec4(shadow.energy.rgb * directional_light_transmittance(origin, direction), shadow.energy.a);
+    }
     return shadow;
 }
 
@@ -607,7 +624,7 @@ fn trace_light_visibility(ray_origin: vec3<f32>, light_sample_world_position: ve
     var ray_direction = light_sample_world_position.xyz;
     var ray_t_max = ray_max_distance();
 
-    if light_sample_world_position.w != LIGHT_SAMPLE_DIRECTIONAL {
+    if !light_sample_is_direction(light_sample_world_position.w) {
         let ray = ray_direction - ray_origin;
         let dist = length(ray);
         ray_direction = ray / dist;

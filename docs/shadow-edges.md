@@ -73,6 +73,7 @@ A view creates the textures the first time it runs the opaque denoiser: 48 bytes
 ## Limits
 
 - **Scenes with emissive meshes.** Their direct light, including the light of their point and directional lights, still passes through the opaque denoiser.
+- **A sky image that is sampled as a light.** The light of a sky image with a sun passes through the opaque denoiser ([a sky with concentrated light is a light](sky-sampling.md#a-sky-with-concentrated-light-is-a-light)). One to three analytic lights in the same scene keep the method of this page. For a disc of the sun's size in a sky image, 0.6 m above a floor, the realtime edge rises from 10% to 90% over 67.9 pixels where the reference path tracer's rises over 23.1 pixels; for a disc of 1.5° half-angle the widths are 56.3 and 54.6 pixels. The `shadow_edge` test command below also runs these two cases.
 - **Cost.** The method adds 0.55 to 0.61 ms of lighting time at 1920 × 1080 in the sun-fence scene, more than the 0.3 ms that was its target. One shadow ray per pixel per light is the largest part. Tracing one ray per 2 × 2 pixels where the previous frame saw no shadow edge would lower it.
 - **Wide penumbrae.** The filter radius stops at 12 pixels. A penumbra wider than 60 pixels is averaged over 12 pixels and its noise falls only through the history.
 - **Large lights on glossy surfaces.** A sphere light larger than the bound in step 2 keeps its shading noise in r, and outside a penumbra r is not filtered across pixels, so its highlight is averaged only over the history.

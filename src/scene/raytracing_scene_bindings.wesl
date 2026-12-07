@@ -163,6 +163,9 @@ struct SkyLight {
     scan_sampler_base: u32,
     fog_sampler_base: u32,
     fog_count: u32,
+    // Entries of `light_sources` that a light sample can select: emitting
+    // meshes and analytic lights with a selection probability above 0.
+    listed_light_count: u32,
     fog: array<FogVolume>,
 }
 
@@ -225,6 +228,11 @@ fn scene_support_is_valid(position: vec3f, radius: f32) -> bool {
 fn sample_sky(direction: vec3<f32>) -> vec3<f32> {
     let cube_direction = vec3(direction.xy, -direction.z);
     return textureSampleLevel(sky_texture, sky_sampler, cube_direction, 0.0).rgb * sky_light.intensity;
+}
+
+// Texels per edge of a face of the sky image.
+fn sky_texels() -> u32 {
+    return textureDimensions(sky_texture).x;
 }
 
 // Share of a directional light that reaches `origin` from `direction`

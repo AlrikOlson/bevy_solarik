@@ -1665,6 +1665,11 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         scan_sampler_base: samplers.len() as u32,
         fog_sampler_base: (samplers.len() + scan_samplers.len()) as u32,
         fog_count: fog.rows.len() as u32,
+        listed_light_count: light_sources
+            .get()
+            .iter()
+            .filter(|source| source.selection_probability > 0.0)
+            .count() as u32,
         fog: fog.rows.clone(),
         medium: GpuLightMedium::new(
             planet.as_deref(),
@@ -2174,6 +2179,7 @@ struct GpuSkyLight {
     scan_sampler_base: u32,
     fog_sampler_base: u32,
     fog_count: u32,
+    listed_light_count: u32,
     #[shader(size(runtime))]
     fog: Vec<super::fog::GpuFogVolume>,
 }

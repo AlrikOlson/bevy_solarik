@@ -2,7 +2,7 @@
 
 Each of these twelve videos is a recording of Solarik's realtime renderer. Every frame is one realtime frame at 1920 × 1080, rendered offscreen on an Apple M5 Max through Metal. The scene advances 1/60 s per frame, so each video plays at 60 frames per second. The frame time of a frame covers the pose update, the Bevy app update and the wait for the GPU to finish. Reading the frame back and encoding the video are not included. A video whose median frame time is above 16.7 ms plays faster than the renderer produced it.
 
-The linked files are 1280 × 720 MP4 (H.264) copies of at most 4 MB each. Their compression removes part of the grain that the defect lists below describe; the lists describe the 1920 × 1080 recordings. Record a video again to get the 1920 × 1080 MP4 file. The bathroom, bedroom, house and lamp videos were recorded on 2026-12-06 with the present renderer, in which each [world cache](world-cache-audit.md) cell moves its stored point before each update. The house video was recorded after the importer began to keep the full radiance of the sun in the scene's sky image ([Radiance above 65,504](sky-sampling.md#sample-the-sky-in-the-reference-path-tracer)). The other eight were recorded with an earlier build, the old vintage car on 2026-12-05 and seven on 2026-12-06. Recorded again with the present renderer, the still image of each of those eight differs from that of the build before the change by a mean absolute difference of 0.08 to 0.63 of 255 levels per colour channel, so their copies were kept.
+The linked files are 1280 × 720 MP4 (H.264) copies of at most 4 MB each. Their compression removes part of the grain that the defect lists below describe; the lists describe the 1920 × 1080 recordings. Record a video again to get the 1920 × 1080 MP4 file. The bathroom, bedroom, house and lamp videos were recorded on 2026-12-06 with the present renderer, in which each [world cache](world-cache-audit.md) cell moves its stored point before each update. The house video was recorded after the realtime renderer began to sample the scene's sky image, which contains the sun, as a light ([A sky with concentrated light is a light](sky-sampling.md#a-sky-with-concentrated-light-is-a-light)). The other eight were recorded with an earlier build, the old vintage car on 2026-12-05 and seven on 2026-12-06. Recorded again with the present renderer, the still image of each of those eight differs from that of the build before the change by a mean absolute difference of 0.08 to 0.63 of 255 levels per colour channel, so their copies were kept.
 
 ## Benchmark scenes
 
@@ -21,13 +21,13 @@ In all eight videos every pixel traces its own lighting rays. See [Lighting rays
 | [Pontiac GTO 67](#pontiac-gto-67) | 10 s | 48.50 ms | 52.36 ms |
 | [4060.b Spaceship](#4060b-spaceship) | 10 s | 29.40 ms | 30.88 ms |
 | [Old vintage car](#old-vintage-car) | 10 s | 49.78 ms | 55.10 ms |
-| [Victorian Style House](#victorian-style-house) | 10 s | 39.33 ms | 41.29 ms |
+| [Victorian Style House](#victorian-style-house) | 10 s | 47.73 ms | 58.01 ms |
 | [Bedroom](#bedroom) | 10 s | 152.75 ms | 167.75 ms |
 | [Contemporary Bathroom](#contemporary-bathroom) | 10 s | 60.39 ms | 69.02 ms |
 | [Little Lamp](#little-lamp) | 10 s | 28.55 ms | 30.12 ms |
 | [Glass of Water](#glass-of-water) | 10 s | 135.45 ms | 160.34 ms |
 
-None of these eight videos reaches the 16.7 ms that 60 frames per second allows. At the default lighting rate the first 120 frames of the bathroom video take a median of 41.3 ms, the bedroom's 125.6 ms, the old vintage car's 38.4 ms and the house's 32.0 ms ([Denoising of opaque surfaces](denoising.md#cost)).
+None of these eight videos reaches the 16.7 ms that 60 frames per second allows. At the default lighting rate the first 120 frames of the bathroom video take a median of 41.3 ms, the bedroom's 125.6 ms, the old vintage car's 38.4 ms and the house's 34.8 ms ([Denoising of opaque surfaces](denoising.md#cost) states 32.0 ms for the house, measured before its sky image became a light). In the house recording 49 of the 600 frames took about 9.5 ms longer than the median, 37 of them 6 frames after the one before; the other 551 frames have a 99th percentile of 49.57 ms. The recorder compresses each frame to PNG on 6 threads while the next frame renders, and such frames appear when other applications use the processor at the same time.
 
 Each section lists the defects that are visible in its video. [Causes of the differences](benchmark-scenes.md#causes-of-the-differences) states the causes that are measured. Where a section states the change of luma between consecutive frames, the value is the mean absolute difference of 8-bit luma between frames 120 and 121, 300 and 301, and 540 and 541 of the 1920 × 1080 recording, given as the range of the three values. Camera motion and grain both add to it.
 
@@ -89,21 +89,20 @@ Scene: [Old vintage car](https://benedikt-bitterli.me/resources/) by piopis, CC0
 
 ### Victorian Style House
 
-The video starts at the scene's own camera, 49.6 scene units from the house measured along the ground. The camera turns 32° toward the front of the house and ends 44 units from it. The scene's environment map, a photograph of a sky, lights the 272 shapes of the house. A sun is added. Its illuminance rises from 0 to 1.5 lux in the first 1.5 s, its azimuth turns 70° in 10 s and its elevation rises from 30° to 42°. The shadows of the railings, eaves and window frames move with it.
+The video starts at the scene's own camera, 49.6 scene units from the house measured along the ground. The camera turns 32° toward the front of the house and ends 44 units from it. The scene's environment map, a photograph of a sky, lights the 272 shapes of the house. The photograph contains the sun, 12.9° above the horizon, and the renderer samples the photograph as a light: every pixel traces two shadow rays towards directions drawn by its brightness. A second sun is added. Its illuminance rises from 0 to 1.5 lux in the first 1.5 s, its azimuth turns 70° in 10 s and its elevation rises from 30° to 42°. The shadows of the railings, eaves and window frames move with it.
 
 ![Left: Tungsten's image of a white two-storey wooden house with a porch. Right: the first frame of the video from the same camera](images/showcase/benchmark-house.jpg)
 
-[Watch the video (MP4, 2.9 MB)](videos/benchmark-house-720p.mp4)
+[Watch the video (MP4, 2.3 MB)](videos/benchmark-house-720p.mp4)
 
-The mean luma of the first frame is 93% of the mean luma of Tungsten's image, and 15 of 64 tiles are within 10%. Tungsten rendered its image with an analytic sky and sun. The Mitsuba file has a photographed sky instead, so the two images differ in the sky, in the direction of the light on the house and in the shadows.
+The mean luma of the first frame is 96.7% of the mean luma of Tungsten's image, and 16 of 64 tiles are within 10%. Tungsten rendered its image with an analytic sky and sun. The Mitsuba file has a photographed sky instead, so the two images differ in the sky, in the direction of the light on the house and in the shadows.
 
 Visible defects:
 
-- In the last 2 s of the video, separate bright pixels surround the sun's highlight on the porch gable, and groups of bright pixels show on the porch wall to the right of the door.
-- Between 7.0 s and 8.7 s, groups of separate bright pixels appear on the gable and on the back wall of the balcony. At 8.0 s a bright patch with grain covers the balcony's back wall.
-- The window panes stay dark in this recording. In five recordings made while the sun of the sky image was stored as 65,504, the panes of the balcony door showed an orange fill with grain from 8.8 s in two. In six recordings before the world cache's stored-point rule, the panes of the ground-floor windows showed such a fill from 8.7 s to 9.8 s in three. The cause is not yet measured.
-- The `gamma` tone map turns every value above 1 into white, so the clouds and the sun's highlights have no detail.
-- The shaded porch shows grain 1 to 2 pixels wide.
+- The light of the sky photograph passes through the opaque denoiser, which widens its shadow edges. The edge of the photographed sun's shadow on the gable is 14 to 22 pixels wide at 9 s. For a sun of this size the test of the [shadow edges](shadow-edges.md#limits) page measures an edge 2.9 times as wide as the reference's. The light of the added sun has its own shadow filter and does not pass through that denoiser.
+- Window frames, railings, the columns of the porch and the shaded porch show grain 1 to 2 pixels wide in every frame.
+- Before the sky image became a light, groups of separate bright pixels appeared on the gable and on the back wall of the balcony between 7.0 s and 8.7 s. This recording shows none. The window panes stay dark, as in the recording before it.
+- The `gamma` tone map turns every value above 1 into white. At 9 s, 7.9% of the pixels have all three channels at 250 or above: the clouds and parts of the walls that face the photographed sun.
 
 Scene: [Victorian Style House](https://benedikt-bitterli.me/resources/) by MrChimp2313, CC0.
 
@@ -213,13 +212,13 @@ The default is `SolarikLightingRate::Automatic`. In a showcase description, set 
 
 The two crops show the same 480 × 270 pixel region of the spaceship scene from the scene's own camera, with 4 × 4 cells on the left and every pixel on the right. The cockpit behind the glass canopy, at the left edge of both crops, shows grain at both settings.
 
-Median frame time of 120 frames at 1920 × 1080 from each scene's own camera, with only the scene's own lights. All five cameras use 4 × 4 cells by default:
+Median frame time of 120 frames at 1920 × 1080 from each scene's own camera, with only the scene's own lights. All five cameras use 4 × 4 cells by default. The row of the house was measured after its sky image became a light; before, it measured 30.74 ms and 35.20 ms:
 
 | Scene | 4 × 4 cells | Every pixel |
 | --- | --- | --- |
 | 4060.b Spaceship | 12.73 ms | 27.48 ms |
 | Pontiac GTO 67 | 33.49 ms | 44.24 ms |
-| Victorian Style House | 30.74 ms | 35.20 ms |
+| Victorian Style House | 32.83 ms | 43.21 ms |
 | Bedroom | 122.55 ms | 146.76 ms |
 | Glass of Water | 71.26 ms | 117.05 ms |
 

@@ -1,5 +1,4 @@
 import bevy_solarik::scene::fog::{segment_transmission, sky_through_segment};
-@if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::sampling::sample_light_footprint;
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::trace_glass_ray_filtered;
 @if(UNTEXTURED_TRIANGLES || OPAQUE_TRANSPORT) import bevy_solarik::scene::raytracing_scene_bindings::{constant_absorber, constant_emitter_radiance};
 @if(VIEW_LIGHT_PROPOSALS) import bevy_solarik::realtime::presample_light_tiles::sample_view_light;
@@ -39,7 +38,7 @@ import bevy_solarik::realtime::surface_path::shade_surface_scattering;
 import bevy_solarik::realtime::gbuffer_utils::{gpixel_resolve, pixel_angle, lighting_sample_count, camera_outgoing};
 import bevy_solarik::realtime::gbuffer_utils::ResolvedGPixel;
 import bevy_solarik::scene::sampling::analytic_light_radiance;
-import bevy_solarik::scene::sampling::sample_random_light_transmitted;
+import bevy_solarik::scene::sky_light::{sky_light_share, sky_ray_weight, sample_scene_light};
 import bevy_solarik::scene::sampling::random_emissive_light_solid_angle_pdf;
 import bevy_solarik::scene::sampling::power_heuristic;
 import bevy_solarik::scene::thin_glass::thin_glass_weights;
@@ -269,10 +268,10 @@ fn trace_glossy_in_medium(pixel_id: vec2<u32>, primary_surface: ResolvedGPixel, 
         radiance += throughput * analytic_light_radiance(ray_origin, wi,
             select(ray.t, ray_max_distance(), scene_hit_is_miss(ray)), analytic_owned, previous_scatter_position, medium.xyz);
         if scene_hit_is_miss(ray) {
-            // The ray left the scene: it sees the sky. Nothing else samples
-            // the sky for this lobe (the sky is not in the light list), so
-            // the whole contribution belongs here.
-            radiance += throughput * sky_through_segment(medium, ray_origin, wi);
+            // The ray left the scene: it sees the sky. The sky's radiance
+            // takes the weight that a hit on an emitting mesh takes here.
+            let sky_weight = sky_mis_weight(delta_reflection, i, primary_surface.material.roughness, p_bounce, wi);
+            radiance += throughput * sky_weight * sky_through_segment(medium, ray_origin, wi);
             break;
         }
 @if(RAY_MATERIAL_FOOTPRINTS) {
@@ -468,10 +467,10 @@ fn sample_glossy_direct(hit: ResolvedRayHitFull, wo: vec3f, specular_only: bool,
     let shadow = sample_view_light(hit.world_position, hit.world_normal, hit.geometric_world_normal, diameter, view_facing_normal(hit.world_normal, wo), rng);
 }
 @if(!VIEW_LIGHT_PROPOSALS && RAY_MATERIAL_FOOTPRINTS) {
-    let shadow = sample_light_footprint(hit.world_position, hit.world_normal, hit.geometric_world_normal, hit.ray_cone.x, rng);
+    let shadow = sample_scene_light(hit.world_position, hit.world_normal, hit.geometric_world_normal, hit.ray_cone.x, rng);
 }
 @if(!VIEW_LIGHT_PROPOSALS && !RAY_MATERIAL_FOOTPRINTS) {
-    let shadow = sample_random_light_transmitted(hit.world_position, hit.world_normal, hit.geometric_world_normal, rng);
+    let shadow = sample_scene_light(hit.world_position, hit.world_normal, hit.geometric_world_normal, 0.0, rng);
 }
     let light = shadow.light;
     if all(light.radiance == vec3f(0.0)) { return vec3f(0.0); }
@@ -498,6 +497,19 @@ fn emissive_mis_weight(delta: bool, i: u32, initial_roughness: f32, p_bounce: f3
         if initial_roughness > DIFFUSE_GI_REUSE_ROUGHNESS_THRESHOLD { return 0.0; }
     }
     return power_heuristic(p_bounce, random_emissive_light_solid_angle_pdf(ray_hit, previous_position));
+}
+
+// The weight of the sky's radiance on a ray of this path that leaves the
+// scene in the direction `wi`: the weight that `emissive_mis_weight` gives a
+// hit on an emitting mesh, with the density of sky samples in place of the
+// mesh's. 1 where the sky image is not sampled as a light (`sky_light.wesl`).
+fn sky_mis_weight(delta: bool, i: u32, initial_roughness: f32, p_bounce: f32, wi: vec3f) -> f32 {
+    if delta || sky_light_share() == 0.0 { return 1.0; }
+    if i == 0u {
+        if initial_roughness <= SPECULAR_GI_FOR_DI_ROUGHNESS_THRESHOLD { return 1.0; }
+        if initial_roughness > DIFFUSE_GI_REUSE_ROUGHNESS_THRESHOLD { return 0.0; }
+    }
+    return sky_ray_weight(p_bounce, wi);
 }
 
 @if(DLSS_RR_GUIDE_BUFFERS)

@@ -50,6 +50,7 @@ import bevy_solarik::scene::raytracing_scene_bindings::{tlas, materials, materia
     ResolvedMaterial, resolve_triangle_data_full, resolve_ray_hit_full, trace_ray, sample_sky, RAY_T_MIN,
     ray_max_distance, scene_has_subsurface};
 import bevy_solarik::scene::sampling::{calculate_resolved_light_contribution, trace_light_transmission, LightContribution};
+import bevy_solarik::scene::sky_light::sky_light_share;
 import bevy_solarik::scene::scene_hit::scene_hit_is_miss;
 import bevy_solarik::scene::subsurface::{subsurface_walk, max_component};
 import bevy_solarik::subsurface_gbuffer::subsurface_gpixel;
@@ -153,8 +154,11 @@ fn exit_direct_light(position: vec3f, normal: vec3f, geometric_normal: vec3f, ma
     var endpoint: vec4f;
     var wi: vec3f;
     var energy: vec3f;
+    // The light tiles hold the analytic lights too, and where the sky image is
+    // sampled as a light they hold its directions: one resampled proposal
+    // then covers both.
     let count = analytic_light_count();
-    if count != 0u {
+    if count != 0u && sky_light_share() == 0.0 {
         let sample = sample_analytic_lights(receiver, count, rng);
         endpoint = sample.endpoint;
         wi = sample.wi;
@@ -195,7 +199,12 @@ fn exit_indirect_light(position: vec3f, normal: vec3f, geometric_normal: vec3f, 
     let sample = sample_subsurface_exit(normal, material, rng);
     if all(sample.throughput <= vec3f(0.0)) || dot(sample.wi, geometric_normal) <= 0.0 { return vec3f(0.0); }
     let ray = trace_ray(position + geometric_normal * RAY_T_MIN, sample.wi, RAY_T_MIN, ray_max_distance(), RAY_FLAG_NONE);
-    if scene_hit_is_miss(ray) { return sample.throughput * sample_sky(sample.wi); }
+    if scene_hit_is_miss(ray) {
+        // Where the sky image is sampled as a light, `exit_direct_light` owns
+        // its light, as it owns an emitting mesh.
+        if sky_light_share() > 0.0 { return vec3f(0.0); }
+        return sample.throughput * sample_sky(sample.wi);
+    }
     let hit = resolve_ray_hit_full(ray);
     if any(hit.material.emissive != vec3f(0.0)) { return vec3f(0.0); }
     let cached = query_two_sided_world_cache_with_support(hit.world_position, hit.geometric_world_normal,

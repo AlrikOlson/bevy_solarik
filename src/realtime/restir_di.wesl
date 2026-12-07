@@ -28,11 +28,10 @@ import bevy_solarik::scene::sampling::LightSample;
 import bevy_solarik::scene::sampling::ResolvedLightSample;
 import bevy_solarik::scene::sampling::NULL_LIGHT_ID;
 import bevy_solarik::scene::sampling::calculate_resolved_light_contribution;
-import bevy_solarik::scene::sampling::resolve_and_calculate_light_contribution;
-import bevy_solarik::scene::sampling::resolve_light_sample;
+import bevy_solarik::scene::sampling::{SKY_LIGHT_ID, LIGHT_SAMPLE_SKY};
+import bevy_solarik::scene::sky_light::{resolve_scene_light_sample, light_selection_probability, sky_sample_weight, sky_light_share};
 import bevy_solarik::scene::sampling::{trace_light_transmission_with_support, ShadowTransmission};
 import bevy_solarik::scene::sampling::balance_heuristic;
-import bevy_solarik::scene::raytracing_scene_bindings::light_sources;
 import bevy_solarik::scene::raytracing_scene_bindings::previous_frame_light_id_translations;
 import bevy_solarik::scene::raytracing_scene_bindings::LIGHT_NOT_PRESENT_THIS_FRAME;
 import bevy_solarik::scene::raytracing_scene_bindings::RAY_T_MIN;
@@ -86,7 +85,9 @@ fn needs_light_reservoir(m: ResolvedMaterial) -> bool {
 
 @compute @workgroup_size(8, 8, 1)
 fn initial_and_temporal(@builtin(global_invocation_id) dispatch: vec3<u32>) {
-    if analytic_light_count() > 0u { return; }
+    // Analytic lights with their own shadow rays need no reservoir. A sky
+    // image that is sampled as a light needs one in every scene.
+    if analytic_light_count() > 0u && sky_light_share() == 0.0 { return; }
     let global_id = vec3u(shading_pixel(dispatch.xy, lighting_constants.reset), 0u);
     if any(global_id.xy >= vec2u(view.main_pass_viewport.zw)) { return; }
 
@@ -152,33 +153,70 @@ fn spatial_and_shade(@builtin(global_invocation_id) dispatch: vec3<u32>) {
     }
     let wo = camera_outgoing(surface.world_position, view.view_from_world, view.clip_from_view);
     let receiver = direct_receiver(surface.world_position, surface.world_normal, surface.material, wo);
+    // `count` analytic lights have their own shadow rays: in `sample_direct_light`
+    // when the opaque denoiser runs (`split`), else here, as one sample.
     let count = analytic_light_count();
-    var sample: DirectSample;
-    if count != 0u {
+    let split = count != 0u && (lighting_constants.reset & DIRECT_LIGHT_SPLIT) != 0u;
+    // The reservoirs carry the listed lights of every other scene, and the
+    // light of a sky image that is sampled as a light in every scene.
+    let reservoirs = count == 0u || sky_light_share() > 0.0;
+    if split && !reservoirs {
         // A scene may acquire another lamp or a mesh emitter on the next frame.
         store_reservoir_a(global_id.xy, empty_reservoir());
-        if (lighting_constants.reset & DIRECT_LIGHT_SPLIT) != 0u {
-            store_light(global_id.xy, SurfaceLight());
-            return;
-        }
-        sample = sample_analytic_lights(receiver, count, &rng);
-    } else {
+        store_light(global_id.xy, SurfaceLight());
+        return;
+    }
+    // Up to three light samples reach the pixel, each through one shadow ray:
+    // [0] one of the analytic lights, [1] the reservoir's sample, and [2] in
+    // a scene whose sky image is sampled as a light a sample of the broad
+    // part of the sky, which the reservoirs leave out (`sun_like_share`). One
+    // loop traces them, so that the pass holds one shadow ray call.
+    var samples: array<DirectSample, 3>;
+    var broad_share = 0.0;
+    // `light_gradients` repeats this draw of the random sequence in the next frame.
+    if count != 0u && !split { samples[0] = sample_analytic_lights(receiver, count, &rng); }
+    if reservoirs {
         let canonical = NeighborInfo(load_reservoir_b(global_id.xy), receiver);
         let spatial = load_spatial_reservoir(global_id.xy, depth, surface.world_position, surface.world_normal, &rng);
         let result = merge_reservoirs(canonical, spatial, &rng);
         store_reservoir_a(global_id.xy, result.merged_reservoir);
-        sample = reservoir_sample(result);
+        samples[1] = reservoir_sample(result);
+        let broad = select_broad_sky(surface, receiver, global_id.xy / 8u, &rng);
+        samples[2] = broad.sample;
+        broad_share = broad.share;
+    } else {
+        store_reservoir_a(global_id.xy, empty_reservoir());
     }
-    if all(sample.energy == vec3f(0.0)) {
-        store_direct_luminance(global_id.xy, 0.0);
+    // The gradient pass shades this sample again in the next frame: the
+    // analytic lights' where they exist, else the reservoir's.
+    let measured = select(1u, 0u, count != 0u);
+    var lobes = DirectLobes();
+    var changed = 0.0;
+    for (var i = 0u; i < 3u; i++) {
+        let light = samples[i];
+        if all(light.energy == vec3f(0.0)) { continue; }
+        let connection = direct_connection(global_id.xy, depth, surface, light);
+        var brdf: DirectLobes;
+        if i == 2u {
+            brdf = broad_sky_lobes(surface, wo, light, broad_share);
+        } else {
+            brdf = direct_brdf_lobes(surface, wo, light, connection.energy.a);
+        }
+        let shaded = DirectLobes(connection.energy.rgb * brdf.diffuse, connection.energy.rgb * brdf.specular);
+        if i == measured {
+            changed = change_luminance(with_diffuse_factor(shaded, surface.material), connection.energy.rgb, surface, light.wi);
+        }
+        lobes = DirectLobes(lobes.diffuse + shaded.diffuse, lobes.specular + shaded.specular);
+    }
+    // With `split`, `sample_direct_light` stores the luminance that the
+    // gradient pass compares.
+    if !split { store_direct_luminance(global_id.xy, changed); }
+    if all(lobes.diffuse == vec3f(0.0)) && all(lobes.specular == vec3f(0.0)) {
         store_light(global_id.xy, SurfaceLight());
         return;
     }
-
-    let direct = shade_direct(global_id.xy, depth, surface, wo, sample);
-    store_direct_luminance(global_id.xy, shaded_change_luminance(direct, surface, sample.wi));
     let factors = light_factors(surface.material, surface.world_normal, wo);
-    store_light(global_id.xy, SurfaceLight(direct.lobes.diffuse, direct.lobes.specular / factors.specular));
+    store_light(global_id.xy, SurfaceLight(lobes.diffuse, lobes.specular / factors.specular));
 }
 
 // A BRDF value, or the light a pixel reflects towards the camera, split by
@@ -256,10 +294,17 @@ fn direct_response(surface: ResolvedGPixel, wo: vec3f, sample: DirectSample, tra
 // The two lobes of `direct_response`, the diffuse one without the surface's
 // diffuse factor.
 fn direct_brdf_lobes(surface: ResolvedGPixel, wo: vec3f, sample: DirectSample, transmitted: f32) -> DirectLobes {
-    var brdf = DirectLobes(
-        evaluate_diffuse_brdf(wo, sample.wi, surface.world_normal, without_diffuse_factor(surface.material)), vec3f(0.0));
+    // A reservoir's sample of the sky image carries the sun-like part of the
+    // sky's light: its light times `sun_like_share`. `select_broad_sky` adds
+    // the rest with a sample of its own.
+    var sky_weight = 1.0;
+    if sample.endpoint.w == LIGHT_SAMPLE_SKY {
+        sky_weight = sun_like_share(sample.mesh_pdf, surface.world_normal, sample.wi);
+    }
+    var brdf = DirectLobes(sky_weight
+        * evaluate_diffuse_brdf(wo, sample.wi, surface.world_normal, without_diffuse_factor(surface.material)), vec3f(0.0));
     if surface.material.roughness > SPECULAR_GI_FOR_DI_ROUGHNESS_THRESHOLD {
-        var weight = 1.0;
+        var weight = sky_weight;
         // The independent glossy ray also sees mesh emitters. Partition their
         // common integrand even when the light proposal has been resampled.
         if sample.mesh_pdf > 0.0 && surface.material.roughness <= DIFFUSE_GI_REUSE_ROUGHNESS_THRESHOLD {
@@ -270,6 +315,84 @@ fn direct_brdf_lobes(surface: ResolvedGPixel, wo: vec3f, sample: DirectSample, t
         brdf.specular = weight * evaluate_specular_brdf(wo, sample.wi, surface.world_normal, surface.material);
     }
     return brdf;
+}
+
+// The share of a sky sample's light that the reservoirs carry at a surface
+// with the normal `normal`: `sky_sample_weight`, the power heuristic of the
+// sample's density `sample_pdf` per steradian against the density of a
+// cosine-distributed direction. It is near 1 for a direction that light
+// samples find far more often than a cosine-distributed direction would (the
+// sun) and near 0 for the rest of the sky.
+//
+// One reservoir for the whole sky would select the sun at most pixels,
+// because its unshadowed light is the largest. In the sun's shadow that
+// sample is blocked, and the sky's remaining light would arrive only in the
+// few frames in which the reservoir selects another direction, each time
+// with a large weight. Two samples avoid that: the reservoir's sample for
+// this share, and `select_broad_sky` for its complement.
+fn sun_like_share(sample_pdf: f32, normal: vec3f, wi: vec3f) -> f32 {
+    return sky_sample_weight(sample_pdf, dot(normal, wi));
+}
+
+// Light proposals that `select_broad_sky` resamples per pixel.
+const BROAD_SKY_SAMPLES = 8u;
+
+// A sample of the broad part of the sky image's light and the share of its
+// light that belongs to that part.
+struct BroadSkySample {
+    // `energy` is the sky's radiance times the reciprocal of the sample's
+    // density, without shadows; zero when no sample was selected.
+    sample: DirectSample,
+    // 1 - `sun_like_share` of the sample.
+    share: f32,
+}
+
+// Selects the pixel's sample of the broad part of the sky image: each sky
+// proposal's light times 1 - `sun_like_share`. Resamples `BROAD_SKY_SAMPLES`
+// proposals of the light tile of the pixel's workgroup by that light without
+// shadows. The caller traces one shadow ray to the sample and shades it with
+// `broad_sky_lobes`. No sample in a scene whose sky is not sampled as a light.
+fn select_broad_sky(surface: ResolvedGPixel, receiver: DirectReceiver, workgroup_id: vec2u, rng: ptr<function, u32>) -> BroadSkySample {
+    if sky_light_share() == 0.0 { return BroadSkySample(); }
+    var tile_rng = workgroup_id.x * 5782582u + workgroup_id.y;
+    let tile_start = rand_range_u(light_tile_count(), &tile_rng) * 1024u;
+    var chosen: DirectSample;
+    var chosen_target = 0.0;
+    var chosen_share = 0.0;
+    var total = 0.0;
+    for (var i = 0u; i < BROAD_SKY_SAMPLES; i++) {
+        let proposal = resolved_light_proposal(tile_start + rand_range_u(1024u, rng));
+        if proposal.world_position.w != LIGHT_SAMPLE_SKY { continue; }
+        let light = calculate_resolved_light_contribution(proposal, receiver.position, receiver.normal);
+        let share = 1.0 - sun_like_share(light.solid_angle_pdf, surface.world_normal, light.wi);
+        let unshadowed = light_target(receiver, light.radiance, light.wi) * share;
+        let weight = unshadowed * light.inverse_pdf;
+        if !(weight > 0.0) { continue; }
+        total += weight;
+        if rand_f(rng) * total < weight {
+            chosen = DirectSample(proposal.world_position, light.wi, light.radiance, light.solid_angle_pdf);
+            chosen_target = unshadowed;
+            chosen_share = share;
+        }
+    }
+    if chosen_target == 0.0 { return BroadSkySample(); }
+    // The mean of the proposals' weights estimates the light without shadows.
+    chosen.energy *= total / (f32(BROAD_SKY_SAMPLES) * chosen_target);
+    return BroadSkySample(chosen, chosen_share);
+}
+
+// The BRDF lobes towards a sample of `select_broad_sky`, both with the cosine
+// and with the sample's share. The sample lights the diffuse lobe and, above
+// the roughness at which no glossy ray is traced, the glossy lobe; below that
+// roughness the glossy ray and the reservoir's sample share the glossy lobe
+// (`direct_brdf_lobes`).
+fn broad_sky_lobes(surface: ResolvedGPixel, wo: vec3f, sample: DirectSample, share: f32) -> DirectLobes {
+    var lobes = DirectLobes(share
+        * evaluate_diffuse_brdf(wo, sample.wi, surface.world_normal, without_diffuse_factor(surface.material)), vec3f(0.0));
+    if surface.material.roughness > DIFFUSE_GI_REUSE_ROUGHNESS_THRESHOLD {
+        lobes.specular = share * evaluate_specular_brdf(wo, sample.wi, surface.world_normal, surface.material);
+    }
+    return lobes;
 }
 
 // Largest relative error allowed from evaluating a light's BRDF at the light
@@ -441,10 +564,9 @@ fn reshaded_direct_luminance(pixel: vec2u, previous_pixel: vec2u) -> f32 {
     } else {
         var reservoir = load_reservoir_a(previous_pixel);
         if !reservoir_valid(reservoir) { return 0.0; }
-        let light_id = previous_frame_light_id_translations[reservoir.sample.light_id >> 16u];
-        if light_id == LIGHT_NOT_PRESENT_THIS_FRAME { return 0.0; }
-        reservoir.sample.light_id = (light_id << 16u) | (reservoir.sample.light_id & 0xFFFFu);
-        let resolved = resolve_light_sample(reservoir.sample, light_sources[light_id]);
+        reservoir.sample.light_id = current_light_id(reservoir.sample.light_id);
+        if !reservoir_valid(reservoir) { return 0.0; }
+        let resolved = resolve_scene_light_sample(reservoir.sample);
         let contribution = resolved_reservoir_contribution(reservoir, resolved, receiver);
         sample = DirectSample(resolved.world_position, contribution.wi,
             contribution.radiance * reservoir.unbiased_contribution_weight, contribution.mesh_pdf);
@@ -481,6 +603,7 @@ fn generate_initial_reservoir(receiver: DirectReceiver, workgroup_id: vec2<u32>,
     var reservoir = empty_reservoir();
     var weight_sum = 0.0;
     let mis_weight = 1.0 / f32(samples);
+    let own_shadow_rays = analytic_light_count() != 0u;
 
     var reservoir_target_function = 0.0;
     var selected_tile_sample = 0u;
@@ -489,7 +612,14 @@ fn generate_initial_reservoir(receiver: DirectReceiver, workgroup_id: vec2<u32>,
         let resolved_light_sample = resolved_light_proposal(tile_sample);
         let light_contribution = calculate_resolved_light_contribution(resolved_light_sample, receiver.position, receiver.normal);
 
-        let target_function = light_target(receiver, light_contribution.radiance, light_contribution.wi);
+        var target_function = light_target(receiver, light_contribution.radiance, light_contribution.wi);
+        if resolved_light_sample.world_position.w == LIGHT_SAMPLE_SKY {
+            // The share of the sample that `direct_brdf_lobes` shades.
+            target_function *= sun_like_share(light_contribution.solid_angle_pdf, receiver.normal, light_contribution.wi);
+        } else if own_shadow_rays {
+            // Analytic lights with their own shadow rays are no light of the reservoir.
+            target_function = 0.0;
+        }
         let resampling_weight = mis_weight * (target_function * light_contribution.inverse_pdf);
 
         weight_sum += resampling_weight;
@@ -537,17 +667,25 @@ fn load_temporal_reservoir(pixel_id: vec2<u32>, depth: f32, world_position: vec3
     if !reservoir_valid(temporal.reservoir) { return temporal; }
 
     // A despawned light also loses its previous sample.
-    let previous_light_id = temporal.reservoir.sample.light_id >> 16u;
-    let triangle_id = temporal.reservoir.sample.light_id & 0xFFFFu;
-    let light_id = previous_frame_light_id_translations[previous_light_id];
-    if light_id == LIGHT_NOT_PRESENT_THIS_FRAME {
+    temporal.reservoir.sample.light_id = current_light_id(temporal.reservoir.sample.light_id);
+    if !reservoir_valid(temporal.reservoir) {
         return NeighborInfo(empty_reservoir(), DirectReceiver());
     }
-    temporal.reservoir.sample.light_id = (light_id << 16u) | triangle_id;
 
     temporal.reservoir.confidence_weight = min(temporal.reservoir.confidence_weight, CONFIDENCE_WEIGHT_CAP);
 
     return temporal;
+}
+
+// This frame's `light_id` of a sample that a reservoir stored in the previous
+// frame, or `NULL_LIGHT_ID` when its light left the scene. The sky image keeps
+// its id; a sky sample of a sky that is no longer sampled as a light resolves
+// to a sample without light.
+fn current_light_id(previous: u32) -> u32 {
+    if previous == SKY_LIGHT_ID { return previous; }
+    let light_id = previous_frame_light_id_translations[previous >> 16u];
+    if light_id == LIGHT_NOT_PRESENT_THIS_FRAME { return NULL_LIGHT_ID; }
+    return (light_id << 16u) | (previous & 0xFFFFu);
 }
 
 fn load_temporal_reservoir_inner(temporal_pixel_id: vec2<u32>, depth: f32, world_position: vec3<f32>, world_normal: vec3<f32>) -> NeighborInfo {
@@ -649,11 +787,11 @@ fn merge_reservoirs(canonical: NeighborInfo, other: NeighborInfo, rng: ptr<funct
     // Resolve each light sample once, then evaluate at both positions
     var canonical_resolved: ResolvedLightSample;
     if reservoir_valid(canonical_reservoir) {
-        canonical_resolved = resolve_light_sample(canonical_reservoir.sample, light_sources[canonical_reservoir.sample.light_id >> 16u]);
+        canonical_resolved = resolve_scene_light_sample(canonical_reservoir.sample);
     }
     var other_resolved: ResolvedLightSample;
     if reservoir_valid(other_reservoir) {
-        other_resolved = resolve_light_sample(other_reservoir.sample, light_sources[other_reservoir.sample.light_id >> 16u]);
+        other_resolved = resolve_scene_light_sample(other_reservoir.sample);
     }
 
     // Contributions for resampling (evaluate resolved samples at canonical position)
@@ -710,7 +848,14 @@ struct ReservoirContribution {
 fn resolved_reservoir_contribution(reservoir: Reservoir, resolved: ResolvedLightSample, receiver: DirectReceiver) -> ReservoirContribution {
     if !reservoir_valid(reservoir) { return ReservoirContribution(vec3(0.0), 0.0, vec3(0.0), 0.0); }
     let light_contribution = calculate_resolved_light_contribution(resolved, receiver.position, receiver.normal);
-    let target_function = light_target(receiver, light_contribution.radiance, light_contribution.wi);
-    let pdf = light_contribution.solid_angle_pdf * light_sources[reservoir.sample.light_id >> 16u].selection_probability;
+    var target_function = light_target(receiver, light_contribution.radiance, light_contribution.wi);
+    let pdf = light_contribution.solid_angle_pdf * light_selection_probability(reservoir.sample.light_id);
+    if resolved.world_position.w == LIGHT_SAMPLE_SKY {
+        target_function *= sun_like_share(pdf, receiver.normal, light_contribution.wi);
+    } else if analytic_light_count() != 0u {
+        // A sample that a reservoir kept from a frame in which the scene's
+        // lights had no shadow rays of their own.
+        target_function = 0.0;
+    }
     return ReservoirContribution(light_contribution.radiance, target_function, light_contribution.wi, pdf);
 }

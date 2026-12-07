@@ -15,8 +15,6 @@ fn every_lighting_entry_point_fits_its_view_layout() {
         Default::default()
     });
     let stages = &[
-        ("sky_sampling", &[24][..]),
-        ("sky_update", &[][..]),
         ("caustic_trace", &[0][..]),
         ("caustic_resolve", super::CAUSTIC_RECEIVER_BINDINGS),
         ("subsurface_light", super::SUBSURFACE_BINDINGS),

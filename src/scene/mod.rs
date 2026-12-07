@@ -107,6 +107,8 @@ impl Plugin for RaytracingScenePlugin {
         load_shader_library!(app, "raytracing_scene_bindings.wesl");
         load_shader_library!(app, "sampling.wesl");
         load_shader_library!(app, "sky_table.wesl");
+        bevy_asset::embedded_asset!(app, "sky_table_build.wesl");
+        bevy_asset::embedded_asset!(app, "sky_table_update.wesl");
         load_shader_library!(app, "sky_light.wesl");
 
         // The sky is optional; the resource exists so the binder can read it
@@ -179,6 +181,10 @@ impl Plugin for RaytracingScenePlugin {
             .init_gpu_resource::<StandardMaterialAssets>()
             .insert_resource(RaytracingSceneBindings::new())
             .add_systems(RenderStartup, sky_table::init)
+            .add_systems(
+                bevy_render::renderer::RenderGraph,
+                sky_table::update.in_set(bevy_render::renderer::RenderGraphSystems::Begin),
+            )
             .add_systems(
                 ExtractSchedule,
                 (

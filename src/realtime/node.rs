@@ -204,10 +204,7 @@ pub fn prepare_primary_glass(
     pipelines: Option<Res<SolarikLightingPipelines>>,
     cache: Res<PipelineCache>,
     scene: Res<RaytracingSceneBindings>,
-    (sky, caustics): (
-        Res<super::sky::SkyDistribution>,
-        Res<super::caustics::Caustics>,
-    ),
+    (sky, caustics): (Res<crate::scene::SkyTable>, Res<super::caustics::Caustics>),
     view_uniforms: Res<ViewUniforms>,
     previous_uniforms: Res<PreviousViewUniforms>,
     mut phases: ResMut<ViewSortedRenderPhases<Transparent3d>>,
@@ -361,10 +358,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         &crate::SolarikPassTimestamps,
         Has<crate::SolarikLightingStageTrace>,
     )>,
-    (sky, caustics): (
-        Res<super::sky::SkyDistribution>,
-        Res<super::caustics::Caustics>,
-    ),
+    (sky, caustics): (Res<crate::scene::SkyTable>, Res<super::caustics::Caustics>),
     mut denoise_histories: Query<&mut super::denoise::History>,
     cameras: super::world_cache::SourceViews,
     (spatial_reflections, lighting_rates): (
@@ -439,7 +433,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         return;
     }
 
-    if !sky.ready {
+    if !sky.ready() {
         if !PRIMARY
             && scene_bindings.environment.is_some()
             && let Some(id) = sky.pending(&pipeline_cache)
@@ -809,7 +803,7 @@ pub fn solarik_lighting<const PRIMARY: bool>(
         (14, s.world_cache.buffer.as_entire_binding()),
         (21, s.world_cache_b.as_entire_binding()),
         (23, s.world_cache_active_cells_count.as_entire_binding()),
-        (24, sky.table.as_entire_binding()),
+        (crate::scene::SkyTable::BINDING, sky.view()),
         (25, hits),
         (26, hits),
         (27, rate_map),
@@ -1858,7 +1852,10 @@ pub fn init_solari_lighting_pipelines(
             (14, storage_buffer_sized(false, None)),
             (21, storage_buffer_sized(false, None)),
             (23, storage_buffer_sized(false, None)),
-            (24, storage_buffer_sized(false, None)),
+            (
+                crate::scene::SkyTable::BINDING,
+                crate::scene::SkyTable::layout_entry(),
+            ),
             (25, texture_2d(TextureSampleType::Uint)),
             (
                 26,
@@ -2132,12 +2129,6 @@ pub fn init_solari_lighting_pipelines(
                 ))
             })
             .collect(),
-    ));
-    commands.insert_resource(super::sky::SkyDistribution::new(
-        &device,
-        &pipeline_cache,
-        &asset_server,
-        &scene_bindings.bind_group_layout,
     ));
     let diffuse_initial = |entry| {
         let mut defs = vec![

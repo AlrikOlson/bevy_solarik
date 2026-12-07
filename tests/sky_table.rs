@@ -1,5 +1,7 @@
-//! Runs the sky table's shader (`src/scene/sky_table.wesl`) on a local GPU
-//! with skies whose irradiance is known in closed form.
+//! Runs the sky table's shaders (`src/scene/sky_table.wesl` and
+//! `sky_table_build.wesl`) and the realtime renderer's direction mixture
+//! (`src/realtime/sky_sampling.wesl`) on a local GPU with skies whose
+//! irradiance is known in closed form.
 #[path = "support/preprocess.rs"]
 mod preprocess;
 use wgpu::util::DeviceExt;
@@ -36,13 +38,14 @@ fn cube_direction(face: u32, u: f64, v: f64) -> [f64; 3] {
 }
 
 /// For the disc sky of this test, whose radiance is constant inside each
-/// cell of the table: the irradiance on a surface that faces +y, and the
-/// share of the sky's power that the cells inside the disc hold. Each cell
-/// is summed over 8 x 8 points.
-fn disc_sky() -> (f64, f64) {
+/// cell of the table: the irradiance on a surface that faces +y, the share of
+/// the sky's power that the cells inside the disc hold, and the variance of
+/// the radiance over all directions divided by the square of its mean. Each
+/// cell is summed over 8 x 8 points.
+fn disc_sky() -> (f64, f64, f64) {
     let disc = disc_direction();
     let side = f64::from(SIDE);
-    let (mut irradiance, mut bright, mut power) = (0.0, 0.0, 0.0);
+    let (mut irradiance, mut bright, mut power, mut squares) = (0.0, 0.0, 0.0, 0.0);
     for face in 0..6 {
         for y in 0..SIDE {
             for x in 0..SIDE {
@@ -67,6 +70,7 @@ fn disc_sky() -> (f64, f64) {
                         let direction = cube_direction(face, u, v);
                         irradiance += radiance * direction[1].max(0.0) * solid_angle;
                         power += radiance * solid_angle;
+                        squares += radiance * radiance * solid_angle;
                         if inside {
                             bright += radiance * solid_angle;
                         }
@@ -75,7 +79,11 @@ fn disc_sky() -> (f64, f64) {
             }
         }
     }
-    (irradiance, bright / power)
+    (
+        irradiance,
+        bright / power,
+        4.0 * core::f64::consts::PI * squares / (power * power) - 1.0,
+    )
 }
 
 #[test]
@@ -122,9 +130,19 @@ fn in_disc(d: vec3<f32>) -> bool {{
     return dot(centre, DISC) >= DISC_COSINE;
 }}
 fn luminance(c: vec3<f32>) -> f32 {{ return dot(c, vec3(0.2126, 0.7152, 0.0722)); }}
+// One texel of the sky image per cell of the table.
+fn sky_texels() -> u32 {{ return {}u; }}
+// The mixture asks whether the sky is sampled as a light; here it is not.
+fn sky_light_share() -> f32 {{ return 0.0; }}
 fn rand_f(rng: ptr<function, u32>) -> f32 {{
     *rng = *rng * 1664525u + 1013904223u;
     return f32(*rng >> 8u) / 16777216.0;
+}}
+// Cosine-distributed around +y, the only normal that the probe passes.
+fn sample_cosine_hemisphere(n: vec3<f32>, rng: ptr<function, u32>) -> vec3<f32> {{
+    let r = sqrt(rand_f(rng));
+    let phi = 2.0 * PI * rand_f(rng);
+    return vec3(r * cos(phi), sqrt(1.0 - r * r), r * sin(phi));
 }}
 "#,
             disc[0] as f32,
@@ -136,13 +154,17 @@ fn rand_f(rng: ptr<function, u32>) -> f32 {{
             0.5 * SIDE as f32,
             SIDE - 1,
             2.0 / SIDE as f32,
+            SIDE,
         );
         // Two values per invocation. The first holds a direction drawn from
         // the table: the irradiance estimate for a surface that faces +y,
         // the cosine between the direction and the direction rebuilt from
         // its cube point, the density, and whether it lies in the disc. The
         // second holds the density of a direction that is uniform on the
-        // sphere.
+        // sphere, the table's variance of the sky's luminance, the
+        // irradiance estimate of a direction drawn from the mixture of the
+        // table and the cosine lobe, and the irradiance estimate of a
+        // direction that was drawn as a stored word and read back from it.
         let probe = r#"
 @compute @workgroup_size(64)
 fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -164,21 +186,35 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
     let z = 1.0 - 2.0 * rand_f(&rng);
     let phi = 2.0 * PI * rand_f(&rng);
     let r = sqrt(max(1.0 - z * z, 0.0));
-    output[2u * id.x + 1u] = vec4(sky_table_pdf(vec3(r * cos(phi), z, r * sin(phi))), 0.0, 0.0, 0.0);
+    let mixed = sample_sky_mixture(vec3(0.0, 1.0, 0.0), &rng);
+    let mixture = sample_sky(mixed.direction).x * max(mixed.direction.y, 0.0) * mixed.inverse_pdf;
+    var stored = 0.0;
+    if sky_table_total() > 0.0 {
+        let direction = sky_table_stored_direction(sample_sky_table_stored(&rng));
+        stored = sample_sky(direction).x * max(direction.y, 0.0) / sky_table_pdf(direction);
+    }
+    output[2u * id.x + 1u] = vec4(sky_table_pdf(vec3(r * cos(phi), z, r * sin(phi))), sky_luminance_variance(), mixture, stored);
 }
 "#;
+        // Imports belong before every declaration, and the fixture supplies
+        // what the later modules import, so their import lines are left out.
+        let without_imports = |text: &str| {
+            text.lines()
+                .filter(|line| !line.starts_with("import "))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
         let source = format!(
-            "{}\n{fixture}\n{probe}",
-            include_str!("../src/scene/sky_table.wesl")
+            "{}\n{}\n{}\n{fixture}\n{probe}",
+            include_str!("../src/scene/sky_table.wesl"),
+            without_imports(include_str!("../src/scene/sky_table_build.wesl")),
+            without_imports(include_str!("../src/realtime/sky_sampling.wesl")),
         );
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("the sky table's WGSL with analytic skies"),
             source: preprocess::wgsl(source.into()),
         });
         let rows = 6 * SIDE;
-        let mut words = vec![0u32; 2 + (rows * SIDE + rows) as usize];
-        words[0] = SIDE;
-        words[1] = 2;
         let output = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: (SAMPLES * 2 * 16) as u64,
@@ -205,16 +241,40 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
             label: None,
             entries: &[storage_entry(0, true), storage_entry(1, false)],
         });
+        // The build passes write the table as a storage texture. The probe
+        // reads it as the production readers do.
+        let build_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::StorageTexture {
+                    access: wgpu::StorageTextureAccess::ReadWrite,
+                    format: wgpu::TextureFormat::R32Float,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                },
+                count: None,
+            }],
+        });
         let table_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
-            entries: &[storage_entry(24, false)],
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 24,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
         });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: None,
-            bind_group_layouts: &[Some(&input_layout), Some(&table_layout)],
-            immediate_size: 0,
-        });
-        let pipeline = |entry| {
+        let pipeline = |entry, second: &wgpu::BindGroupLayout| {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: None,
+                bind_group_layouts: &[Some(&input_layout), Some(second)],
+                immediate_size: 0,
+            });
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(entry),
                 layout: Some(&layout),
@@ -224,12 +284,12 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
                 cache: None,
             })
         };
-        let build_rows = pipeline("build_sky_table_rows");
-        let build_marginal = pipeline("build_sky_table_marginal");
-        let probe = pipeline("probe");
+        let build_rows = pipeline("build_sky_table_rows", &build_layout);
+        let build_marginal = pipeline("build_sky_table_marginal", &build_layout);
+        let probe = pipeline("probe", &table_layout);
 
         let pi = core::f64::consts::PI;
-        let (disc_irradiance, disc_share) = disc_sky();
+        let (disc_irradiance, disc_share, disc_variance) = disc_sky();
         // End with the dark sky again: a table that keeps the sums of the
         // bright sky would still report light.
         for (case, sky, irradiance) in [
@@ -238,17 +298,39 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
             (2, "disc of 1.5 degrees and radiance 4,000", disc_irradiance),
             (0, "dark sky after the disc", 0.0),
         ] {
-            let table = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            // A new texture holds zeros: one row per row of cells, 6 rows of
+            // sums over rows, 6 rows of squared sums and 1 row for the variance.
+            let table = device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: None,
+                    size: wgpu::Extent3d {
+                        width: SIDE,
+                        height: rows + 13,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::R32Float,
+                    usage: wgpu::TextureUsages::STORAGE_BINDING
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default());
+            let build_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
-                contents: bytemuck::cast_slice(&words),
-                usage: wgpu::BufferUsages::STORAGE,
+                layout: &build_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&table),
+                }],
             });
             let table_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
                 layout: &table_layout,
                 entries: &[wgpu::BindGroupEntry {
                     binding: 24,
-                    resource: table.as_entire_binding(),
+                    resource: wgpu::BindingResource::TextureView(&table),
                 }],
             });
             let input = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -274,11 +356,16 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
             {
                 let mut pass = encoder.begin_compute_pass(&Default::default());
                 pass.set_bind_group(0, &group, &[]);
-                pass.set_bind_group(1, &table_group, &[]);
+                pass.set_bind_group(1, &build_group, &[]);
                 pass.set_pipeline(&build_rows);
                 pass.dispatch_workgroups(rows.div_ceil(64), 1, 1);
                 pass.set_pipeline(&build_marginal);
                 pass.dispatch_workgroups(1, 1, 1);
+            }
+            {
+                let mut pass = encoder.begin_compute_pass(&Default::default());
+                pass.set_bind_group(0, &group, &[]);
+                pass.set_bind_group(1, &table_group, &[]);
                 pass.set_pipeline(&probe);
                 pass.dispatch_workgroups((SAMPLES as u32).div_ceil(64), 1, 1);
             }
@@ -294,7 +381,7 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
                 .poll(wgpu::PollType::wait_indefinitely())
                 .expect("GPU finished");
             receiver.recv().expect("map callback").expect("map");
-            let (mean, largest, inside, sphere) = {
+            let (mean, largest, inside, sphere, variance, mixture, stored) = {
                 let data = readback
                     .slice(..)
                     .get_mapped_range()
@@ -304,6 +391,9 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
                 let mut largest = 0.0f64;
                 let mut inside = 0.0;
                 let mut sphere = 0.0;
+                let mut mixture = 0.0;
+                let mut stored = 0.0;
+                let variance = f64::from(values[1][1]);
                 for [drawn, uniform] in values.as_chunks::<2>().0 {
                     let (drawn, uniform) = (*drawn, *uniform);
                     assert!(
@@ -318,6 +408,8 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
                     largest = largest.max(f64::from(drawn[0]));
                     inside += f64::from(drawn[3]);
                     sphere += f64::from(uniform[0]);
+                    mixture += f64::from(uniform[2]);
+                    stored += f64::from(uniform[3]);
                 }
                 let count = SAMPLES as f64;
                 (
@@ -325,20 +417,37 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
                     largest,
                     inside / count,
                     4.0 * pi * sphere / count,
+                    variance,
+                    mixture / count,
+                    stored / count,
                 )
             };
             readback.unmap();
             println!(
-                "{sky}: irradiance {mean:.5} (expected {irradiance:.5}), largest sample {largest:.3}, share of directions in the disc {inside:.4}, density summed over the sphere {sphere:.4}"
+                "{sky}: irradiance {mean:.5} (expected {irradiance:.5}), largest sample {largest:.3}, share of directions in the disc {inside:.4}, density summed over the sphere {sphere:.4}, variance of the luminance {variance:.3}, irradiance from the mixture with the cosine lobe {mixture:.5}, irradiance from stored directions {stored:.5}"
             );
             if irradiance == 0.0 {
                 assert_eq!(mean, 0.0, "{sky}: a table without light gave a sample");
+                assert_eq!(mixture, 0.0, "{sky}: the mixture found light in a dark sky");
+                assert_eq!(
+                    stored, 0.0,
+                    "{sky}: a stored direction found light in a dark sky"
+                );
                 assert_eq!(sphere, 0.0, "{sky}: a table without light has a density");
+                assert_eq!(variance, 0.0, "{sky}: a table without light has a variance");
                 continue;
             }
             assert!(
                 (mean / irradiance - 1.0).abs() < 0.01,
                 "{sky}: {SAMPLES} directions give {mean}; the irradiance is {irradiance}"
+            );
+            assert!(
+                (mixture / irradiance - 1.0).abs() < 0.02,
+                "{sky}: {SAMPLES} directions of the mixture give {mixture}; the irradiance is {irradiance}"
+            );
+            assert!(
+                (stored / irradiance - 1.0).abs() < 0.01,
+                "{sky}: {SAMPLES} stored directions give {stored}; the irradiance is {irradiance}"
             );
             // No single direction carries much more than the mean: the
             // density follows the brightness.
@@ -353,7 +462,15 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
                     (sphere - 1.0).abs() < 0.01,
                     "{sky}: the density sums to {sphere} over the sphere"
                 );
+                assert!(
+                    variance < 0.001,
+                    "{sky}: a sky of one luminance has the variance {variance}"
+                );
             } else {
+                assert!(
+                    (variance / disc_variance - 1.0).abs() < 0.01,
+                    "{sky}: the table holds the variance {variance}; the sky's is {disc_variance}"
+                );
                 assert!(
                     (inside - disc_share).abs() < 0.01,
                     "{sky}: {inside} of the directions lie in the disc; its share of the sky's power is {disc_share}"

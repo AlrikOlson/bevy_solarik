@@ -100,7 +100,7 @@ pub struct SolarikLightingResources {
     pub(super) optical_shading: super::camera_visibility::OpticalShading,
     pub gi_reservoirs_a: Buffer,
     pub(super) world_cache: ViewWorldCache,
-    pub(super) sky_history: super::sky::ViewSkyHistory,
+    pub(super) sky_history: super::sky_history::ViewSkyHistory,
     pub world_cache_b: Buffer,
     pub world_cache_active_cells_count: Buffer,
     pub world_cache_active_cells_dispatch: Buffer,

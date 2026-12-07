@@ -1,7 +1,6 @@
 import bevy_solarik::realtime::history_confidence::{HISTORY_CONFIDENCE, history_confidence};
 import bevy_solarik::realtime::realtime_bindings::light_confidence;
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::{trace_surface_ray, advance_ray_cone};
-@if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::sampling::sample_light_footprint;
 import bevy_solarik::realtime::realtime_bindings::sky_changed;
 @if(UNTEXTURED_TRIANGLES || OPAQUE_TRANSPORT) import bevy_solarik::scene::raytracing_scene_bindings::{constant_absorber, scene_hit_material};
 import bevy_solarik::realtime::opaque_sampling::{shading_pixel, spatial_source};
@@ -24,7 +23,7 @@ import bevy_solarik::realtime::sky_sampling::sample_sky_mixture;
 import bevy_solarik::realtime::gbuffer_utils::{gpixel_resolve, camera_outgoing};
 import bevy_solarik::realtime::gbuffer_utils::pixel_dissimilar;
 import bevy_solarik::realtime::gbuffer_utils::permute_pixel;
-import bevy_solarik::scene::sampling::sample_random_light_transmitted;
+import bevy_solarik::scene::sky_light::{sky_light_share, sample_scene_light};
 import bevy_solarik::scene::sampling::shade_gi_connection;
 import bevy_solarik::scene::sampling::balance_heuristic;
 import bevy_solarik::scene::sampling::isnan;
@@ -199,8 +198,14 @@ fn generate_initial_reservoir(world_position: vec3<f32>, world_normal: vec3<f32>
         reservoir.sample_point_world_position = world_position + ray_direction * SKY_SAMPLE_DISTANCE;
         reservoir.sample_point_world_normal = -ray_direction;
         reservoir.confidence_weight = 1.0;
-        reservoir.radiance = sample_sky(ray_direction);
-        reservoir.unbiased_contribution_weight = direction_sample.inverse_pdf;
+        // Where the sky image is sampled as a light (`scene/sky_light.wesl`),
+        // the light samples of direct light own the sky's light at a camera
+        // pixel, as they own an emitting mesh, and this sample is an endpoint
+        // without radiance.
+        if sky_light_share() == 0.0 {
+            reservoir.radiance = sample_sky(ray_direction);
+            reservoir.unbiased_contribution_weight = direction_sample.inverse_pdf;
+        }
         return reservoir;
     }
 
@@ -267,10 +272,10 @@ fn generate_initial_reservoir(world_position: vec3<f32>, world_normal: vec3<f32>
 }
 @if(NO_WORLD_CACHE) {
 @if(RAY_MATERIAL_FOOTPRINTS) {
-    let direct_lighting = sample_light_footprint(sample_point.world_position, sample_point.world_normal, sample_point.geometric_world_normal, sample_point.ray_cone.x, rng).light;
+    let direct_lighting = sample_scene_light(sample_point.world_position, sample_point.world_normal, sample_point.geometric_world_normal, sample_point.ray_cone.x, rng).light;
 }
 @if(!RAY_MATERIAL_FOOTPRINTS) {
-    let direct_lighting = sample_random_light_transmitted(sample_point.world_position, sample_point.world_normal, sample_point.geometric_world_normal, rng).light;
+    let direct_lighting = sample_scene_light(sample_point.world_position, sample_point.world_normal, sample_point.geometric_world_normal, 0.0, rng).light;
 }
     let light_cosine = dot(direct_lighting.wi, sample_point.world_normal);
     var diffuse_cosine = saturate(light_cosine);

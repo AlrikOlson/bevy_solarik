@@ -10,7 +10,7 @@ use bevy_render::{
         ShaderStages, StorageTextureAccess, TextureFormat,
         binding_types::{texture_storage_2d, uniform_buffer},
     },
-    renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
+    renderer::{RenderContext, RenderDevice, ViewQuery},
     view::{ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms},
 };
 use bevy_utils::default;
@@ -129,8 +129,7 @@ pub fn pathtracer(
     scene_bindings: Res<RaytracingSceneBindings>,
     view_uniforms: Res<ViewUniforms>,
     render_device: Res<RenderDevice>,
-    render_queue: Res<RenderQueue>,
-    mut sky_table: ResMut<SkyTable>,
+    sky_table: Res<SkyTable>,
     mut reports: Query<&mut crate::camera_status::ExtractedCameraStatus>,
     mut reset_stats: Local<(u32, u32)>,
     #[cfg(feature = "graphics_debug")] timestamps: Query<&crate::SolarikPassTimestamps>,
@@ -166,16 +165,8 @@ pub fn pathtracer(
 
     history.reset_pending |= history.fog_revision != scene_bindings.fog_revision;
     history.fog_revision = scene_bindings.fog_revision;
-    // A new estimate starts with a table of the present sky. Without the
-    // table this frame traces nothing.
-    if !sky_table.update(
-        &render_device,
-        &render_queue,
-        &pipeline_cache,
-        &scene_bindings,
-        ctx.command_encoder(),
-        history.reset_pending,
-    ) {
+    // Without a table of the present sky this frame traces nothing.
+    if !sky_table.ready() {
         return;
     }
     let film_layout = pipeline_cache.get_bind_group_layout(film_layout);
@@ -191,7 +182,7 @@ pub fn pathtracer(
                 (2, view_uniforms_binding),
                 (3, sampling),
                 (4, probes.as_entire_binding()),
-                (SkyTable::BINDING, sky_table.buffer().as_entire_binding()),
+                (SkyTable::BINDING, sky_table.view()),
             )),
         ),
         None => render_device.create_bind_group(
@@ -202,7 +193,7 @@ pub fn pathtracer(
                 (1, target),
                 (2, view_uniforms_binding),
                 (3, sampling),
-                (SkyTable::BINDING, sky_table.buffer().as_entire_binding()),
+                (SkyTable::BINDING, sky_table.view()),
             )),
         ),
     };

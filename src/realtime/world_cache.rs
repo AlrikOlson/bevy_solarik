@@ -1,7 +1,8 @@
 //! Stable world-space hash addresses share a per-camera pool of lighting records.
 //! Queries claim records and decay recycles them in a separate dispatch. Completed
 //! GPU counters drive growth without a CPU wait on the frame that reveals geometry.
-use super::{SolarikLighting, prepare::SolarikLightingResources, sky::SkyDistribution};
+use super::{SolarikLighting, prepare::SolarikLightingResources};
+use crate::scene::SkyTable;
 use alloc::sync::Arc;
 use bevy_ecs::{entity::Entity, system::Query};
 use bevy_render::view::ExtractedView;
@@ -76,7 +77,7 @@ pub(super) fn source_for_view<'a>(
     entity: Entity,
     view: &ExtractedView,
     generation: u64,
-    sky: &SkyDistribution,
+    sky: &SkyTable,
 ) -> Option<&'a SolarikLightingResources> {
     cameras
         .iter()

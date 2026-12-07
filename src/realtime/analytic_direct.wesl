@@ -14,6 +14,13 @@ struct DirectSample {
     mesh_pdf: f32,
 }
 
+// The number of lights when every listed light of the scene gets its own
+// shadow ray at each camera pixel: a light list of at most 3 directional,
+// point and spot lights and nothing else. 0 for a scene with an emitting mesh
+// or with more lights, whose listed lights reach a camera pixel through the
+// light tiles and the reservoirs. A sky image that is sampled as a light
+// (`scene/sky_light.wesl`) does not count: its light reaches a camera pixel
+// through the reservoirs in either kind of scene.
 fn analytic_light_count() -> u32 {
     let count = sky_light.local_light_count + sky_light.directional_light_count;
     return select(0u, count, count <= 3u && count == arrayLength(&light_sources));

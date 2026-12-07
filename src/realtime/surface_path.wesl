@@ -1,7 +1,7 @@
 @if(VIEW_LIGHT_PROPOSALS) import bevy_solarik::realtime::presample_light_tiles::sample_view_light;
 @if(VIEW_LIGHT_PROPOSALS) import bevy_solarik::scene::brdf::view_facing_normal;
-@if(!VIEW_LIGHT_PROPOSALS && RAY_MATERIAL_FOOTPRINTS) import bevy_solarik::scene::sampling::sample_light_footprint;
-@if(!VIEW_LIGHT_PROPOSALS && !RAY_MATERIAL_FOOTPRINTS) import bevy_solarik::scene::sampling::sample_random_light_transmitted;
+@if(!VIEW_LIGHT_PROPOSALS) import bevy_solarik::scene::sky_light::sample_scene_light;
+import bevy_solarik::scene::sky_light::{has_light_samples, sky_ray_weight};
 @if((RAY_MATERIAL_FOOTPRINTS)) import bevy_solarik::scene::raytracing_scene_bindings::trace_glass_ray_filtered;
 @if(UNTEXTURED_TRIANGLES || OPAQUE_TRANSPORT) import bevy_solarik::scene::raytracing_scene_bindings::{constant_absorber, constant_emitter_radiance};
 import bevy_solarik::scene::brdf::has_zero_scattering;
@@ -31,7 +31,6 @@ import bevy_solarik::scene::sampling::power_heuristic;
 import bevy_solarik::scene::raytracing_scene_bindings::emitted_radiance;
 import bevy_solarik::scene::raytracing_scene_bindings::trace_glass_ray;
 import bevy_solarik::scene::raytracing_scene_bindings::resolve_ray_hit_full;
-import bevy_solarik::scene::raytracing_scene_bindings::light_sources;
 import bevy_solarik::scene::raytracing_scene_bindings::ResolvedRayHitFull;
 import bevy_solarik::scene::raytracing_scene_bindings::materials;
 import bevy_solarik::scene::raytracing_scene_bindings::material_ids;
@@ -110,7 +109,7 @@ fn scatter_in_medium(initial: ResolvedRayHitFull, initial_wo: vec3f, incident_me
 }
     for (var bounce = 0u; bounce < vertex_count; bounce += 1u) {
         let last = bounce + 1u == vertex_count;
-        if (!first_direct_sampled || bounce != 0u) && has_continuous_scattering(hit.material) && arrayLength(&light_sources) > 0u {
+        if (!first_direct_sampled || bounce != 0u) && has_continuous_scattering(hit.material) && has_light_samples() {
 @if(VIEW_LIGHT_PROPOSALS) {
 @if(RAY_MATERIAL_FOOTPRINTS) { let diameter = hit.ray_cone.x; }
 @if(!RAY_MATERIAL_FOOTPRINTS) { let diameter = 0.0; }
@@ -118,10 +117,10 @@ fn scatter_in_medium(initial: ResolvedRayHitFull, initial_wo: vec3f, incident_me
             let shadow = sample_view_light(hit.world_position, hit.world_normal, hit.geometric_world_normal, diameter, hemisphere, rng);
 }
 @if(!VIEW_LIGHT_PROPOSALS && RAY_MATERIAL_FOOTPRINTS) {
-            let shadow = sample_light_footprint(hit.world_position, hit.world_normal, hit.geometric_world_normal, hit.ray_cone.x, rng);
+            let shadow = sample_scene_light(hit.world_position, hit.world_normal, hit.geometric_world_normal, hit.ray_cone.x, rng);
 }
 @if(!VIEW_LIGHT_PROPOSALS && !RAY_MATERIAL_FOOTPRINTS) {
-            let shadow = sample_random_light_transmitted(hit.world_position, hit.world_normal, hit.geometric_world_normal, rng);
+            let shadow = sample_scene_light(hit.world_position, hit.world_normal, hit.geometric_world_normal, 0.0, rng);
 }
             let light = shadow.light;
             var weight = 1.0;
@@ -177,7 +176,14 @@ fn scatter_in_medium(initial: ResolvedRayHitFull, initial_wo: vec3f, incident_me
             radiance += throughput * analytic_light_radiance_with_sun(origin, wi,
                 select(ray.t, ray_max_distance(), scene_hit_is_miss(ray)), delta, previous_position, medium.xyz, sun_weight);
             if scene_hit_is_miss(ray) {
-                return radiance + throughput * sky_through_segment(medium, origin, wi);
+                // The ray left the scene: it sees the sky. The sky's radiance
+                // takes the weight that emission takes at a hit: 1 on a delta
+                // path, else the power heuristic against the density of the
+                // light samples, which is 0 where the sky is not sampled as
+                // a light.
+                var sky_weight = 1.0;
+                if !delta { sky_weight = sky_ray_weight(path_pdf, wi); }
+                return radiance + throughput * sky_weight * sky_through_segment(medium, origin, wi);
             }
 @if(RAY_MATERIAL_FOOTPRINTS) {
             cone = advance_ray_cone(cone, ray.t);

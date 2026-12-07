@@ -50,7 +50,7 @@ The *light ratio* of a set of lookups is the light that the audited pixels refle
 
 ## Results
 
-Measured on 2026-12-06 on an Apple M5 Max, after 400 frames. Cell values are means over the following 256 frames. Each table states the first of three runs. The rows of `house` in this table, in [Cells and lookups](#cells-and-lookups) and in [Change between frames and after a reset](#change-between-frames-and-after-a-reset) were measured after the reference path tracer began to sample the sky image by its brightness ([The house](#the-house)); the six other scenes have no sky, and their probes did not change.
+Measured on 2026-12-06 on an Apple M5 Max, after 400 frames. Cell values are means over the following 256 frames. Each table states the first of three runs. The rows of `house` in this table, in [Cells and lookups](#cells-and-lookups) and in [Change between frames and after a reset](#change-between-frames-and-after-a-reset) were measured after the realtime renderer began to sample the sky image of `house` as a light ([The house](#the-house)). The six other scenes have no sky image; an audit of that build measures 0.991, 0.900, 0.975, 1.002, 0.961 and 0.951 for their light ratios, within 0.006 of the rows below.
 
 | Scene | Points read | Light ratio of the cells | Stored points / points read | Cells / stored points | Lookups within 10% | Within 25% | Image after 30 frames | After 400 frames |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -60,7 +60,7 @@ Measured on 2026-12-06 on an Apple M5 Max, after 400 frames. Cell values are mea
 | `bathroom` | 60,849 | 0.998 | 0.995 | 1.023 | 36.1% | 72.6% | 0.971 | 0.986 |
 | `bedroom` | 53,905 | 0.967 | 1.006 | 0.958 | 50.6% | 87.7% | 0.950 | 0.966 |
 | `lamp` | 17,921 | 0.950 | 0.996 | 0.954 | 64.0% | 86.8% | 0.999 | 0.991 |
-| `house` | 16,078 | 0.557 | 0.940 | 0.577 | 17.0% | 33.7% | 0.967 | 0.969 |
+| `house` | 16,109 | 0.926 | 0.957 | 0.959 | 49.1% | 76.0% | 0.993 | 0.992 |
 
 - **Light ratio of the cells** is the light ratio of all lookups that return a value.
 - **Stored points / points read** is the same ratio with the path-traced irradiance at the cells' stored points in place of the cells' values.
@@ -68,7 +68,7 @@ Measured on 2026-12-06 on an Apple M5 Max, after 400 frames. Cell values are mea
 - **Lookups within 10%** and **within 25%** are the shares of lookups whose cell value is within that distance of the path-traced irradiance at the point read. Lookups whose path-traced irradiance is below 1% of the scene's mean are left out.
 - **Image** is the mean luminance of 60 realtime frames divided by the mean luminance of the reference image.
 
-Two path-traced measurements of 4,096 paths at one point agree within 10% at 99.8% of the points in `cornell-box`, 55.8% in `veach-ajar`, 52.5% in `veach-bidir`, 71.3% in `bathroom`, 95.7% in `bedroom`, 97.2% in `lamp` and 95.8% in `house`. They agree within 25% at 100.0%, 92.1%, 83.8%, 97.1%, 99.8%, 99.6% and 99.5%. A share of lookups within 10% cannot exceed these numbers. The light ratios are sums over 32,000 to 122,000 lookups and do not have this limit.
+Two path-traced measurements of 4,096 paths at one point agree within 10% at 99.8% of the points in `cornell-box`, 55.8% in `veach-ajar`, 52.5% in `veach-bidir`, 71.3% in `bathroom`, 95.7% in `bedroom`, 97.2% in `lamp` and 95.6% in `house`. They agree within 25% at 100.0%, 92.1%, 83.8%, 97.1%, 99.8%, 99.6% and 99.4%. A share of lookups within 10% cannot exceed these numbers. The light ratios are sums over 32,000 to 122,000 lookups and do not have this limit.
 
 ### Before and after the stored-point rule
 
@@ -108,7 +108,7 @@ Until 2026-12-06 a new cell stored the moved point of the lookup that created it
 | `bathroom` | 16,300 | 16,090 | 32 | 0.5% | 12.1% | 0.3% | 16.2% |
 | `bedroom` | 53,996 | 40,000 of 52,807 | 32 | 1.2% | 10.6% | 0.5% | 21.0% |
 | `lamp` | 66,848 | 40,000 of 64,626 | 26 | 0.0% | 5.8% | 2.2% | 7.9% |
-| `house` | 50,065 | 40,000 of 46,738 | 20 | 0.0% | 29.0% | 2.5% | 38.4% |
+| `house` | 52,333 | 40,000 of 49,325 | 25 | 0.0% | 27.7% | 2.0% | 37.9% |
 
 - A stored point is **off the surface** when none of 8 rays finds its surface. Ray k (k = 1 to 8) starts k × 1.25 mm in front of the stored point and runs against the stored normal. It finds the surface when it meets, within k × 1.25 mm + 1 cm, a surface whose normal is within 25° of the stored normal. One ray is not enough on a surface with partial coverage: a single ray passes through the curtain of `bedroom`, whose material covers 53.1% of its surface, with a probability of 46.9%.
 - A cell is **hidden** from a point when geometry lies on the straight line between the point and the cell's stored point.
@@ -128,9 +128,9 @@ No lookup waited for a record. At most 9 lookups per frame found all 3 slots of 
 | `bathroom` | 0.239 | 0.440 | 2.3% | 3 | 97.5% |
 | `bedroom` | 0.128 | 0.239 | 0.4% | 0 | 96.4% |
 | `lamp` | 0.161 | 0.351 | 0.9% | 0 | 100.8% |
-| `house` | 0.214 | 0.583 | 8.9% | 135 | 120.4% |
+| `house` | 0.162 | 0.345 | 2.5% | 0 | 99.9% |
 
-The first three columns weigh each cell by the number of lookups that read it. In three runs the image stays within 5% from frame 0, 159 to 161, 32 to 35, 3 to 4, 0, 0 and 135 to 272. Before the stored-point rule the medians of the first column were 0.081, 0.228, 0.379, 0.263, 0.178, 0.196 and 0.248, the 90th percentiles 0.234, 0.365, 0.650, 0.445, 0.302, 0.631 and 0.613, and the frames 0, 151, 3, 11, 24, 2 and 60. The cells of `veach-bidir` change more between frames than before: the 90th percentile rose from 0.650 to 0.811. A test build that never moves a stored point (rule 2 of [cause 1](#1-a-cell-stored-a-point-that-was-off-the-surface-removed)) measures 0.779, so the moving point accounts for 0.03 of that rise. In `house` the image is brighter than its final level in the first frames after a reset: frame 10 has 105.9% to 106.9% and frame 30 has 120.4% to 124.5% in three runs. While the sun of the sky image was stored as 65,504, the same frames had 102.7% to 103.6% and 111.6% to 112.5%, and before the stored-point rule 99.4% and 100.4%. The test build of rule 2 had 103.9% at frame 30. The cause is not measured. In every scene the first frame after every emitter is set to zero has 0.0% of the lit brightness: the cache discards its values when the view's direct light falls by 50% or more ([temporal response](temporal-response.md)).
+The first three columns weigh each cell by the number of lookups that read it. In three runs the image stays within 5% from frame 0, 159 to 161, 32 to 35, 3 to 4, 0, 0 and 0. Before the stored-point rule the medians of the first column were 0.081, 0.228, 0.379, 0.263, 0.178, 0.196 and 0.248, the 90th percentiles 0.234, 0.365, 0.650, 0.445, 0.302, 0.631 and 0.613, and the frames 0, 151, 3, 11, 24, 2 and 60. The cells of `veach-bidir` change more between frames than before: the 90th percentile rose from 0.650 to 0.811. A test build that never moves a stored point (rule 2 of [cause 1](#1-a-cell-stored-a-point-that-was-off-the-surface-removed)) measures 0.779, so the moving point accounts for 0.03 of that rise. In `house`, frame 0 after a reset has 100.3% to 100.5% of the final brightness, frame 10 has 99.6% and frame 30 has 99.9% in three runs. Before the sky image of `house` became a light, the image was brighter than its final level in the first frames after a reset: frame 30 had 120.4% to 124.5% and the image stayed within 5% only from frame 135 to 272. The cells then held rare samples of the sun, each up to π × 174,123 = 547,023 ([The house](#the-house)). In every scene the first frame after every emitter is set to zero has 0.0% of the lit brightness: the cache discards its values when the view's direct light falls by 50% or more ([temporal response](temporal-response.md)).
 
 ## Causes of the differences
 
@@ -146,7 +146,7 @@ Four test builds changed one rule each. A test build is a temporary change of on
 | `bathroom` | 0.945 | 0.980 | 1.009 | 1.015 | not run | 0.996 to 0.998 |
 | `bedroom` | 1.017 | 0.963 | 0.957 | 0.998 | not run | 0.960 to 0.967 |
 | `lamp` | 0.792 | 0.937 | 0.975 | 0.975 | 0.971 | 0.949 to 0.951 |
-| `house` | 0.654 | 0.648 | 0.909 | not run | not run | 0.676 to 1.129 |
+| `house` | 0.654 | 0.648 | 0.909 | not run | not run | 0.676 to 1.129; 0.926 to 0.931 since its sky image is a light |
 
 - **A:** a new cell stores the surface point that the lookup asked about, in place of the moved point.
 - **B:** an update ray that reads a cell without a value traces a path of up to 4 surface interactions, in place of adding zero.
@@ -198,7 +198,7 @@ The second limit of the history is 32 − 31 × r^(1/8). r is the running mean o
 
 On top of A, B and C, test build D moved `veach-ajar` from 0.949 to 0.975, and the ratio along the room was 0.968 to 0.985 in all 8 slabs. `lamp` stayed at 0.971 to 0.975. `veach-ajar` is lit through the gap of a door.
 
-The first limit of the history is 16 updates in `cornell-box`, `veach-ajar`, `veach-bidir` and `bathroom`, 13.7 in `house`, 12.1 in `bedroom` and 9.9 in `lamp`. A cell with a shorter history changes more between frames.
+The first limit of the history is 16 updates in `cornell-box`, `veach-ajar`, `veach-bidir` and `bathroom`, 13.0 in `house`, 12.1 in `bedroom` and 9.9 in `lamp`. A cell with a shorter history changes more between frames.
 
 ### 5. Light that passes through solid glass
 
@@ -212,7 +212,7 @@ With the stored-point rule the light ratio of the cells is 0.990 to 0.992 in `co
 
 **Points that update rays offer.** The lookups that a cell's update makes offer their points like the lookups of pixels. An update ray reaches surface points that the pixels' rays reach less often. On the floor of `cornell-box`, the cells of the finest level that are 0.45 m or more from a wall, with 4 or more points read inside them, hold 0.954 to 0.962 of the mean path-traced irradiance of those points, in three runs; the two boxes of the scene cast their shadows there. The cells nearer to a wall hold 0.987 to 1.001. A test build in which update rays offer no point gives 0.995 to 0.999 in these groups and a light ratio of 0.993 for the scene. Its absolute error is 0.001 to 0.006 lower in the four scenes measured (`cornell-box`, `veach-ajar`, `bathroom`, `bedroom`), where two runs of the kept rule differ by up to 0.003. The test build is not part of the renderer: a cell that only update rays reach would keep the point of the lookup that created it, also after the geometry at that point has moved. The share of the offers that updates supply depends on the film. In each frame `cornell-box` has 2,015 update rays and at most 16,384 rays of pixels (512 x 512 pixels, of which one in 16 traces its own ray), `bathroom` has 16,090 and at most 262,144, and `bedroom` has 40,000 and at most 230,400.
 
-**Hidden cells.** 0.3% to 29.0% of the lookups read a cell whose stored point is hidden from the point read: 12.1% in `bathroom`, 10.6% in `bedroom` and 29.0% in `house`. In `bathroom` the points that these 12.1% of the lookups read receive 57% to 58% of the path-traced light of all points read.
+**Hidden cells.** 0.3% to 27.7% of the lookups read a cell whose stored point is hidden from the point read: 12.1% in `bathroom`, 10.6% in `bedroom` and 27.7% in `house`. In `house` these lookups read cells that hold 0.844 of the path-traced light at the points read, and the other lookups read cells that hold 0.951. In `bathroom` the points that these 12.1% of the lookups read receive 57% to 58% of the path-traced light of all points read.
 
 **Measured on the renderer before the rule.** With A, B, C and D the light ratio was 0.975 in `veach-ajar` and 0.971 in `lamp`. With A, B and C it was 0.965 in `veach-bidir`, 1.015 in `bathroom` and 0.998 in `bedroom`, and with A and B it was 1.011 in `cornell-box`. In `lamp` with A and B, the cells whose 8 update rays read no hidden cell and no cell without a value held 0.996 of the path-traced irradiance (75.0% of the lookups); the cells with one update ray that reads a hidden cell held 0.738 and those with two held 0.611.
 
@@ -267,29 +267,27 @@ The rectangle's lookups return 1.088 to 1.105 times the path-traced light, where
 
 ## The house
 
-`house` is lit by a sky image that contains the sun, 12.9° above the horizon. The 7 brightest pixels of the image carry 49.7% of the irradiance on a horizontal surface.
+`house` is lit by a sky image that contains the sun, 12.9° above the horizon. The 7 brightest pixels of the image carry 49.7% of the irradiance on a horizontal surface, and the scene has no other light.
 
-The reference path tracer and its irradiance probes sample the sky image by its brightness, and the importer keeps the sun's radiance of 174,123 ([Sample the sky in the reference path tracer](sky-sampling.md#sample-the-sky-in-the-reference-path-tracer)). Two probe measurements of 4,096 paths at one point agree within 25% at 99.4% to 99.5% of the points of `house`. Three runs against this reference:
+Since 2026-12-06 the realtime renderer samples such a sky image as a light ([A sky with concentrated light is a light](sky-sampling.md#a-sky-with-concentrated-light-is-a-light)). A cache update resamples 32 light proposals, which are sky directions drawn by the image's brightness, and traces one shadow ray to the selected one. Its cosine-distributed ray still adds the sky's radiance when it leaves the scene, and the two share the sky's light by the power heuristic: a proposal's weight is near 1 for a direction of the sun and near 0 for the rest of the sky, and the cosine ray's weight is the complement. Three runs before and three runs after that change, each against the reference path tracer, which samples the sky image by its brightness:
 
-| Measurement | Run 1 | Run 2 | Run 3 |
-|---|---:|---:|---:|
-| Light ratio of the cells after 400 frames | 0.557 | 1.087 | 1.072 |
-| Stored points / points read | 0.940 | 0.938 | 0.944 |
-| Lookups within 10% | 17.0% | 16.8% | 16.8% |
-| Lookups within 25% | 33.7% | 33.2% | 34.3% |
-| Image / reference after 30 and after 400 frames | 0.967 and 0.969 | 0.997 and 0.976 | 0.969 and 0.980 |
-| Gable wall of the right wing, columns 440 to 500, rows 150 to 230 | 1.203 and 1.666 | 0.992 and 1.959 | 1.100 and 1.840 |
-| Ground-floor wall and window panes behind the porch, columns 340 to 440, rows 270 to 310 | 0.586 and 0.622 | 0.561 and 0.630 | 0.611 and 1.811 |
-| Brightness 30 frames after a reset | 120.4% | 123.0% | 124.5% |
-| Frame after a reset from which the image stays within 5% of its final brightness | 135 | 135 | 272 |
+| Measurement | Before: run 1 | Run 2 | Run 3 | After: run 1 | Run 2 | Run 3 |
+|---|---:|---:|---:|---:|---:|---:|
+| Light ratio of the cells after 400 frames | 0.557 | 1.087 | 1.072 | 0.926 | 0.927 | 0.931 |
+| Stored points / points read | 0.940 | 0.938 | 0.944 | 0.957 | 0.960 | 0.964 |
+| Lookups within 10% | 17.0% | 16.8% | 16.8% | 49.1% | 49.0% | 49.3% |
+| Lookups within 25% | 33.7% | 33.2% | 34.3% | 76.0% | 75.6% | 75.7% |
+| Image / reference after 30 and after 400 frames | 0.967 and 0.969 | 0.997 and 0.976 | 0.969 and 0.980 | 0.993 and 0.992 | 0.993 and 0.992 | 0.993 and 0.992 |
+| Gable wall of the right wing, columns 440 to 500, rows 150 to 230 | 1.203 and 1.666 | 0.992 and 1.959 | 1.100 and 1.840 | 0.958 and 0.960 | 0.957 and 0.961 | 0.953 and 0.961 |
+| Ground-floor wall and window panes behind the porch, columns 340 to 440, rows 270 to 310 | 0.586 and 0.622 | 0.561 and 0.630 | 0.611 and 1.811 | 0.917 and 0.920 | 0.918 and 0.921 | 0.922 and 0.917 |
+| Brightness 30 frames after a reset | 120.4% | 123.0% | 124.5% | 99.9% | 99.9% | 99.9% |
+| Frame after a reset from which the image stays within 5% of its final brightness | 135 | 135 | 272 | 0 | 0 | 0 |
 
-**The cells lack the sunlight.** A cache update reaches the sun only when its one cosine-distributed ray points at it. The sun pixels cover 6.42 × 10⁻⁵ sr, so a ray from a surface that faces the sun points at them with a probability of 1 in 48,900. In run 1 after 400 frames, 81.8% of the lookups read a cell whose standard deviation over 256 frames is below 0.4 of its mean, and these cells hold 0.43 to 0.56 of the path-traced irradiance at their stored points. The other 18.2% read a cell with a larger standard deviation, and these cells hold 1.11 times it. The scene's light ratio depends on the few cells that hold a sun sample when the cache is copied: it is 0.557 in run 1 and 1.07 to 1.09 in runs 2 and 3.
+**Before: the cells lacked the sunlight.** A cache update reached the sun only when its one cosine-distributed ray pointed at it. The sun pixels cover 6.42 × 10⁻⁵ sr, so a ray from a surface that faces the sun pointed at them with a probability of 1 in 48,900, and such an update took a sample of up to π × 174,123 = 547,023. In run 1, 81.8% of the lookups read a cell that held 0.43 to 0.56 of the path-traced irradiance at its stored point, and the scene's light ratio depended on the few cells that held a sun sample when the cache was copied. The gable wall showed bright patches and was 1.67 to 1.96 times the reference after 400 frames. Of the 64 tiles of the [survey](benchmark-scenes.md#survey-of-all-scenes) image, 36 to 37 were within 10% of the reference.
 
-**The image.** The whole image is 0.967 to 0.997 of the reference; 48.6% of its pixels show the sky, which both renderers read from the same image. The reference shows the gable wall of the right wing evenly lit; the realtime image shows it with bright patches and single black pixels, and the rectangle is 1.67 to 1.96 times the reference after 400 frames. The ground-floor wall behind the porch is 0.56 to 0.63 of the reference in five of six measurements and 1.81 in one. Of the 64 tiles of the [survey](benchmark-scenes.md#survey-of-all-scenes) image, 36 to 37 are within 10% of the reference.
+**After.** The three runs agree within 0.005 of the light ratio. The cells' values change less between frames: the standard deviation of a cell's value over 256 frames is 0.162 of its mean at the median (0.214 before), and 2.5% of the lookups read a cell whose largest value is above 4 times its mean (8.9% before). Of the 64 tiles of the survey image, 62 to 63 are within 10% of the reference, and no tile is more than 20% from it.
 
-**Measured against the earlier reference.** Until the change above, the reference path tracer reached the sun only through cosine-distributed rays, and the sun was stored as 65,504. The reference image of the gable rectangle then had a mean of 0.406, a median of 0.197 and a largest pixel of 64.4, and two probe measurements at one point differed by more than 25% at 10.1% of the points. Against that reference, the gable rectangle was 0.62 of it after 30 frames and 1.40 to 1.44 after 400 frames before the stored-point rule, and 0.85 to 0.92 and 1.22 to 1.25 with the rule; the light ratio of the cells was 0.654 to 1.970 before the rule and 0.676 to 1.129 with it.
-
-**Rare bright updates.** A cache update traces one cosine-distributed ray, and a ray that leaves the scene adds π times the sky's radiance: up to π × 174,123 = 547,023 for a ray that points at the sun. The following counts were measured while the sun was stored as 65,504, when one update could take a sample of up to 205,787 for a ground cell whose irradiance without the sun is about 1.2. In the copy of the cache after 30 frames, 6 to 15 of the 10,300 to 10,900 cells that the audited pixels read hold a value above 20: 13 in a run of the renderer before the stored-point rule, 10 in a run of the test build of rule 2, and 7, 6 and 15 in three runs of the renderer with the rule. The largest value is 9,509 before the rule, 5,994 with rule 2, and 5,432, 487 and 6,493 with the rule. In four of the five runs the brightest cell is the same cell of the ground in front of the house: an update takes the direction of its ray from the cell's slot in the table and the frame number, so a cell receives the same direction in the same frame of every run. After 400 frames, 6 cells hold a value above 20 before the rule and 7 to 8 with it, and the largest value is 16,435 before the rule and 1,981 to 4,334 with it. The realtime image then holds pixels with a mean above 10. Counted over 15 [survey](benchmark-scenes.md#survey-of-all-scenes) runs of `house` (three each with 0, 30, 60, 120 and 240 settle frames), 786 pixels have such a mean with the stored-point rule and 451 before it. With 30 settle frames, 2 of 6 runs with the rule hold 106 and 108 such pixels, with means up to 85, in blocks on the upper-floor wall beside the small window next to the bay window. A third run holds 56 such pixels, with means up to 24, on the gable of the right wing. None of 6 runs before the rule holds a pixel above 18. With 120 and 240 settle frames the largest pixel is 16 to 42 with the rule and 24 to 56 before it. The reference image of that time held 272 pixels above 10, as isolated pixels of up to 66; the present one holds none above 3.4. How one bright cell becomes a block of pixels is not measured: the indirect-light pass keeps a pixel's sample over frames and shares it with neighbouring pixels.
+**What remains.** The cells hold 0.926 to 0.931 of the path-traced light at the points read. The path-traced irradiance at the cells' stored points is 0.957 to 0.964 of that at the points read: 27.7% of the lookups read a cell whose stored point is hidden from the point read, and these cells hold 0.844 of the light at the points read, where the cells with a visible stored point hold 0.951 ([What remains](#what-remains)). The cells of 0.6 m edge, which 83.5% of the lookups read, hold 0.907; the cells of 0.3 m edge hold 0.983.
 
 ## Limits of the audit
 

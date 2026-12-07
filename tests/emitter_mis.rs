@@ -48,7 +48,16 @@ fn emitter_mis_gpu() {
             .find("struct LightContributionNoPdf {")
             .expect("types end");
         let mut source = sampling[types_start..types_end].to_owned();
+        // The kinds of a light sample, as the production shader numbers them.
+        for line in sampling
+            .lines()
+            .filter(|line| line.starts_with("const LIGHT_SAMPLE_"))
+        {
+            source.push_str(line);
+            source.push('\n');
+        }
         for name in [
+            "light_sample_is_direction",
             "power_heuristic",
             "balance_heuristic",
             "area_to_solid_angle_pdf",

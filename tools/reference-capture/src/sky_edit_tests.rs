@@ -10,7 +10,10 @@ use bevy::{
         },
     },
 };
-use bevy_solarik::{realtime::graphics_debug, scene::SolarikSkyLight};
+use bevy_solarik::{
+    realtime::graphics_debug,
+    scene::{SolarikSkyLight, graphics_debug as scene_debug},
+};
 use std::path::{Path, PathBuf};
 
 const WARM: [u8; 3] = [200, 58, 18];
@@ -150,7 +153,7 @@ impl Observation {
             }
         }
         if let [a, b] = self.views.as_slice() {
-            assert_eq!(a.buffer, b.buffer, "one distribution per scene");
+            assert_eq!(a.buffer, b.buffer, "one sky table per scene");
             assert_ne!(a.history, b.history, "one reconstruction per camera");
         }
     }
@@ -167,15 +170,24 @@ fn sample(
         .render_entity(run.camera)
         .ok_or("camera lacks render entity")?;
     let world = renderer.app.sub_app(RenderApp).world();
-    let (buffer, counter) =
-        graphics_debug::sky_distribution(world).ok_or("scene lacks sky distribution")?;
-    let revision = u32::from_le_bytes(renderer.buffer_bytes(counter, 4, 4)?.try_into().unwrap());
-    let rows = renderer.buffer_bytes(buffer, 6 * 128 * 128 * 4, 6 * 128 * 4)?;
-    let ends: Vec<_> = rows
-        .as_chunks::<{ 128 * 4 }>()
-        .0
-        .iter()
-        .map(|face| f32::from_le_bytes(face[127 * 4..].try_into().unwrap()))
+    let table = scene_debug::sky_table(world).ok_or("scene lacks a sky table")?;
+    let buffer = table.table;
+    let revision = u32::from_le_bytes(
+        renderer
+            .buffer_bytes(table.changes, 4, 4)?
+            .try_into()
+            .unwrap(),
+    );
+    // The table's texture is `side` texels wide. After one row per row of
+    // cells, 6 rows hold for each row of cells the sum of all cells up to and
+    // including that row; the last texel of each of these rows ends a face.
+    let side = table.side as usize;
+    let texels = read_rows(&renderer.device, &renderer.queue, buffer, 4)?;
+    let ends: Vec<_> = (0..6)
+        .map(|face| {
+            let at = 4 * ((6 * side + face) * side + side - 1);
+            f32::from_le_bytes(texels[at..at + 4].try_into().unwrap())
+        })
         .collect();
     let total = ends[5];
     let mut previous = 0.0;
@@ -339,7 +351,7 @@ fn two_cameras_observe_live_environment_edits() -> Result<()> {
         renderer
             .app
             .sub_app_mut(RenderApp)
-            .insert_resource(graphics_debug::SkyPassTimer::new(timer.queries.clone()));
+            .insert_resource(scene_debug::SkyPassTimer::new(timer.queries.clone()));
     }
     let mut second = None;
     let mut frames = Vec::new();
@@ -430,7 +442,7 @@ fn two_cameras_observe_live_environment_edits() -> Result<()> {
                 for d in &batch.diagnostics {
                     let name = d.path.as_str();
                     if name.contains("solarik_lighting/") && name.ends_with("elapsed_gpu")
-                        || name.contains("sky_distribution")
+                        || name.contains("sky_table")
                     {
                         stages.push(json!([batch.source_render_frame, name, d.value]));
                     }
@@ -444,7 +456,7 @@ fn two_cameras_observe_live_environment_edits() -> Result<()> {
         let gpu_frame = render.resource::<bevy::diagnostic::FrameCount>().0;
         let sky_ms = if let Some(timer) = &timer
             && render
-                .resource::<graphics_debug::SkyPassTimer>()
+                .resource::<scene_debug::SkyPassTimer>()
                 .recorded(gpu_frame)
         {
             timer.milliseconds(&renderer.device, &renderer.queue)?

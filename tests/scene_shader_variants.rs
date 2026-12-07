@@ -8,6 +8,8 @@ fn scene_consumers_compose_across_production_feature_variants() {
     let mut graph = shader_graph::Graph::load();
     let consumers = [
         "scene::sampling",
+        "scene::sky_table_build",
+        "scene::sky_table_update",
         "realtime::primary_foliage",
         "realtime::primary_glass",
         "realtime::restir_gi",

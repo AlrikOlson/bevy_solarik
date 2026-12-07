@@ -21,6 +21,8 @@ import bevy_solarik::scene::sampling::trace_shadow_transmission_impl;
 import bevy_solarik::scene::raytracing_scene_bindings::trace_ray;
 import bevy_solarik::scene::raytracing_scene_bindings::resolve_ray_hit_full;
 import bevy_solarik::scene::raytracing_scene_bindings::sample_sky;
+import bevy_solarik::scene::sky_light::{sky_ray_weight, sky_sample_weight};
+import bevy_solarik::scene::sampling::LIGHT_SAMPLE_SKY;
 import bevy_solarik::scene::raytracing_scene_bindings::RAY_T_MIN;
 import bevy_solarik::scene::raytracing_scene_bindings::ray_max_distance;
 import bevy_solarik::realtime::world_cache_priority::selected_world_cache_cell_count;
@@ -87,7 +89,11 @@ fn sample_gi(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(global_inv
     if scene_hit_is_miss(ray) {
         // Escaped to the sky: cosine sampling turns radiance into irradiance
         // with a factor of pi, the same units the cached direct light is in.
-        incoming = PI * sample_sky(ray_direction);
+        // Where the sky image is sampled as a light (`sky_light.wesl`), this
+        // ray shares the sky's light with the sky samples of `sample_di` by
+        // the power heuristic; elsewhere the weight is 1.
+        incoming = PI * sample_sky(ray_direction)
+            * sky_ray_weight(dot(geometry_data.world_normal, ray_direction) / PI, ray_direction);
     } else if ray.t <= WORLD_CACHE_MAX_GI_RAY_DISTANCE {
 @if(RAY_MATERIAL_FOOTPRINTS) {
         let cone = advance_ray_cone(receiver_cone, ray.t);
@@ -198,7 +204,12 @@ fn sample_random_light_ris(world_position: vec3<f32>, world_normal: vec3<f32>, w
         let resolved_light_sample = resolved_light_proposal(tile_sample);
         let light_contribution = calculate_resolved_light_contribution(resolved_light_sample, world_position, world_normal);
 
-        let contribution = light_contribution.radiance * saturate(dot(light_contribution.wi, world_normal));
+        var contribution = light_contribution.radiance * saturate(dot(light_contribution.wi, world_normal));
+        // A sample of the sky image takes the weight that complements the
+        // cosine ray of `sample_gi`.
+        if resolved_light_sample.world_position.w == LIGHT_SAMPLE_SKY {
+            contribution *= sky_sample_weight(light_contribution.solid_angle_pdf, dot(light_contribution.wi, world_normal));
+        }
         let target_function = luminance(contribution);
         let resampling_weight = mis_weight * (target_function * light_contribution.inverse_pdf);
 

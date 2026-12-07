@@ -32,3 +32,52 @@ pub struct PoseBuildStats {
     /// Bytes uploaded to the shared raster and ray vertex range.
     pub uploaded_bytes: u64,
 }
+
+/// The sampling table of the scene's sky image.
+pub struct SkyTableSnapshot<'a> {
+    /// One 32-bit float per texel, `side` texels wide, with the rows that
+    /// `sky_table.wesl` lists.
+    pub table: &'a bevy_render::render_resource::Texture,
+    /// Cells per edge of a cube face.
+    pub side: u32,
+    /// Two words; the second is the number of frames in which the table was built.
+    pub changes: &'a Buffer,
+}
+
+/// The scene's sky sampling table, when the ray tracing scene exists.
+pub fn sky_table(world: &bevy_ecs::world::World) -> Option<SkyTableSnapshot<'_>> {
+    let table = world.get_resource::<super::SkyTable>()?;
+    Some(SkyTableSnapshot {
+        table: table.texture(),
+        side: table.side(),
+        changes: table.changes(),
+    })
+}
+
+/// Opt-in GPU timestamp pair for the pass that compares the sky image's
+/// texels and builds the sampling table.
+#[derive(bevy_ecs::resource::Resource)]
+pub struct SkyPassTimer {
+    queries: crate::SolarikPassTimestamps,
+    frame: core::sync::atomic::AtomicU64,
+}
+
+impl SkyPassTimer {
+    pub fn new(queries: wgpu::QuerySet) -> Self {
+        Self {
+            queries: crate::SolarikPassTimestamps(queries),
+            frame: u64::MAX.into(),
+        }
+    }
+
+    /// The pass ran in render frame `frame`.
+    pub fn recorded(&self, frame: u32) -> bool {
+        self.frame.load(core::sync::atomic::Ordering::Relaxed) == u64::from(frame)
+    }
+
+    pub(super) fn begin(&self, frame: u32) -> wgpu::ComputePassTimestampWrites<'_> {
+        self.frame
+            .store(u64::from(frame), core::sync::atomic::Ordering::Relaxed);
+        self.queries.writes()
+    }
+}

@@ -12,7 +12,7 @@ mod light_change;
 mod node;
 mod pass_bindings;
 mod prepare;
-mod sky;
+mod sky_history;
 mod subsurface_history;
 mod world_cache;
 pub(crate) use world_cache::{WORLD_CACHE_BYTES, WORLD_CACHE_SIZE};
@@ -110,7 +110,6 @@ impl Plugin for SolarikLightingPlugin {
         embedded_asset!(app, "restir_di.wesl");
         embedded_asset!(app, "restir_gi.wesl");
         load_shader_library!(app, "sky_sampling.wesl");
-        embedded_asset!(app, "sky_update.wesl");
         load_shader_library!(app, "mirror_motion.wesl");
         embedded_asset!(app, "mirror_visibility.wesl");
         load_shader_library!(app, "specular_gi.wesl");
@@ -181,8 +180,7 @@ impl Plugin for SolarikLightingPlugin {
             .add_systems(RenderStartup, init_solari_lighting_pipelines)
             .add_systems(
                 bevy_render::renderer::RenderGraph,
-                (sky::update, caustics::update)
-                    .in_set(bevy_render::renderer::RenderGraphSystems::Begin),
+                caustics::update.in_set(bevy_render::renderer::RenderGraphSystems::Begin),
             )
             .add_systems(ExtractSchedule, extract_solari_lighting)
             .add_systems(

@@ -13,7 +13,17 @@
 //! Case 1 is a broad light: a cap of 25 degrees half-angle and radiance 2 on
 //! a background of radiance 0.25. Cosine-distributed rays alone measure its
 //! irradiance with little noise.
-use super::{cubemap, shadow_edge};
+//!
+//! Case 2 has the size of the sun: a disc of 0.26 degrees half-angle and
+//! radiance 60,000 on a black background, in the direction of case 0. The
+//! image has 512 texels per face edge, and the disc covers 9 of them. A
+//! cosine-distributed ray from a floor point meets it with a probability of
+//! 0.0015%.
+//!
+//! Case 3 is case 0 with a point light of 9 lumens 0.25 m above the floor,
+//! below the plate and outside the camera's view. The sky image and the lamp
+//! then share the light samples of the realtime renderer.
+use super::{SceneObject, cubemap, shadow_edge};
 use crate::Result;
 use bevy::{math::DVec3, prelude::*};
 
@@ -29,9 +39,16 @@ pub struct Case {
     pub background: f32,
     /// Texels per edge of a face of the cube image.
     pub face: u32,
+    /// Vertical field of view of the camera, in degrees.
+    pub camera_fov_degrees: f32,
+    /// Luminous flux of a point light at `LAMP`, in lumens; 0 for no lamp.
+    pub lamp_lumens: f32,
 }
 
-pub const CASES: [Case; 2] = [
+/// Position of the point light of the cases that have one.
+pub const LAMP: Vec3 = Vec3::new(-0.6, 0.25, 0.3);
+
+pub const CASES: [Case; 4] = [
     Case {
         name: "sky-disc-small",
         direction: Vec3::new(1.0, 1.0, 0.12),
@@ -39,6 +56,8 @@ pub const CASES: [Case; 2] = [
         radiance: 4000.0,
         background: 0.0,
         face: 256,
+        camera_fov_degrees: 20.0,
+        lamp_lumens: 0.0,
     },
     Case {
         name: "sky-disc-broad",
@@ -47,6 +66,28 @@ pub const CASES: [Case; 2] = [
         radiance: 2.0,
         background: 0.25,
         face: 256,
+        camera_fov_degrees: 60.0,
+        lamp_lumens: 0.0,
+    },
+    Case {
+        name: "sky-disc-sun",
+        direction: Vec3::new(1.0, 1.0, 0.12),
+        half_angle_degrees: 0.26,
+        radiance: 60_000.0,
+        background: 0.0,
+        face: 512,
+        camera_fov_degrees: 8.0,
+        lamp_lumens: 0.0,
+    },
+    Case {
+        name: "sky-disc-lamp",
+        direction: Vec3::new(1.0, 1.0, 0.12),
+        half_angle_degrees: 1.5,
+        radiance: 4000.0,
+        background: 0.0,
+        face: 256,
+        camera_fov_degrees: 20.0,
+        lamp_lumens: 9.0,
     },
 ];
 
@@ -105,8 +146,31 @@ impl Case {
     }
 }
 
-pub fn camera(_case: usize) -> (Vec3, Vec3, f32) {
-    (Vec3::new(0.0, 0.9, 3.0), Vec3::new(0.0, 0.2, 0.0), 40.0)
+/// Height of the camera above the floor, in metres. The camera is below the
+/// plate and looks straight down.
+pub const CAMERA_HEIGHT_M: f32 = 0.45;
+
+impl Case {
+    /// The x coordinate, in metres, of the floor point that the plate's edge
+    /// hides from the disc's centre. The plate's edge runs along z at x = 0, so
+    /// the shadow of the disc's centre ends on the line of this x. Light
+    /// reaches the floor at larger x and the plate shadows smaller x.
+    pub fn shadow_edge_x(&self) -> f32 {
+        -shadow_edge::PLATE_HEIGHT_M * self.direction.x / self.direction.y
+    }
+}
+
+/// A camera `CAMERA_HEIGHT_M` above the floor point where the shadow of the
+/// disc's centre ends. Image columns follow world x: the shadowed floor is on
+/// the left and the lit floor on the right.
+pub fn camera(case: usize) -> (Vec3, Vec3, f32) {
+    let x = CASES[case].shadow_edge_x();
+    // The small z offset keeps the up vector of `looking_at` off the view axis.
+    (
+        Vec3::new(x, CAMERA_HEIGHT_M, 1.0e-4),
+        Vec3::new(x, 0.0, 0.0),
+        CASES[case].camera_fov_degrees,
+    )
 }
 
 pub fn setup(world: &mut World, case: usize) -> Result<()> {
@@ -121,5 +185,17 @@ pub fn setup(world: &mut World, case: usize) -> Result<()> {
         image: Some(sky),
         intensity: 1.0,
     });
+    if case.lamp_lumens > 0.0 {
+        world.spawn((
+            SceneObject,
+            PointLight {
+                intensity: case.lamp_lumens,
+                radius: 0.02,
+                range: 10.0,
+                ..default()
+            },
+            Transform::from_translation(LAMP),
+        ));
+    }
     Ok(())
 }

@@ -1,7 +1,3 @@
-const LIGHT_SAMPLE_DIRECTIONAL: f32 = 0.0;
-const LIGHT_SAMPLE_EMISSIVE_MESH: f32 = 1.0;
-const LIGHT_SAMPLE_LOCAL: f32 = 2.0;
-const LIGHT_SAMPLE_TWO_SIDED_MESH: f32 = 3.0;
 struct ResolvedMaterial { double_sided: bool }
 struct ResolvedRayHitFull {
     world_position: vec3f, triangle_world_normal: vec3f,
