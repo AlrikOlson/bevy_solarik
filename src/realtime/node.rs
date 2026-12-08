@@ -120,6 +120,70 @@ pub struct SolarikLightingPipelines {
     view_pipelines: ViewPipelineVariants,
 }
 
+impl SolarikLightingPipelines {
+    /// Queues every pipeline the lighting passes can use for this scene and
+    /// view. The passes check readiness stage by stage and stop at the first
+    /// pipeline that is not ready, so without this each pipeline would be
+    /// queued only after the one before it had compiled, and they would
+    /// compile one at a time. Queuing a pipeline again does nothing.
+    fn request(
+        &self,
+        cache: &PipelineCache,
+        scene: &RaytracingSceneBindings,
+        mode: ViewLightingMode,
+        filtering: bool,
+    ) {
+        let variant = scene.shader_variant();
+        let view = self.view_pipelines.for_view(mode);
+        view.base_ids(cache, variant);
+        if !scene.glass_entities.is_empty() {
+            view.glass.select(variant).id(cache);
+        }
+        if scene.has_foliage || scene.has_canopy {
+            view.foliage.id(cache);
+        }
+        for pipelines in [
+            &self.sample_di_for_world_cache_pipeline,
+            &self.sample_gi_for_world_cache_pipeline,
+            &self.di_initial_and_temporal_pipeline,
+            &self.di_spatial_and_shade_pipeline,
+            &self.light_gradients_pipeline,
+            &self.gi_initial_and_temporal_pipeline,
+            &self.gi_camera_entry_pipeline,
+            &self.gi_spatial_and_shade_pipeline,
+            &self.direct_light_samples,
+        ] {
+            pipelines.select(variant).id(cache);
+        }
+        self.compose.1.id(cache);
+        if scene.has_sun_caustics {
+            self.caustic_receiver.1.iter().for_each(|pass| {
+                pass.id(cache);
+            });
+        }
+        if scene.has_subsurface {
+            self.subsurface.1.iter().for_each(|pass| {
+                pass.id(cache);
+            });
+        }
+        if !filtering {
+            return;
+        }
+        self.denoising.selected(cache, None);
+        self.direct_light.1.id(cache);
+        self.shading_map.1.id(cache);
+        self.shading_dispatch.id(cache);
+        self.shading_copy.1.id(cache);
+        if scene.has_mirror_material {
+            self.mirrors.1.select(variant).id(cache);
+        }
+        if !scene.has_foliage && variant.geometry.full_coverage() {
+            self.optics.selected(cache, variant);
+            self.visibility.id(cache);
+        }
+    }
+}
+
 #[cfg(any(not(feature = "dlss"), feature = "force_disable_dlss"))]
 type SolarikLightingViewQuery = (
     &'static SolarikLighting,
@@ -215,6 +279,20 @@ pub fn prepare_primary_glass(
     let Some(p) = pipelines else {
         return;
     };
+    // Queue every pipeline before the readiness checks below, so they compile
+    // side by side.
+    for (entity, view) in &views {
+        #[cfg(any(not(feature = "dlss"), feature = "force_disable_dlss"))]
+        let mode = {
+            let _ = view;
+            ViewLightingMode::Standard
+        };
+        #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
+        let mode = ViewLightingMode::from_view(view.7);
+        let filtering = matches!(mode, ViewLightingMode::Standard) && histories.contains(entity);
+        p.request(&cache, &scene, mode, filtering);
+    }
+    caustics.pending(&scene, &cache);
     if scene.bind_group.is_none()
         || (scene.environment.is_some() && sky.pending(&cache).is_some())
         || scene.glass_entities.is_empty()

@@ -7,6 +7,7 @@ struct RawMaterial { flags: u32 }
 struct ResolvedMaterial { base_color: vec3f, reflectance: f32 }
 struct ResolvedRayHitFull { world_position: vec3f, geometric_world_normal: vec3f, material: ResolvedMaterial, uv: vec2f }
 struct Ray { kind: u32, instance_custom_data: u32, t: f32 }
+fn scene_triangle(t: f32, slot: u32, primitive: u32, barycentrics: vec2f, front_face: bool) -> Ray { return Ray(1u, slot, t); }
 struct SkyLight { material_transport_flags: u32 }
 var<private> sky_light: SkyLight;
 var<private> work: vec3<u32>;
@@ -50,6 +51,7 @@ fn probe() {
     output[1]=vec4(vec3<f32>(work),0.0);
 }
 fn scene_has_solid_media() -> bool { return false; }
+fn fog_transmission(o: vec3f, d: vec3f, t: f32) -> f32 { return 1.0; }
 fn may_hit_primary_glass(o: vec3f, d: vec3f, hi: f32) -> bool { return false; }
 fn medium_at(o: vec3f) -> vec4f { return vec4f(0, 0, 0, 1); }
 fn medium_transmission(m: vec4f, t: f32) -> vec3f { return exp(-m.xyz * t); }
@@ -59,4 +61,31 @@ fn trace_shadow_ray(o: vec3f, d: vec3f, lo: f32, hi: f32, flags: u32, include_gl
 }
 fn trace_shadow_blocker(o: vec3f, d: vec3f, lo: f32, hi: f32) -> Ray {
     return trace_ray(o,d,lo,hi,RAY_FLAG_TERMINATE_ON_FIRST_HIT);
+}
+// Panes stand at 1, 2, ... m. One traversal reports them farthest first and
+// the nearest twice, as hardware may report layers in any order and more
+// than once. config[3].x builds the panes opaque, as with alpha testing off.
+// Such a ray, and a ray through more panes than one traversal gathers, walks
+// them: one traversal per pane, nearest first.
+fn trace_shadow_layers(light: ptr<function, ShadowLight>, o: vec3f, d: vec3f, hi: f32, include_coverage: bool, cone: vec2f) {
+    work.x += 1u;
+    let count = u32(config[1].y);
+    if config[3].x == 0.0 {
+        var gathered: GatheredLayers;
+        for (var k = count; k > 0u; k -= 1u) {
+            if f32(k) <= hi { gather_shadow_layer(&gathered, ShadowLayer(f32(k), 0u, 0u, vec2f(0.0), true)); }
+        }
+        if count > 0u && hi >= 1.0 { gather_shadow_layer(&gathered, ShadowLayer(1.0, 0u, 0u, vec2f(0.0), true)); }
+        if !gathered.overflow {
+            fold_shadow_layers(light, &gathered, SHADOW_UNBLOCKED, d, include_coverage, cone);
+            return;
+        }
+    }
+    for (var k = 1u; k <= count && f32(k) <= hi; k += 1u) {
+        work.x += 1u;
+        var next: GatheredLayers;
+        gather_shadow_layer(&next, ShadowLayer(f32(k), 0u, 0u, vec2f(0.0), true));
+        fold_shadow_layers(light, &next, SHADOW_UNBLOCKED, d, include_coverage, cone);
+        if (*light).blocker < SHADOW_UNBLOCKED { return; }
+    }
 }

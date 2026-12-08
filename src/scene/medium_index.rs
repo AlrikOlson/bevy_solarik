@@ -38,7 +38,8 @@ impl MediumIndex {
 }
 
 /// Bits 1–6 select closed bodies. Unindexed bodies share bit 1. Bit 0
-/// selects ordinary geometry and bit 7 selects shadow-only geometry.
+/// selects ordinary geometry and bit 7 selects shadow-only geometry. A pane
+/// or a surface with diffuse coverage arrives with bits 0 and 7 and keeps both.
 pub(super) fn mask(
     slot: u32,
     shadow_only: bool,
@@ -73,6 +74,9 @@ mod tests {
             assert_eq!(mask(slot, true, 2, bodies), 0x80);
         }
         assert_eq!(mask(1, false, 1, bodies), 1);
+        // A blended instance keeps the ordinary and the shadow-only bit.
+        assert_eq!(mask(1, false, 0x81, bodies), 0x81);
+        assert_eq!(mask(1, true, 0x81, bodies), 0x80);
         index.add(13, Vec3::ZERO, Vec3::ONE);
         assert_eq!(index.indexed_count(), 0);
         assert_eq!(mask(13, false, 2, &[]), 2);

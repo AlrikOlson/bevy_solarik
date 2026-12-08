@@ -172,6 +172,12 @@ Place a point light behind the pane and measure a matte receiver at fixed exposu
 
 The opaque control blocked the light. Direct and indirect connections evaluate the tint along the current shadow ray. When Solarik reuses a light sample at another surface, it carries the light from the endpoint and evaluates the pane along the new path.
 
+A shadow ray gathers the panes it crosses in one traversal. Opaque and cut-out hits commit as in any closest-hit query, and the nearest of them stops the light and gives the blocker distance that light reuse and the cache read. A pane or diffuse layer is recorded and left uncommitted, so the query runs on past it. The shader then sorts the recorded layers by distance and passes the light through those in front of the blocker, nearest first. It skips a layer closer than 1 mm to the one before it, as a traversal that started 1 mm past that layer would, and so also ignores a layer the hardware reports twice.
+
+One traversal gathers up to four layers. A ray that crosses more, and a ray in a scene whose panes are built opaque because alpha testing is off, walks its layers nearest first with one traversal each. Either way more than 32 layers stop the light. On the three kitchen-panes seeds at 1280 × 720 the mean luminance differs from the walk it replaces by 0.003 % or less.
+
+A camera pixel with no pane, diffuse layer or closed medium in front of its opaque surface leaves the glass pass after one short ray. Instances with a pane or diffuse layer carry the shadow-only mask bit beside their own, so that ray visits them and skips the rest of the scene.
+
 ## Analytic-light reflections
 
 A smooth mirror or pane can reflect a point or spot light as a finite sphere, or a directional light as a disk with the authored angular size. For a camera-visible bulb add emissive geometry. A zero-width directional source has no finite disk to reflect.

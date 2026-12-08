@@ -21,10 +21,26 @@ fn scene_has_solid_media() -> bool {
 @if(!OPAQUE_TRANSPORT) { return (sky_light.material_transport_flags & MATERIAL_FLAG_SOLID_DIELECTRIC) != 0u; }
 }
 
-// A conservative world bound is published with the same revision as the TLAS.
+// Whether the segment meets an instance that has a pane or diffuse coverage.
+// Those instances carry the shadow-only bit beside their own (`instance_mask`
+// in `binder.rs`), so this ray visits them and shadow-only geometry and none
+// of the rest of the scene. It takes any of their triangles as a hit, whatever
+// its alpha, so it never misses a surface the full traversal would find.
+fn crosses_blended_instance(origin: vec3f, direction: vec3f, limit: f32) -> bool {
+    var query: ray_query;
+    rayQueryInitialize(&query, tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE, 0x80u,
+        0.0, min(limit, ray_max_distance()), origin, direction));
+    rayQueryProceed(&query);
+    return rayQueryGetCommittedIntersection(&query).kind != RAY_QUERY_INTERSECTION_NONE;
+}
+
+// Whether the segment may meet a pane, diffuse coverage or a closed medium.
+// A conservative world bound of the closed media is published with the same
+// revision as the TLAS.
 fn may_hit_primary_glass(origin: vec3f, direction: vec3f, limit: f32) -> bool {
     if (sky_light.material_transport_flags & (MATERIAL_FLAG_ALPHA_BLEND | MATERIAL_FLAG_DIFFUSE_BLEND)) != 0u {
-        return true;
+        if crosses_blended_instance(origin, direction, limit) { return true; }
+        if !scene_has_solid_media() { return false; }
     }
     let low = sky_light.solid_min.xyz;
     let high = sky_light.solid_max.xyz;

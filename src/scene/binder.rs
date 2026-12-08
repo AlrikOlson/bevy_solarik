@@ -1912,9 +1912,20 @@ const COMPOSITED_MATERIALS: u32 =
 // Scene-wide shadow visibility is independent of each material's alpha behavior.
 const SCENE_HAS_SHADOW_ONLY: u32 = 128;
 
+/// The TLAS mask of an instance before its body index or shadow-only state
+/// replaces it (`medium_index::mask`).
+///
+/// A pane or a surface with diffuse coverage carries the shadow-only bit
+/// beside the bit of ordinary geometry. Every ray that reached it still does,
+/// since none asks for the shadow-only bit alone, and a ray that asks for that
+/// bit alone visits these instances and skips the rest of the scene. The
+/// camera's glass pass uses such a ray to tell whether a pixel has anything
+/// to composite (`may_hit_primary_glass` in `solid_boundary.wesl`).
 fn instance_mask(flags: u32) -> u8 {
     if flags & MATERIAL_FLAG_SOLID_DIELECTRIC != 0 {
         2
+    } else if flags & (MATERIAL_FLAG_ALPHA_BLEND | MATERIAL_FLAG_DIFFUSE_BLEND) != 0 {
+        0x81
     } else {
         1
     }

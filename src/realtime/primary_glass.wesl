@@ -66,8 +66,9 @@ fn primary_glass(@builtin(global_invocation_id) id: vec3u, @builtin(local_invoca
     var color = base.rgb;
     if reconstruct {
         let count = lighting_sample_count(angle);
-        terminals.transmitted.receiver.radiance = measure_scattering(terminals.transmitted, count);
-        terminals.reflected.receiver.radiance = measure_scattering(terminals.reflected, count);
+        let scattering = measure_scattering(terminals.transmitted, terminals.reflected, count);
+        terminals.transmitted.receiver.radiance = scattering[0];
+        terminals.reflected.receiver.radiance = scattering[1];
         share_terminals(local, terminals);
         workgroupBarrier();
         let t = filtered_receiver(local, terminals.transmitted.receiver, false, f32(step));
@@ -86,15 +87,30 @@ fn publish_camera_pixel(physical: vec2u, color: vec3f, coverage: f32) {
 }
 }
 
+// The light each of the two terminals scatters toward the camera, from
+// `count` samples each. One loop lights the first terminal and then the
+// second, each with its own random sequence, because the driver compiles a
+// copy of the whole light estimator for each call site that reaches it.
 @if(!DEFER_OPTICAL_LIGHTING)
-fn measure_scattering(terminal: OpticalTerminal, count: u32) -> vec3f {
-    if terminal.receiver.slope == 0.0 { return vec3f(0.0); }
-    var rng = terminal.seed;
+fn measure_scattering(first: OpticalTerminal, second: OpticalTerminal, count: u32) -> array<vec3f, 2> {
+    var scattering: array<vec3f, 2>;
+    var terminal = first;
+    var rng = first.seed;
     var sum = vec3f(0.0);
-    for (var i = 0u; i < count; i++) {
+    for (var sample = 0u; sample < 2u * count; sample++) {
+        let index = sample / count;
+        if sample == count {
+            terminal = second;
+            rng = second.seed;
+            sum = vec3f(0.0);
+        }
+        if terminal.receiver.slope == 0.0 { continue; }
         sum += shade_optical_endpoint(terminal.surface, terminal.receiver.outgoing, terminal.medium, &rng);
+        if sample + 1u == (index + 1u) * count {
+            scattering[index] = focused_receiver_light(terminal.surface, terminal.receiver.outgoing) + sum / f32(count);
+        }
     }
-    return focused_receiver_light(terminal.surface, terminal.receiver.outgoing) + sum / f32(count);
+    return scattering;
 }
 
 fn measure_camera_ray(pixel: vec2u, reconstruct: bool, endpoints: ptr<function, CameraTerminals>) -> vec4f {
@@ -300,6 +316,14 @@ fn follow_interfaces(pixel_id: vec2u, initial_origin: vec3f, initial_direction: 
 @if(RAY_MATERIAL_FOOTPRINTS) {
         cone = advance_ray_cone(cone, ray.t);
 }
+        // An opaque surface behind glass ends the path, and the path estimator
+        // shades it. The driver compiles a copy of that estimator for each
+        // call site, so this surface and a surface with diffuse coverage
+        // share the one call below.
+        var ends_at_surface = false;
+@if(!FULL_COVERAGE_TRIANGLES) {
+        var path_surface: ResolvedRayHitFull;
+}
         if (material.flags & (MATERIAL_FLAG_ALPHA_BLEND | MATERIAL_FLAG_DIFFUSE_BLEND | MATERIAL_FLAG_SOLID_DIELECTRIC)) == 0u {
             // Raster depth bounds this query. An earlier opaque hit was omitted
             // by raster (e.g. a building's back-facing wall), so sky/background
@@ -353,19 +377,18 @@ fn follow_interfaces(pixel_id: vec2u, initial_origin: vec3f, initial_direction: 
 }
             }
 @if(!FULL_COVERAGE_TRIANGLES) {
-            var opaque_radiance = vec3(0.0);
-            for (var sample = 0u; sample < 4u; sample += 1u) {
-                opaque_radiance += shade_surface_path(hidden, -direction, rng);
-            }
-            return vec4(radiance + transmission * (opaque_radiance / 4.0), has_glass);
+            // The path estimator shades this surface below, where it also
+            // shades a surface with diffuse coverage.
+            path_surface = hidden;
+            ends_at_surface = true;
 }
 @if(FULL_COVERAGE_TRIANGLES) {
             return vec4(radiance + transmission * background, has_glass);
 }
         }
-        if i == 32u { break; }
-        has_glass = 1.0;
-        if (material.flags & MATERIAL_FLAG_SOLID_DIELECTRIC) != 0u {
+        if !ends_at_surface && i == 32u { break; }
+        if !ends_at_surface { has_glass = 1.0; }
+        if !ends_at_surface && (material.flags & MATERIAL_FLAG_SOLID_DIELECTRIC) != 0u {
             scatter_position = origin + direction * ray.t;
 @if(FULL_COVERAGE_TRIANGLES) {
             var boundary: SolidBoundary;
@@ -424,21 +447,26 @@ fn follow_interfaces(pixel_id: vec2u, initial_origin: vec3f, initial_direction: 
             continue;
         }
 @if(!FULL_COVERAGE_TRIANGLES) {
+        var alpha = 1.0;
+        if !ends_at_surface {
 @if(RAY_MATERIAL_FOOTPRINTS) {
-        let hit = resolve_ray_hit_filtered(ray, direction, cone);
+            path_surface = resolve_ray_hit_filtered(ray, direction, cone);
 }
 @if(!(RAY_MATERIAL_FOOTPRINTS)) {
-        let hit = resolve_ray_hit_full(ray);
+            path_surface = resolve_ray_hit_full(ray);
 }
-        collect = false;
-        let alpha = clamp(scene_hit_alpha(ray, hit), 0.0, 1.0);
-        if (material.flags & MATERIAL_FLAG_DIFFUSE_BLEND) != 0u {
+            collect = false;
+            alpha = clamp(scene_hit_alpha(ray, path_surface), 0.0, 1.0);
+        }
+        let hit = path_surface;
+        if ends_at_surface || (material.flags & MATERIAL_FLAG_DIFFUSE_BLEND) != 0u {
             var surface_radiance = vec3(0.0);
             if alpha > 0.0 {
                 for (var sample = 0u; sample < 4u; sample += 1u) {
                     surface_radiance += shade_surface_path(hit, -direction, rng);
                 }
             }
+            if ends_at_surface { return vec4(radiance + transmission * (surface_radiance / 4.0), has_glass); }
             radiance += transmission * alpha * (surface_radiance / 4.0);
             transmission *= 1.0 - alpha;
             if all(transmission <= vec3(0.0)) { return vec4(radiance, has_glass); }

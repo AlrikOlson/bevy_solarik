@@ -242,28 +242,32 @@ fn generate_initial_reservoir(world_position: vec3<f32>, world_normal: vec3<f32>
 
     // Particulate radiance depends on emission angle. It cannot be recovered
     // by multiplying cached hemisphere irradiance by a Lambert coefficient.
-    if sample_point.material.lommel {
-        reservoir.radiance = shade_surface_scattering(sample_point,
-            normalize(world_position-sample_point.world_position), rng);
-        reservoir.unbiased_contribution_weight = direction_sample.inverse_pdf;
-        return reservoir;
-    }
-
+    // The path estimator shades such an endpoint, and an endpoint whose cache
+    // entry is not filled, at the one call below: the driver compiles a copy
+    // of the estimator for each call site.
+    var shade_endpoint = sample_point.material.lommel;
 @if(!(NO_WORLD_CACHE)) {
-    // A moving scene can invalidate entries before their deferred update.
-    // Negative support means an unfilled entry, not a physically black result.
-    let cached = query_two_sided_world_cache_with_support(sample_point.world_position,
-        sample_point.geometric_world_normal, sample_point.material.diffuse_transmission,
-        view.world_position, ray.t, WORLD_CACHE_CELL_LIFETIME, rng);
-    if cached.w < 0.0 {
+    var cached = vec4f(0.0);
+    if !shade_endpoint {
+        // A moving scene can invalidate entries before their deferred update.
+        // Negative support means an unfilled entry, not a physically black result.
+        cached = query_two_sided_world_cache_with_support(sample_point.world_position,
+            sample_point.geometric_world_normal, sample_point.material.diffuse_transmission,
+            view.world_position, ray.t, WORLD_CACHE_CELL_LIFETIME, rng);
         // Preserve transport through several canopy layers when animated
         // geometry invalidates entries faster than the deferred cache update.
         // This bounded estimator already includes the endpoint's BSDF.
+        shade_endpoint = cached.w < 0.0;
+    }
+}
+    if shade_endpoint {
         reservoir.radiance = shade_surface_scattering(sample_point,
             normalize(world_position - sample_point.world_position), rng);
         reservoir.unbiased_contribution_weight = direction_sample.inverse_pdf;
         return reservoir;
     }
+
+@if(!(NO_WORLD_CACHE)) {
     reservoir.radiance = cached.rgb;
     reservoir.unbiased_contribution_weight = direction_sample.inverse_pdf;
 @if(REGIONAL_HISTORY) {

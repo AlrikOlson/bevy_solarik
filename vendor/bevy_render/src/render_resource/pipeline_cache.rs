@@ -4,6 +4,10 @@ use bevy_material::descriptor::{
 };
 use smallvec::SmallVec;
 
+use super::pipeline_compile::{
+    CompileProgress, LazyShaderModule, PipelineCompileProgress, PipelineCompileStage,
+    compose_module,
+};
 use crate::{
     Extract,
     render_resource::*,
@@ -18,10 +22,7 @@ use bevy_ecs::{
 };
 use bevy_log::error;
 use bevy_platform::collections::{HashMap, HashSet, hash_map::RawEntryMut};
-use bevy_shader::{
-    CachedPipelineId, Shader, ShaderCache, ShaderCacheError, ShaderCacheSource, ShaderDefVal,
-    ValidateShader,
-};
+use bevy_shader::{CachedPipelineId, Shader, ShaderCache, ShaderCacheError, ShaderDefVal};
 use bevy_tasks::Task;
 use bevy_utils::default;
 use core::{future::Future, mem};
@@ -93,8 +94,6 @@ type LayoutCacheKey = (
 
 wgpu_wrapper! {
     struct WgpuPipelineLayout(PipelineLayout);
-
-    struct WgpuShaderModule(ShaderModule);
 }
 
 #[derive(Default)]
@@ -128,56 +127,6 @@ impl LayoutCache {
             })
             .clone()
     }
-}
-
-fn load_module(
-    render_device: &RenderDevice,
-    shader_source: ShaderCacheSource,
-    validate_shader: &ValidateShader,
-) -> Result<WgpuShaderModule, ShaderCacheError> {
-    let shader_source = match shader_source {
-        #[cfg(feature = "shader_format_spirv")]
-        ShaderCacheSource::SpirV(data) => wgpu::util::make_spirv(data),
-        #[cfg(not(feature = "shader_format_spirv"))]
-        ShaderCacheSource::SpirV(_) => {
-            unimplemented!("Enable feature \"shader_format_spirv\" to use SPIR-V shaders")
-        }
-        ShaderCacheSource::Wgsl(src) => ShaderSource::Wgsl(Cow::Owned(src)),
-    };
-    let module_descriptor = ShaderModuleDescriptor {
-        label: None,
-        source: shader_source,
-    };
-
-    let scope = render_device
-        .wgpu_device()
-        .push_error_scope(wgpu::ErrorFilter::Validation);
-
-    let shader_module = WgpuShaderModule::new(match validate_shader {
-        ValidateShader::Enabled => {
-            render_device.create_and_validate_shader_module(module_descriptor)
-        }
-        // SAFETY: we are interfacing with shader code, which may contain undefined behavior,
-        // such as indexing out of bounds.
-        // The checks required are prohibitively expensive and a poor default for game engines.
-        ValidateShader::Disabled => unsafe {
-            render_device.create_shader_module(module_descriptor)
-        },
-    });
-
-    let error = scope.pop();
-
-    // `now_or_never` will return Some if the future is ready and None otherwise.
-    // On native platforms, wgpu will yield the error immediately while on wasm it may take longer since the browser APIs are asynchronous.
-    // So to keep the complexity of the ShaderCache low, we will only catch this error early on native platforms,
-    // and on wasm the error will be handled by wgpu and crash the application.
-    if let Some(Some(wgpu::Error::Validation { description, .. })) =
-        bevy_tasks::futures::now_or_never(error)
-    {
-        return Err(ShaderCacheError::CreateShaderModule(description));
-    }
-
-    Ok(shader_module)
 }
 
 #[derive(Default)]
@@ -219,17 +168,19 @@ impl BindGroupLayoutCache {
 pub struct PipelineCache {
     layout_cache: Arc<Mutex<LayoutCache>>,
     bindgroup_layout_cache: Arc<Mutex<BindGroupLayoutCache>>,
-    shader_cache: Arc<Mutex<ShaderCache<WgpuShaderModule, RenderDevice>>>,
+    shader_cache: Arc<Mutex<ShaderCache<LazyShaderModule, RenderDevice>>>,
     device: RenderDevice,
     pipelines: Vec<CachedPipeline>,
     waiting_pipelines: HashSet<CachedPipelineId>,
     new_pipelines: Mutex<Vec<CachedPipeline>>,
     global_shader_defs: Vec<ShaderDefVal>,
-    /// If `true`, disables asynchronous pipeline compilation.
-    /// This has no effect on macOS, wasm, or without the `multi_threaded` feature.
+    /// If `true`, [`Self::process_queue`] waits until the pipelines it starts are ready.
+    /// They still compile in parallel except on macOS, wasm, or without `multi_threaded`.
     pub(crate) synchronous_pipeline_compilation: bool,
     /// If `true`, the shader cache needs to be repopulated from the main world's `Assets<Shader>`.
     needs_shader_reload: bool,
+    /// Pipelines compiling now and the stage each is in.
+    progress: CompileProgress,
 }
 
 impl PipelineCache {
@@ -274,7 +225,7 @@ impl PipelineCache {
         ));
 
         Self {
-            shader_cache: Arc::new(Mutex::new(ShaderCache::new(device.clone(), load_module))),
+            shader_cache: Arc::new(Mutex::new(ShaderCache::new(device.clone(), compose_module))),
             device,
             layout_cache: default(),
             bindgroup_layout_cache: default(),
@@ -284,7 +235,13 @@ impl PipelineCache {
             global_shader_defs,
             synchronous_pipeline_compilation,
             needs_shader_reload: true,
+            progress: CompileProgress::new(),
         }
+    }
+
+    /// The pipelines compiling now, with the stage each is in and the time so far.
+    pub fn compile_progress(&self) -> PipelineCompileProgress {
+        self.progress.snapshot()
     }
 
     /// Get the state of a cached render pipeline.
@@ -550,112 +507,126 @@ impl PipelineCache {
             })
             .collect::<SmallVec<[_; BIND_GROUP_LAYOUTS_INLINE_CAPACITY]>>();
 
-        create_pipeline_task(
-            async move {
-                trace_pipeline(id, "render-wait", descriptor.label.as_deref());
-                let mut shader_cache = shader_cache.lock().unwrap();
-                trace_pipeline(id, "render-link", descriptor.label.as_deref());
-                let mut layout_cache = layout_cache.lock().unwrap();
+        let ticket = self
+            .progress
+            .start(id, descriptor.label.as_deref(), "render");
+        let stages = ticket.clone();
+        create_pipeline_task(ticket.track(async move {
+            stages.enter(PipelineCompileStage::WaitingForShaderCache);
+            trace_pipeline(id, "render-wait", descriptor.label.as_deref());
+            let mut shader_cache = shader_cache.lock().unwrap();
+            stages.enter(PipelineCompileStage::Composing);
+            trace_pipeline(id, "render-link", descriptor.label.as_deref());
+            let mut layout_cache = layout_cache.lock().unwrap();
 
-                let vertex_module = match shader_cache.get(
-                    id,
-                    descriptor.vertex.shader.id(),
-                    &descriptor.vertex.shader_defs,
-                ) {
-                    Ok(module) => module,
-                    Err(err) => return Err(err),
-                };
+            let vertex_module = match shader_cache.get(
+                id,
+                descriptor.vertex.shader.id(),
+                &descriptor.vertex.shader_defs,
+            ) {
+                Ok(module) => module,
+                Err(err) => return Err(err),
+            };
 
-                let fragment_module = match &descriptor.fragment {
-                    Some(fragment) => {
-                        match shader_cache.get(id, fragment.shader.id(), &fragment.shader_defs) {
-                            Ok(module) => Some(module),
-                            Err(err) => return Err(err),
-                        }
+            let fragment_module = match &descriptor.fragment {
+                Some(fragment) => {
+                    match shader_cache.get(id, fragment.shader.id(), &fragment.shader_defs) {
+                        Ok(module) => Some(module),
+                        Err(err) => return Err(err),
                     }
-                    None => None,
-                };
+                }
+                None => None,
+            };
 
-                let layout = if descriptor.layout.is_empty() && descriptor.immediate_size == 0 {
-                    None
-                } else {
-                    Some(layout_cache.get(&device, &bind_group_layout, descriptor.immediate_size))
-                };
+            let layout = if descriptor.layout.is_empty() && descriptor.immediate_size == 0 {
+                None
+            } else {
+                Some(layout_cache.get(&device, &bind_group_layout, descriptor.immediate_size))
+            };
 
-                drop((shader_cache, layout_cache));
+            drop((shader_cache, layout_cache));
+            stages.enter(PipelineCompileStage::CreatingModules);
+            vertex_module.dump(descriptor.label.as_deref(), "vertex");
+            if let Some(module) = &fragment_module {
+                module.dump(descriptor.label.as_deref(), "fragment");
+            }
+            let vertex_module = vertex_module.module(&device)?;
+            let fragment_module = fragment_module
+                .as_deref()
+                .map(|module| module.module(&device))
+                .transpose()?;
 
-                let vertex_buffer_layouts = descriptor
-                    .vertex
-                    .buffers
-                    .iter()
-                    .map(|layout| {
-                        Some(RawVertexBufferLayout {
-                            array_stride: layout.array_stride,
-                            attributes: &layout.attributes,
-                            step_mode: layout.step_mode,
-                        })
+            let vertex_buffer_layouts = descriptor
+                .vertex
+                .buffers
+                .iter()
+                .map(|layout| {
+                    Some(RawVertexBufferLayout {
+                        array_stride: layout.array_stride,
+                        attributes: &layout.attributes,
+                        step_mode: layout.step_mode,
                     })
-                    .collect::<Vec<_>>();
+                })
+                .collect::<Vec<_>>();
 
-                let fragment_data = descriptor.fragment.as_ref().map(|fragment| {
-                    (
-                        fragment_module.unwrap(),
-                        fragment.entry_point.as_deref(),
-                        fragment.targets.as_slice(),
-                        fragment
-                            .constants
-                            .iter()
-                            .map(|(k, v)| (k.as_ref(), *v))
-                            .collect::<Vec<_>>(),
-                    )
-                });
+            let fragment_data = descriptor.fragment.as_ref().map(|fragment| {
+                (
+                    fragment_module.unwrap(),
+                    fragment.entry_point.as_deref(),
+                    fragment.targets.as_slice(),
+                    fragment
+                        .constants
+                        .iter()
+                        .map(|(k, v)| (k.as_ref(), *v))
+                        .collect::<Vec<_>>(),
+                )
+            });
 
-                let vertex_constants: Vec<(&str, f64)> = descriptor
-                    .vertex
-                    .constants
-                    .iter()
-                    .map(|(k, v)| (k.as_ref(), *v))
-                    .collect();
+            let vertex_constants: Vec<(&str, f64)> = descriptor
+                .vertex
+                .constants
+                .iter()
+                .map(|(k, v)| (k.as_ref(), *v))
+                .collect();
 
-                let descriptor = RawRenderPipelineDescriptor {
-                    multiview_mask: None,
-                    depth_stencil: descriptor.depth_stencil.clone(),
-                    label: descriptor.label.as_deref(),
-                    layout: layout.as_ref().map(|layout| -> &PipelineLayout { layout }),
-                    multisample: descriptor.multisample,
-                    primitive: descriptor.primitive,
-                    vertex: RawVertexState {
-                        buffers: &vertex_buffer_layouts,
-                        entry_point: descriptor.vertex.entry_point.as_deref(),
-                        module: &vertex_module,
+            let descriptor = RawRenderPipelineDescriptor {
+                multiview_mask: None,
+                depth_stencil: descriptor.depth_stencil.clone(),
+                label: descriptor.label.as_deref(),
+                layout: layout.as_ref().map(|layout| -> &PipelineLayout { layout }),
+                multisample: descriptor.multisample,
+                primitive: descriptor.primitive,
+                vertex: RawVertexState {
+                    buffers: &vertex_buffer_layouts,
+                    entry_point: descriptor.vertex.entry_point.as_deref(),
+                    module: vertex_module,
+                    compilation_options: PipelineCompilationOptions {
+                        constants: &vertex_constants,
+                        zero_initialize_workgroup_memory: descriptor
+                            .zero_initialize_workgroup_memory,
+                    },
+                },
+                fragment: fragment_data.as_ref().map(
+                    |(module, entry_point, targets, constants)| RawFragmentState {
+                        entry_point: entry_point.as_deref(),
+                        module,
+                        targets,
                         compilation_options: PipelineCompilationOptions {
-                            constants: &vertex_constants,
+                            constants,
                             zero_initialize_workgroup_memory: descriptor
                                 .zero_initialize_workgroup_memory,
                         },
                     },
-                    fragment: fragment_data.as_ref().map(
-                        |(module, entry_point, targets, constants)| RawFragmentState {
-                            entry_point: entry_point.as_deref(),
-                            module,
-                            targets,
-                            compilation_options: PipelineCompilationOptions {
-                                constants,
-                                zero_initialize_workgroup_memory: descriptor
-                                    .zero_initialize_workgroup_memory,
-                            },
-                        },
-                    ),
-                    cache: None,
-                };
+                ),
+                cache: None,
+            };
 
-                trace_pipeline(id, "render-driver", descriptor.label);
-                let pipeline = device.create_render_pipeline(&descriptor);
-                trace_pipeline(id, "render-ready", descriptor.label);
-                Ok(Pipeline::RenderPipeline(pipeline))
-            },
-            self.synchronous_pipeline_compilation,
-        )
+            stages.enter(PipelineCompileStage::Driver);
+            trace_pipeline(id, "render-driver", descriptor.label);
+            let pipeline = device.create_render_pipeline(&descriptor);
+            trace_pipeline(id, "render-ready", descriptor.label);
+            Ok(Pipeline::RenderPipeline(pipeline))
+        }))
     }
 
     fn start_create_compute_pipeline(
@@ -675,52 +646,58 @@ impl PipelineCache {
             })
             .collect::<SmallVec<[_; BIND_GROUP_LAYOUTS_INLINE_CAPACITY]>>();
 
-        create_pipeline_task(
-            async move {
-                trace_pipeline(id, "compute-wait", descriptor.label.as_deref());
-                let mut shader_cache = shader_cache.lock().unwrap();
-                trace_pipeline(id, "compute-link", descriptor.label.as_deref());
-                let mut layout_cache = layout_cache.lock().unwrap();
+        let ticket = self
+            .progress
+            .start(id, descriptor.label.as_deref(), "compute");
+        let stages = ticket.clone();
+        create_pipeline_task(ticket.track(async move {
+            stages.enter(PipelineCompileStage::WaitingForShaderCache);
+            trace_pipeline(id, "compute-wait", descriptor.label.as_deref());
+            let mut shader_cache = shader_cache.lock().unwrap();
+            stages.enter(PipelineCompileStage::Composing);
+            trace_pipeline(id, "compute-link", descriptor.label.as_deref());
+            let mut layout_cache = layout_cache.lock().unwrap();
 
-                let compute_module =
-                    match shader_cache.get(id, descriptor.shader.id(), &descriptor.shader_defs) {
-                        Ok(module) => module,
-                        Err(err) => return Err(err),
-                    };
-
-                let layout = if descriptor.layout.is_empty() && descriptor.immediate_size == 0 {
-                    None
-                } else {
-                    Some(layout_cache.get(&device, &bind_group_layout, descriptor.immediate_size))
+            let compute_module =
+                match shader_cache.get(id, descriptor.shader.id(), &descriptor.shader_defs) {
+                    Ok(module) => module,
+                    Err(err) => return Err(err),
                 };
 
-                drop((shader_cache, layout_cache));
+            let layout = if descriptor.layout.is_empty() && descriptor.immediate_size == 0 {
+                None
+            } else {
+                Some(layout_cache.get(&device, &bind_group_layout, descriptor.immediate_size))
+            };
 
-                let constants: Vec<(&str, f64)> = descriptor
-                    .constants
-                    .iter()
-                    .map(|(k, v)| (k.as_ref(), *v))
-                    .collect();
-                let descriptor = RawComputePipelineDescriptor {
-                    label: descriptor.label.as_deref(),
-                    layout: layout.as_ref().map(|layout| -> &PipelineLayout { layout }),
-                    module: &compute_module,
-                    entry_point: descriptor.entry_point.as_deref(),
-                    compilation_options: PipelineCompilationOptions {
-                        constants: &constants,
-                        zero_initialize_workgroup_memory: descriptor
-                            .zero_initialize_workgroup_memory,
-                    },
-                    cache: None,
-                };
+            drop((shader_cache, layout_cache));
+            stages.enter(PipelineCompileStage::CreatingModules);
+            compute_module.dump(descriptor.label.as_deref(), "compute");
+            let compute_module = compute_module.module(&device)?;
 
-                trace_pipeline(id, "compute-driver", descriptor.label);
-                let pipeline = device.create_compute_pipeline(&descriptor);
-                trace_pipeline(id, "compute-ready", descriptor.label);
-                Ok(Pipeline::ComputePipeline(pipeline))
-            },
-            self.synchronous_pipeline_compilation,
-        )
+            let constants: Vec<(&str, f64)> = descriptor
+                .constants
+                .iter()
+                .map(|(k, v)| (k.as_ref(), *v))
+                .collect();
+            let descriptor = RawComputePipelineDescriptor {
+                label: descriptor.label.as_deref(),
+                layout: layout.as_ref().map(|layout| -> &PipelineLayout { layout }),
+                module: compute_module,
+                entry_point: descriptor.entry_point.as_deref(),
+                compilation_options: PipelineCompilationOptions {
+                    constants: &constants,
+                    zero_initialize_workgroup_memory: descriptor.zero_initialize_workgroup_memory,
+                },
+                cache: None,
+            };
+
+            stages.enter(PipelineCompileStage::Driver);
+            trace_pipeline(id, "compute-driver", descriptor.label);
+            let pipeline = device.create_compute_pipeline(&descriptor);
+            trace_pipeline(id, "compute-ready", descriptor.label);
+            Ok(Pipeline::ComputePipeline(pipeline))
+        }))
     }
 
     fn start_create_mesh_pipeline(
@@ -740,125 +717,137 @@ impl PipelineCache {
             })
             .collect::<SmallVec<[_; BIND_GROUP_LAYOUTS_INLINE_CAPACITY]>>();
 
-        create_pipeline_task(
-            async move {
-                let mut shader_cache = shader_cache.lock().unwrap();
-                let mut layout_cache = layout_cache.lock().unwrap();
+        let ticket = self.progress.start(id, descriptor.label.as_deref(), "mesh");
+        let stages = ticket.clone();
+        create_pipeline_task(ticket.track(async move {
+            stages.enter(PipelineCompileStage::WaitingForShaderCache);
+            let mut shader_cache = shader_cache.lock().unwrap();
+            stages.enter(PipelineCompileStage::Composing);
+            let mut layout_cache = layout_cache.lock().unwrap();
 
-                let mesh_module = match shader_cache.get(
-                    id,
-                    descriptor.mesh.shader.id(),
-                    &descriptor.mesh.shader_defs,
-                ) {
-                    Ok(module) => module,
-                    Err(err) => return Err(err),
-                };
+            let mesh_module = match shader_cache.get(
+                id,
+                descriptor.mesh.shader.id(),
+                &descriptor.mesh.shader_defs,
+            ) {
+                Ok(module) => module,
+                Err(err) => return Err(err),
+            };
 
-                let fragment_module = match &descriptor.fragment {
-                    Some(fragment) => {
-                        match shader_cache.get(id, fragment.shader.id(), &fragment.shader_defs) {
-                            Ok(module) => Some(module),
-                            Err(err) => return Err(err),
-                        }
-                    }
-                    None => None,
-                };
-
-                let task_module = match &descriptor.task {
-                    Some(task) => match shader_cache.get(id, task.shader.id(), &task.shader_defs) {
+            let fragment_module = match &descriptor.fragment {
+                Some(fragment) => {
+                    match shader_cache.get(id, fragment.shader.id(), &fragment.shader_defs) {
                         Ok(module) => Some(module),
                         Err(err) => return Err(err),
-                    },
-                    None => None,
-                };
+                    }
+                }
+                None => None,
+            };
 
-                let layout = if descriptor.layout.is_empty() && descriptor.immediate_size == 0 {
-                    None
-                } else {
-                    Some(layout_cache.get(&device, &bind_group_layout, descriptor.immediate_size))
-                };
+            let task_module = match &descriptor.task {
+                Some(task) => match shader_cache.get(id, task.shader.id(), &task.shader_defs) {
+                    Ok(module) => Some(module),
+                    Err(err) => return Err(err),
+                },
+                None => None,
+            };
 
-                drop((shader_cache, layout_cache));
+            let layout = if descriptor.layout.is_empty() && descriptor.immediate_size == 0 {
+                None
+            } else {
+                Some(layout_cache.get(&device, &bind_group_layout, descriptor.immediate_size))
+            };
 
-                let fragment_data = descriptor.fragment.as_ref().map(|fragment| {
-                    (
-                        fragment_module.unwrap(),
-                        fragment.entry_point.as_deref(),
-                        fragment.targets.as_slice(),
-                        fragment
-                            .constants
-                            .iter()
-                            .map(|(k, v)| (k.as_ref(), *v))
-                            .collect::<Vec<_>>(),
-                    )
-                });
+            drop((shader_cache, layout_cache));
+            stages.enter(PipelineCompileStage::CreatingModules);
+            let mesh_module = mesh_module.module(&device)?;
+            let fragment_module = fragment_module
+                .as_deref()
+                .map(|module| module.module(&device))
+                .transpose()?;
+            let task_module = task_module
+                .as_deref()
+                .map(|module| module.module(&device))
+                .transpose()?;
 
-                let mesh_constants: Vec<(&str, f64)> = descriptor
-                    .mesh
-                    .constants
-                    .iter()
-                    .map(|(k, v)| (k.as_ref(), *v))
-                    .collect();
+            let fragment_data = descriptor.fragment.as_ref().map(|fragment| {
+                (
+                    fragment_module.unwrap(),
+                    fragment.entry_point.as_deref(),
+                    fragment.targets.as_slice(),
+                    fragment
+                        .constants
+                        .iter()
+                        .map(|(k, v)| (k.as_ref(), *v))
+                        .collect::<Vec<_>>(),
+                )
+            });
 
-                let task_data = descriptor.task.as_ref().map(|task| {
-                    (
-                        task_module.unwrap(),
-                        task.entry_point.as_deref(),
-                        task.constants
-                            .iter()
-                            .map(|(k, v)| (k.as_ref(), *v))
-                            .collect::<Vec<_>>(),
-                    )
-                });
+            let mesh_constants: Vec<(&str, f64)> = descriptor
+                .mesh
+                .constants
+                .iter()
+                .map(|(k, v)| (k.as_ref(), *v))
+                .collect();
 
-                let descriptor = RawMeshPipelineDescriptor {
-                    multiview: None,
-                    depth_stencil: descriptor.depth_stencil.clone(),
-                    label: descriptor.label.as_deref(),
-                    layout: layout.as_ref().map(|layout| -> &PipelineLayout { layout }),
-                    multisample: descriptor.multisample,
-                    primitive: descriptor.primitive,
-                    task: task_data
-                        .as_ref()
-                        .map(|(module, entry_point, constants)| RawTaskState {
-                            entry_point: entry_point.as_deref(),
-                            module,
-                            compilation_options: PipelineCompilationOptions {
-                                constants,
-                                zero_initialize_workgroup_memory: descriptor
-                                    .zero_initialize_workgroup_memory,
-                            },
-                        }),
-                    mesh: RawMeshState {
-                        module: &mesh_module,
-                        entry_point: descriptor.mesh.entry_point.as_deref(),
+            let task_data = descriptor.task.as_ref().map(|task| {
+                (
+                    task_module.unwrap(),
+                    task.entry_point.as_deref(),
+                    task.constants
+                        .iter()
+                        .map(|(k, v)| (k.as_ref(), *v))
+                        .collect::<Vec<_>>(),
+                )
+            });
+
+            let descriptor = RawMeshPipelineDescriptor {
+                multiview: None,
+                depth_stencil: descriptor.depth_stencil.clone(),
+                label: descriptor.label.as_deref(),
+                layout: layout.as_ref().map(|layout| -> &PipelineLayout { layout }),
+                multisample: descriptor.multisample,
+                primitive: descriptor.primitive,
+                task: task_data
+                    .as_ref()
+                    .map(|(module, entry_point, constants)| RawTaskState {
+                        entry_point: entry_point.as_deref(),
+                        module,
                         compilation_options: PipelineCompilationOptions {
-                            constants: &mesh_constants,
+                            constants,
+                            zero_initialize_workgroup_memory: descriptor
+                                .zero_initialize_workgroup_memory,
+                        },
+                    }),
+                mesh: RawMeshState {
+                    module: mesh_module,
+                    entry_point: descriptor.mesh.entry_point.as_deref(),
+                    compilation_options: PipelineCompilationOptions {
+                        constants: &mesh_constants,
+                        zero_initialize_workgroup_memory: descriptor
+                            .zero_initialize_workgroup_memory,
+                    },
+                },
+                fragment: fragment_data.as_ref().map(
+                    |(module, entry_point, targets, constants)| RawFragmentState {
+                        entry_point: entry_point.as_deref(),
+                        module,
+                        targets,
+                        compilation_options: PipelineCompilationOptions {
+                            constants,
                             zero_initialize_workgroup_memory: descriptor
                                 .zero_initialize_workgroup_memory,
                         },
                     },
-                    fragment: fragment_data.as_ref().map(
-                        |(module, entry_point, targets, constants)| RawFragmentState {
-                            entry_point: entry_point.as_deref(),
-                            module,
-                            targets,
-                            compilation_options: PipelineCompilationOptions {
-                                constants,
-                                zero_initialize_workgroup_memory: descriptor
-                                    .zero_initialize_workgroup_memory,
-                            },
-                        },
-                    ),
-                    cache: None,
-                };
+                ),
+                cache: None,
+            };
 
-                Ok(Pipeline::MeshPipeline(
-                    device.create_mesh_pipeline(&descriptor),
-                ))
-            },
-            self.synchronous_pipeline_compilation,
-        )
+            stages.enter(PipelineCompileStage::Driver);
+            Ok(Pipeline::MeshPipeline(
+                device.create_mesh_pipeline(&descriptor),
+            ))
+        }))
     }
     /// Process the pipeline queue and create all pending pipelines if possible.
     ///
@@ -884,6 +873,14 @@ impl PipelineCache {
 
         for id in waiting_pipelines {
             self.process_pipeline(&mut pipelines[id], id);
+        }
+
+        // Synchronous compilation still compiles on the compile threads, all pipelines of this
+        // pass at once, and waits for them here.
+        if self.synchronous_pipeline_compilation {
+            for &id in &self.waiting_pipelines {
+                finish_creating(&mut pipelines[id]);
+            }
         }
 
         self.pipelines = pipelines;
@@ -996,6 +993,18 @@ impl PipelineCache {
     }
 }
 
+/// Waits for a pipeline that is being created on the compile threads.
+fn finish_creating(pipeline: &mut CachedPipeline) {
+    let state = mem::replace(&mut pipeline.state, CachedPipelineState::Queued);
+    pipeline.state = match state {
+        CachedPipelineState::Creating(task) => match bevy_tasks::block_on(task) {
+            Ok(pipeline) => CachedPipelineState::Ok(pipeline),
+            Err(err) => CachedPipelineState::Err(err),
+        },
+        state => state,
+    };
+}
+
 // Opt-in startup diagnostics; no frame polling or output in ordinary runs.
 fn trace_pipeline(id: CachedPipelineId, stage: &str, label: Option<&str>) {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -1076,16 +1085,8 @@ fn pipeline_error_context(cached_pipeline: &CachedPipeline) -> String {
 ))]
 fn create_pipeline_task(
     task: impl Future<Output = Result<Pipeline, ShaderCacheError>> + Send + 'static,
-    sync: bool,
 ) -> CachedPipelineState {
-    if !sync {
-        return CachedPipelineState::Creating(bevy_tasks::AsyncComputeTaskPool::get().spawn(task));
-    }
-
-    match bevy_tasks::block_on(task) {
-        Ok(pipeline) => CachedPipelineState::Ok(pipeline),
-        Err(err) => CachedPipelineState::Err(err),
-    }
+    CachedPipelineState::Creating(super::pipeline_compile::compile_pool().spawn(task))
 }
 
 #[cfg(any(
@@ -1095,7 +1096,6 @@ fn create_pipeline_task(
 ))]
 fn create_pipeline_task(
     task: impl Future<Output = Result<Pipeline, ShaderCacheError>> + Send + 'static,
-    _sync: bool,
 ) -> CachedPipelineState {
     match bevy_tasks::block_on(task) {
         Ok(pipeline) => CachedPipelineState::Ok(pipeline),

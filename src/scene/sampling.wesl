@@ -41,6 +41,9 @@ import bevy_solarik::scene::raytracing_scene_bindings::ResolvedRayHitFull;
 import bevy_solarik::scene::raytracing_scene_bindings::MIRROR_ROUGHNESS_THRESHOLD;
 import bevy_solarik::scene::raytracing_scene_bindings::emits_toward;
 import bevy_solarik::scene::collimated::collimated_weight;
+import bevy_solarik::scene::raytracing_scene_bindings::{tlas, candidate_is_solid, RAY_VISIBLE, RAY_SHADOW_ONLY};
+import bevy_solarik::scene::scene_hit::{scene_coarse, scene_triangle};
+import bevy_solarik::filtered_canopy_scene::{forest_trace_scene_impl, forest_next_seed};
 
 enable wgpu_ray_query;
 
@@ -525,17 +528,22 @@ fn trace_light_transmission_with_support(origin: vec3<f32>, light_position: vec4
 }
 
 // Parallel light rays retain the receiver footprint. A point-light connection converges at the emitter.
+//
+// Both kinds of light trace their shadow at the one call below. The driver
+// compiles a copy of the whole shadow trace for each call site that reaches
+// it, and its compile time grows with the square of that code.
 fn trace_light_footprint(origin: vec3f, light_position: vec4f, diameter: f32) -> ShadowTransmission {
     var direction = light_position.xyz;
     var distance = ray_max_distance();
+    var spread = 0.0;
     if !light_sample_is_direction(light_position.w) {
         let delta = light_position.xyz - origin;
         distance = length(delta);
         if distance <= RAY_T_MIN { return ShadowTransmission(vec4(0.0), 0.0); }
         direction = delta / distance;
-        return trace_shadow_transmission_with_support(origin, direction, distance - RAY_T_MIN, true, vec2f(diameter, -diameter/distance));
+        spread = -diameter / distance;
     }
-    var shadow = trace_shadow_transmission_with_support(origin, direction, distance - RAY_T_MIN, true, vec2f(diameter, 0.0));
+    var shadow = trace_shadow_transmission_with_support(origin, direction, distance - RAY_T_MIN, true, vec2f(diameter, spread));
     // A directional light comes from beyond the air. The sky image holds the
     // radiance that arrives below the air.
     if light_position.w == LIGHT_SAMPLE_DIRECTIONAL {
@@ -581,22 +589,83 @@ fn trace_surface_shadow(origin: vec3f, direction: vec3f, ray_t_max: f32, include
         if !scene_hit_is_miss(hit) { return ShadowTransmission(vec4(0.0), hit.t); }
         return ShadowTransmission(vec4(medium_transmission(medium_at(origin), ray_t_max), 1.0), ray_t_max);
     }
-    var transmission = vec4(medium_transmission(medium_at(origin), ray_t_max), 1.0);
-    var ray_t_min = RAY_T_MIN;
-    for (var panes = 0u; panes <= 32u; panes += 1u) {
-        if ray_t_max < ray_t_min { return ShadowTransmission(transmission, max(ray_t_max, 0.0)); }
-@if(RAY_MATERIAL_FOOTPRINTS) {
-        let ray = trace_shadow_ray_filtered(origin, direction, ray_t_min, ray_t_max, RAY_FLAG_NONE, true, cone);
+    // One traversal gathers every pane and diffuse layer the ray crosses.
+    var light = ShadowLight(vec4(medium_transmission(medium_at(origin), ray_t_max), 1.0), SHADOW_UNBLOCKED, 0u);
+    trace_shadow_layers(&light, origin, direction, ray_t_max, include_coverage, cone);
+    if light.blocker < SHADOW_UNBLOCKED { return ShadowTransmission(vec4(0.0), light.blocker); }
+    return ShadowTransmission(light.transmission, max(ray_t_max, 0.0));
 }
-@if(!RAY_MATERIAL_FOOTPRINTS) {
-        let ray = trace_shadow_ray(origin, direction, ray_t_min, ray_t_max, RAY_FLAG_NONE, true);
+
+// No surface stopped the light.
+const SHADOW_UNBLOCKED: f32 = 3.0e38;
+// More layers than this stop the light.
+const SHADOW_MAX_LAYERS: u32 = 32u;
+// The layers one traversal can gather. A ray that crosses more walks them.
+const SHADOW_GATHERED_LAYERS: u32 = 4u;
+
+// The light a shadow ray still carries, the distance at which a surface or
+// its layers stopped it, and how many layers it has crossed.
+struct ShadowLight {
+    transmission: vec4f,
+    blocker: f32,
+    count: u32,
 }
-        if scene_hit_is_miss(ray) { return ShadowTransmission(transmission, ray_t_max); }
-        if panes == 32u { return ShadowTransmission(vec4(0.0), ray.t); }
-        let raw_material = scene_hit_material(ray);
-        if (raw_material.flags & (MATERIAL_FLAG_ALPHA_BLEND | MATERIAL_FLAG_DIFFUSE_BLEND)) == 0u {
-            return ShadowTransmission(vec4(0.0), ray.t);
+
+// A pane or a diffuse layer that a traversal reported.
+struct ShadowLayer {
+    t: f32,
+    slot: u32,
+    primitive: u32,
+    barycentrics: vec2f,
+    front_face: bool,
+}
+
+// The layers of one traversal, nearest first.
+struct GatheredLayers {
+    layers: array<ShadowLayer, SHADOW_GATHERED_LAYERS>,
+    count: u32,
+    overflow: bool,
+}
+
+// A pane or diffuse coverage, which light passes; anything else blocks it.
+fn is_shadow_layer(flags: u32) -> bool {
+    return (flags & (MATERIAL_FLAG_ALPHA_BLEND | MATERIAL_FLAG_DIFFUSE_BLEND)) != 0u;
+}
+
+// Keeps a reported layer in order of distance. The hardware reports the
+// layers of a traversal in any order, and may report one twice.
+fn gather_shadow_layer(gathered: ptr<function, GatheredLayers>, layer: ShadowLayer) {
+    if (*gathered).count == SHADOW_GATHERED_LAYERS {
+        (*gathered).overflow = true;
+        return;
+    }
+    var index = (*gathered).count;
+    while index > 0u && (*gathered).layers[index - 1u].t > layer.t {
+        (*gathered).layers[index] = (*gathered).layers[index - 1u];
+        index -= 1u;
+    }
+    (*gathered).layers[index] = layer;
+    (*gathered).count += 1u;
+}
+
+// Passes the light through the gathered layers that lie before
+// `nearest_surface`, nearest first, and stops it at that surface. The result
+// is that of one closest-hit traversal per layer: such a traversal starts
+// RAY_T_MIN past the layer before it, so a layer closer than that to the one
+// before it does not count, nor does a layer reported twice.
+fn fold_shadow_layers(light: ptr<function, ShadowLight>, gathered: ptr<function, GatheredLayers>, nearest_surface: f32, direction: vec3f, include_coverage: bool, cone: vec2f) {
+    var next_start = 0.0;
+    for (var index = 0u; index < (*gathered).count; index += 1u) {
+        let layer = (*gathered).layers[index];
+        if layer.t >= nearest_surface { break; }
+        if layer.t < next_start { continue; }
+        next_start = layer.t + RAY_T_MIN;
+        (*light).count += 1u;
+        if (*light).count > SHADOW_MAX_LAYERS {
+            (*light).blocker = layer.t;
+            return;
         }
+        let ray = scene_triangle(layer.t, layer.slot, layer.primitive, layer.barycentrics, layer.front_face);
 @if(RAY_MATERIAL_FOOTPRINTS) {
         let hit = resolve_ray_hit_filtered(ray, direction, advance_ray_cone(cone, ray.t));
 }
@@ -604,21 +673,98 @@ fn trace_surface_shadow(origin: vec3f, direction: vec3f, ray_t_max: f32, include
         let hit = resolve_ray_hit_full(ray);
 }
         let alpha = clamp(scene_hit_alpha(ray, hit), 0.0, 1.0);
-        if (raw_material.flags & MATERIAL_FLAG_ALPHA_BLEND) != 0u {
+        if (scene_hit_material(ray).flags & MATERIAL_FLAG_ALPHA_BLEND) != 0u {
             let weights = thin_glass_weights(-direction, hit.geometric_world_normal,
                 hit.material.base_color, alpha, hit.material.reflectance);
-            transmission *= vec4(weights.rgb, 1.0 - weights.a);
-        } else if (raw_material.flags & MATERIAL_FLAG_DIFFUSE_BLEND) != 0u {
-            if include_coverage { transmission *= 1.0 - alpha; }
-        } else {
-            return ShadowTransmission(vec4(0.0), ray.t);
+            (*light).transmission *= vec4(weights.rgb, 1.0 - weights.a);
+        } else if include_coverage {
+            (*light).transmission *= 1.0 - alpha;
         }
-        if all(transmission.rgb <= vec3(0.0)) { return ShadowTransmission(vec4(0.0), ray.t); }
-        ray_t_min = ray.t + RAY_T_MIN;
+        if all((*light).transmission.rgb <= vec3(0.0)) {
+            (*light).blocker = layer.t;
+            return;
+        }
     }
-    return ShadowTransmission(vec4(0.0), max(ray_t_max, 0.0));
+    if nearest_surface < SHADOW_UNBLOCKED { (*light).blocker = nearest_surface; }
 }
 // End shadow transport
+
+// The traversals of a shadow ray through panes and diffuse layers.
+//
+// Opaque and cut-out hits commit as in any closest-hit query, and the nearest
+// of them is the surface that stops the light. A pane or diffuse layer is
+// gathered and left uncommitted, so the query runs on past it and one
+// traversal finds them all. `fold_shadow_layers` then passes the light
+// through the gathered layers.
+//
+// With alpha testing off a pane is built opaque and commits like a wall, and
+// a ray can cross more layers than one traversal gathers. Such a ray starts
+// over and walks its layers nearest first: each traversal commits the next
+// layer, and the one after starts past it.
+//
+// Both ways share one ray query, one forest check and one call that resolves
+// a layer's material. The driver compiles a copy of this function for every
+// shadow ray in a pass, and its compile time grows with the square of that
+// code.
+fn trace_shadow_layers(light: ptr<function, ShadowLight>, origin: vec3f, direction: vec3f, ray_t_max: f32, include_coverage: bool, cone: vec2f) {
+    let relative_min = max(max(abs(origin.x), abs(origin.y)), abs(origin.z)) * sky_light.relative_ray_min;
+    let maximum = min(ray_t_max, ray_max_distance());
+@if(FULL_COVERAGE_TRIANGLES) {
+    // Every surface is built opaque and commits.
+    let query_flags = RAY_FLAG_FORCE_OPAQUE;
+    var walk = true;
+}
+@if(!FULL_COVERAGE_TRIANGLES) {
+    let query_flags = RAY_FLAG_NONE;
+    var walk = false;
+}
+    var t_min = RAY_T_MIN;
+    // The gathering traversal, then at most 32 layers and the traversal past them.
+    for (var traversal = 0u; traversal <= SHADOW_MAX_LAYERS + 1u && t_min <= ray_t_max; traversal += 1u) {
+        var gathered: GatheredLayers;
+        var query: ray_query;
+        rayQueryInitialize(&query, tlas, RayDesc(query_flags, RAY_VISIBLE | RAY_SHADOW_ONLY,
+            min(max(t_min, relative_min), maximum), maximum, origin, direction));
+        while rayQueryProceed(&query) {
+@if(!FULL_COVERAGE_TRIANGLES) {
+            let candidate = rayQueryGetCandidateIntersection(&query);
+            if candidate.kind != RAY_QUERY_INTERSECTION_TRIANGLE || !candidate_is_solid(candidate, true, origin, direction, cone) { continue; }
+            if walk || !is_shadow_layer(materials[material_ids[candidate.instance_custom_data]].flags) {
+                rayQueryConfirmIntersection(&query);
+            } else {
+                gather_shadow_layer(&gathered, ShadowLayer(candidate.t, candidate.instance_custom_data,
+                    candidate.primitive_index, candidate.barycentrics, candidate.front_face));
+            }
+}
+        }
+        if gathered.overflow {
+            walk = true;
+            continue;
+        }
+        let committed = rayQueryGetCommittedIntersection(&query);
+        var nearest_surface = SHADOW_UNBLOCKED;
+        var reach = maximum;
+        if committed.kind != RAY_QUERY_INTERSECTION_NONE {
+            reach = committed.t;
+            if !is_shadow_layer(materials[material_ids[committed.instance_custom_data]].flags) {
+                nearest_surface = committed.t;
+            } else if walk {
+                gather_shadow_layer(&gathered, ShadowLayer(committed.t, committed.instance_custom_data,
+                    committed.primitive_index, committed.barycentrics, committed.front_face));
+            } else {
+                walk = true;
+                continue;
+            }
+        }
+@if(!FULL_COVERAGE_TRIANGLES && !TRIANGLES_ONLY) {
+        let event = forest_trace_scene_impl(origin, direction, t_min, reach, forest_next_seed(), false);
+        if event.event.normal_hit.w > 0.0 { nearest_surface = min(nearest_surface, scene_coarse(event).t); }
+}
+        fold_shadow_layers(light, &gathered, nearest_surface, direction, include_coverage, cone);
+        if (*light).blocker < SHADOW_UNBLOCKED || !walk || gathered.count == 0u { return; }
+        t_min = gathered.layers[0].t + RAY_T_MIN;
+    }
+}
 
 fn trace_light_visibility(ray_origin: vec3<f32>, light_sample_world_position: vec4<f32>) -> f32 {
     var ray_direction = light_sample_world_position.xyz;

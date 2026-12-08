@@ -118,17 +118,25 @@ fn specular_gi(@builtin(global_invocation_id) dispatch: vec3<u32>) {
         footprint_samples = 2u;
     }
 }
-    if footprint_samples > 1u && surface.material.roughness <= MIRROR_ROUGHNESS_THRESHOLD {
-        radiance = sample_reflection_footprint(global_id.xy, depth, surface, footprint_samples, &rng);
-    } else {
-        let count = select(1u, lighting_sample_count(pixel_angle(view.clip_from_view, view.main_pass_viewport.w)),
+    // A sharp surface with several samples spreads them over the pixel's
+    // footprint. Both ways of sampling trace their paths at the one call
+    // below: the driver compiles a copy of the whole path tracer for each
+    // call site that reaches it.
+    let footprint = footprint_samples > 1u && surface.material.roughness <= MIRROR_ROUGHNESS_THRESHOLD;
+    var count = footprint_samples;
+    var incident = vec4f(0.0);
+    if !footprint {
+        count = select(1u, lighting_sample_count(pixel_angle(view.clip_from_view, view.main_pass_viewport.w)),
             settings.reconstruct != 0u && surface.material.roughness > MIRROR_ROUGHNESS_THRESHOLD);
-        let incident = raster_incident_medium(global_id.xy, settings.visibility_flags, dot(wo, surface.world_normal) > 0.0);
-        for (var i = 0u; i < count; i++) {
-            radiance += trace_primary_specular(global_id.xy, surface, wo, wo_length, 1.0, incident, &rng);
-        }
-        radiance /= f32(count);
+        incident = raster_incident_medium(global_id.xy, settings.visibility_flags, dot(wo, surface.world_normal) > 0.0);
     }
+    for (var i = 0u; i < count; i++) {
+        var origin = ReflectionOrigin(surface, wo, wo_length);
+        if footprint { origin = reflection_footprint_origin(global_id.xy, depth, surface, count, i, &rng); }
+        radiance += trace_primary_specular(global_id.xy, origin.surface, origin.outgoing, origin.distance,
+            select(1.0, 2.0, footprint), incident, &rng);
+    }
+    radiance /= f32(count);
     let factors = light_factors(surface.material, surface.world_normal, wo);
     add_light(global_id.xy, SurfaceLight(vec3f(0.0), radiance / factors.specular));
 }
@@ -141,54 +149,60 @@ fn unproject_sample(ndc: vec2f, depth: f32) -> vec3f {
 // The G-buffer owns primary visibility and all other lighting terms. Only
 // transfer the specular origin/normal to a nearby sample on a compatible
 // surface. At a depth or material boundary retain the raster primary.
-fn sample_reflection_footprint(pixel: vec2u, depth: f32, center: ResolvedGPixel, count: u32, rng: ptr<function,u32>) -> vec3f {
+//
+// Returns where sample `index` of `count` starts its reflection; the caller traces it.
+fn reflection_footprint_origin(pixel: vec2u, depth: f32, center: ResolvedGPixel, count: u32, index: u32, rng: ptr<function,u32>) -> ReflectionOrigin {
     let pixel_to_ndc = vec2f(2.0, -2.0) / view.main_pass_viewport.zw;
     let center_ndc = (vec2f(pixel) + 0.5) * pixel_to_ndc + vec2f(-1.0, 1.0);
     let pixel_width = distance(center.world_position, unproject_sample(center_ndc + pixel_to_ndc, depth));
     let center_outgoing = normalize(unproject_sample(center_ndc, 1.0) - unproject_sample(center_ndc, 0.5));
-    var sum = vec3f(0.0);
     // The first frame of new emissive detail samples opposite quadrants. Rotate
     // the diagonal across pixels and frames. The four-sample mode visits all four.
     let parity = (pixel.x + pixel.y + settings.frame_index) & 1u;
-    for (var i = 0u; i < count; i++) {
-        let quadrant = select(i, (3u * i) ^ parity, count == 2u);
-        let stratum = vec2f(f32(quadrant & 1u), f32(quadrant >> 1u));
-        let offset = (stratum + rand_vec2f(rng)) * 0.5 - 0.5;
-        let ndc = center_ndc + offset * pixel_to_ndc;
-        let near = unproject_sample(ndc, 1.0);
-        let direction = normalize(unproject_sample(ndc, 0.5) - near);
+    let quadrant = select(index, (3u * index) ^ parity, count == 2u);
+    let stratum = vec2f(f32(quadrant & 1u), f32(quadrant >> 1u));
+    let offset = (stratum + rand_vec2f(rng)) * 0.5 - 0.5;
+    let ndc = center_ndc + offset * pixel_to_ndc;
+    let near = unproject_sample(ndc, 1.0);
+    let direction = normalize(unproject_sample(ndc, 0.5) - near);
 @if(RAY_MATERIAL_FOOTPRINTS) {
-        let ray = trace_glass_ray_filtered(near, direction, 0.0, ray_max_distance(), primary_ray_cone(view.clip_from_view, view.main_pass_viewport.zw * 2.0, distance(view.world_position,near)));
+    let ray = trace_glass_ray_filtered(near, direction, 0.0, ray_max_distance(), primary_ray_cone(view.clip_from_view, view.main_pass_viewport.zw * 2.0, distance(view.world_position,near)));
 }
 @if(!RAY_MATERIAL_FOOTPRINTS) {
-        let ray = trace_glass_ray(near, direction, 0.0, ray_max_distance());
+    let ray = trace_glass_ray(near, direction, 0.0, ray_max_distance());
 }
-        var surface = center;
-        var outgoing = center_outgoing;
-        if !scene_hit_is_miss(ray) {
+    var surface = center;
+    var outgoing = center_outgoing;
+    if !scene_hit_is_miss(ray) {
 @if(RAY_MATERIAL_FOOTPRINTS) {
-            let cone = primary_ray_cone(view.clip_from_view, view.main_pass_viewport.zw * 2.0,
-                distance(view.world_position, near) + ray.t);
-            let hit = resolve_ray_hit_filtered(ray, direction, cone);
+        let cone = primary_ray_cone(view.clip_from_view, view.main_pass_viewport.zw * 2.0,
+            distance(view.world_position, near) + ray.t);
+        let hit = resolve_ray_hit_filtered(ray, direction, cone);
 }
 @if(!(RAY_MATERIAL_FOOTPRINTS)) {
-            let hit = resolve_ray_hit_full(ray);
+        let hit = resolve_ray_hit_full(ray);
 }
-            let plane_gap = abs(dot(hit.world_position - center.world_position, center.world_normal));
-            let flags = scene_hit_material(ray).flags;
-            if (flags & (MATERIAL_FLAG_ALPHA_BLEND | MATERIAL_FLAG_DIFFUSE_BLEND | MATERIAL_FLAG_SOLID_DIELECTRIC)) == 0u
-                && hit.material.roughness <= MIRROR_ROUGHNESS_THRESHOLD
-                && abs(hit.material.metallic - center.material.metallic) < 0.01
-                && dot(hit.world_normal, center.world_normal) > 0.95
-                && plane_gap <= max(RAY_T_MIN, 0.5 * pixel_width) {
-                surface.world_position = hit.world_position;
-                surface.world_normal = hit.world_normal;
-                outgoing = -direction;
-            }
+        let plane_gap = abs(dot(hit.world_position - center.world_position, center.world_normal));
+        let flags = scene_hit_material(ray).flags;
+        if (flags & (MATERIAL_FLAG_ALPHA_BLEND | MATERIAL_FLAG_DIFFUSE_BLEND | MATERIAL_FLAG_SOLID_DIELECTRIC)) == 0u
+            && hit.material.roughness <= MIRROR_ROUGHNESS_THRESHOLD
+            && abs(hit.material.metallic - center.material.metallic) < 0.01
+            && dot(hit.world_normal, center.world_normal) > 0.95
+            && plane_gap <= max(RAY_T_MIN, 0.5 * pixel_width) {
+            surface.world_position = hit.world_position;
+            surface.world_normal = hit.world_normal;
+            outgoing = -direction;
         }
-        sum += trace_primary_specular(pixel, surface, outgoing, distance(view.world_position, surface.world_position), 2.0, vec4f(0.0), rng);
     }
-    return sum / f32(count);
+    return ReflectionOrigin(surface, outgoing, distance(view.world_position, surface.world_position));
+}
+
+// The surface point a reflection path starts at, the direction back to the
+// camera and the distance from the camera.
+struct ReflectionOrigin {
+    surface: ResolvedGPixel,
+    outgoing: vec3f,
+    distance: f32,
 }
 
 fn trace_primary_specular(pixel: vec2u, surface: ResolvedGPixel, wo: vec3f, distance: f32, samples_per_axis: f32, incident: vec4f, rng: ptr<function, u32>) -> vec3f {
@@ -390,22 +404,28 @@ fn trace_glossy_in_medium(pixel_id: vec2<u32>, primary_surface: ResolvedGPixel, 
         // Two-sided leaf radiance cannot terminate in the one-sided cache.
         // The incoming emission/MIS and PSR above remain owned by this path;
         // continue scattering with the bounded two-sided surface estimator.
-        if ray_hit.material.diffuse_transmission > 0.0 || ray_hit.material.lommel {
+        //
+        // That estimator also ends a path whose cache cell is not available.
+        // Both cases reach it at the one call below, because the driver
+        // compiles a copy of the estimator for each call site.
+        var ends_in_scattering = ray_hit.material.diffuse_transmission > 0.0 || ray_hit.material.lommel;
+        if !ends_in_scattering {
+            if i >= 2u {
+                cache_diffuse = true;
+            } else if !cache_diffuse && path_roughness > DIFFUSE_GI_REUSE_ROUGHNESS_THRESHOLD {
+                var rng_copy = *rng;
+                let cell_size = get_cell_size(ray_hit.world_position, view.world_position, &rng_copy);
+                cache_diffuse = ray.t > sqrt(3.0) * cell_size;
+            }
+            if cache_diffuse {
+                let scatter = cached_diffuse_scattering(ray_hit, wo, ray.t, rng);
+                radiance += throughput * scatter.rgb;
+                ends_in_scattering = scatter.w > 0.0;
+            }
+        }
+        if ends_in_scattering {
             radiance += throughput * shade_surface_scattering(ray_hit, wo, rng);
             break;
-        }
-
-        if i >= 2u {
-            cache_diffuse = true;
-        } else if !cache_diffuse && path_roughness > DIFFUSE_GI_REUSE_ROUGHNESS_THRESHOLD {
-            var rng_copy = *rng;
-            let cell_size = get_cell_size(ray_hit.world_position, view.world_position, &rng_copy);
-            cache_diffuse = ray.t > sqrt(3.0) * cell_size;
-        }
-        if cache_diffuse {
-            let scatter = cached_diffuse_scattering(ray_hit, wo, ray.t, rng);
-            radiance += throughput * scatter.rgb;
-            if scatter.w > 0.0 { break; }
         }
 
         // Only an uninterrupted sharp reflection can resolve nested mirror images.
@@ -452,9 +472,10 @@ fn cached_diffuse_scattering(hit: ResolvedRayHitFull, wo: vec3f, ray_t: f32, rng
     let cached = query_world_cache_with_support(hit.world_position, hit.geometric_world_normal,
         view.world_position, ray_t, WORLD_CACHE_CELL_LIFETIME, rng);
     if cached.w < -1.0 {
-        // Pool pressure: evaluate the hit now. The caller ends this path so
-        // the full estimator's direct and glossy terms are counted once.
-        return vec4f(shade_surface_scattering(hit, wo, rng), 1.0);
+        // Pool pressure: a `w` of 1 asks the caller to evaluate the hit with
+        // the full estimator and end the path, so that estimator's direct
+        // and glossy terms are counted once.
+        return vec4f(0.0, 0.0, 0.0, 1.0);
     }
     let diffuse = evaluate_diffuse_brdf(wo, wi, normal, hit.material) / cosine;
     return vec4f(diffuse * cached.rgb, 0.0);

@@ -66,16 +66,21 @@ fn glass_shadow_gpu() {
             mapped_at_creation: false,
         });
         // alpha, count, distance, diffuse coverage, opaque blocker, incidence cosine.
-        for [
-            alpha,
-            count,
-            distance,
-            diffuse,
-            opaque,
-            cosine,
-            fast_kind,
-            already_visible,
-        ] in [
+        // Each case with panes runs through the one gathering traversal and,
+        // with `walk`, through the walk that panes built opaque fall back to.
+        for (
+            [
+                alpha,
+                count,
+                distance,
+                diffuse,
+                opaque,
+                cosine,
+                fast_kind,
+                already_visible,
+            ],
+            walk,
+        ) in [
             [1.0f32, 0.0, 10.0, 0.0, 0.0, 1.0, 0.0, 0.0],
             [1.0, 1.0, 10.0, 0.0, 0.0, 1.0, 0.0, 0.0],
             [0.0, 1.0, 10.0, 0.0, 0.0, 1.0, 0.0, 0.0],
@@ -97,12 +102,16 @@ fn glass_shadow_gpu() {
             [0.5, 1.0, 10.0, 0.0, 0.0, 1.0, 2.0, 0.0],
             [1.0, 0.0, 10.0, 0.0, 0.0, 1.0, 1.0, 1.0],
             [0.4, 0.0, 10.0, 0.0, 0.0, 1.0, 2.0, 1.0],
-        ] {
+        ]
+        .into_iter()
+        .flat_map(|case| [(case, 0.0f32), (case, 1.0)])
+        {
             let tint = [0.2f32, 0.5, 0.8];
             let input = [
                 [tint[0], tint[1], tint[2], alpha],
                 [0.5, count, distance, diffuse],
                 [opaque, cosine, fast_kind, already_visible],
+                [walk, 0.0, 0.0, 0.0],
             ];
             let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: None,
@@ -170,6 +179,14 @@ fn glass_shadow_gpu() {
                 assert!(
                     (*value - expected).abs() < 2e-5,
                     "case {input:?}: {result:?}, channel{i} expected{expected}"
+                );
+            }
+            // One traversal gathers up to four layers, and the fixture
+            // reports the nearest pane twice.
+            if fast_kind == 0.0 && opaque == 0.0 && walk == 0.0 && count <= 3.0 {
+                assert_eq!(
+                    result[4], 1.0,
+                    "case {input:?}: a shadow ray through panes makes one traversal"
                 );
             }
             if fast_kind > 0.0 || opaque > 0.0 {

@@ -124,9 +124,14 @@ impl Caustics {
         if !scene.has_sun_caustics {
             return None;
         }
-        self.passes
+        // Queue every pass before looking for one that is not ready, so they
+        // compile side by side.
+        let ids: Vec<_> = self
+            .passes
             .iter()
             .map(|pipelines| pipelines.select(scene.shader_variant()).id(cache))
+            .collect();
+        ids.into_iter()
             .find(|&id| cache.get_compute_pipeline(id).is_none())
     }
 }
