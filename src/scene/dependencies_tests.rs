@@ -60,7 +60,7 @@ impl Fixture {
             },
             &BlasManager::default(),
             &StandardMaterialAssets::extract_resource(&self.materials),
-            &RenderAssets::default(),
+            &RenderAssets::<GpuImage>::default(),
             (
                 &self.detailed,
                 &self.gaussian,
@@ -207,7 +207,7 @@ fn only_resident_opaque_color_maps_can_keep_irradiance_points() {
             f.used,
             material,
             7,
-            &RenderAssets::default(),
+            &RenderAssets::<GpuImage>::default(),
             (&f.detailed, &f.gaussian, &f.lommel, &f.subsurface),
         )
     };
@@ -241,7 +241,7 @@ fn a_material_stays_unchecked_until_something_it_reads_changes() {
             },
             &BlasManager::default(),
             &StandardMaterialAssets::extract_resource(&f.materials),
-            &RenderAssets::default(),
+            &RenderAssets::<GpuImage>::default(),
             (&f.detailed, &f.gaussian, &f.lommel, &f.subsurface),
             [None; 2],
         )
@@ -269,11 +269,140 @@ fn a_material_no_longer_used_is_forgotten_and_a_new_one_is_a_change() {
         },
         &BlasManager::default(),
         &StandardMaterialAssets::extract_resource(&f.materials),
-        &RenderAssets::default(),
+        &RenderAssets::<GpuImage>::default(),
         (&f.detailed, &f.gaussian, &f.lommel, &f.subsurface),
         [None; 2],
     );
     assert_eq!(changes.materials, HashSet::from_iter([f.unused]));
     assert!(!f.dependencies.materials.contains_key(&f.used));
     assert!(changes.material_table_changed);
+}
+
+/// Image states by id, standing in for the resident images.
+#[derive(Default)]
+struct Images(HashMap<AssetId<Image>, ImageState>);
+impl ImageLookup for Images {
+    fn state(&self, id: AssetId<Image>) -> ImageState {
+        self.0.get(&id).copied().flatten()
+    }
+    fn size_2d(&self, id: AssetId<Image>) -> Option<UVec2> {
+        self.state(id).map(|_| UVec2::ONE)
+    }
+}
+fn resident(revision: u64) -> ImageState {
+    Some((
+        TextureId::new(),
+        TextureViewId::new(),
+        SamplerId::new(),
+        revision,
+    ))
+}
+
+/// A material reading one map, observed with only image changes reported
+/// after the first observation.
+struct Streamed {
+    dependencies: Dependencies,
+    materials: Assets<StandardMaterial>,
+    material: AssetId<StandardMaterial>,
+    map: AssetId<Image>,
+    images: Images,
+}
+impl Streamed {
+    fn new() -> Self {
+        let map = Handle::<Image>::default();
+        let mut materials = Assets::default();
+        let material = materials
+            .add(StandardMaterial {
+                base_color_texture: Some(map.clone()),
+                ..Default::default()
+            })
+            .id();
+        let mut images = Images::default();
+        images.0.insert(map.id(), resident(1));
+        let mut streamed = Self {
+            dependencies: Dependencies::default(),
+            materials,
+            material,
+            map: map.id(),
+            images,
+        };
+        let mut transitions = Transitions::default();
+        transitions.started_materials.insert(material);
+        assert!(streamed.observe(&transitions).material_table_changed);
+        streamed
+    }
+    fn observe(&mut self, transitions: &Transitions) -> Changes {
+        let extensions = (
+            DetailedRayMaterials::default(),
+            GaussianRayMaterials::default(),
+            LommelRayMaterials::default(),
+            SubsurfaceRayMaterials::default(),
+        );
+        self.dependencies.observe(
+            &Usage {
+                transitions,
+                changed_meshes: &HashSet::default(),
+                assets_changed: false,
+                images_changed: true,
+                extensions_changed: false,
+            },
+            &BlasManager::default(),
+            &StandardMaterialAssets::extract_resource(&self.materials),
+            &self.images,
+            (&extensions.0, &extensions.1, &extensions.2, &extensions.3),
+            [None; 2],
+        )
+    }
+    fn stream(&mut self, state: ImageState) -> Changes {
+        self.images.0.insert(self.map, state);
+        self.observe(&Transitions::default())
+    }
+}
+
+#[test]
+fn a_replaced_image_keeps_the_material_row_and_asks_for_its_new_view() {
+    let mut streamed = Streamed::new();
+    let changes = streamed.stream(resident(2));
+    assert_eq!(changes.materials, HashSet::from_iter([streamed.material]));
+    assert!(!changes.material_table_changed, "the row keeps its indices");
+    assert_eq!(changes.rebound_images, HashSet::from_iter([streamed.map]));
+    assert!(
+        changes.only_color_images,
+        "lighting history still sees a colour map change"
+    );
+}
+
+#[test]
+fn an_image_updated_in_place_changes_neither_row_nor_view() {
+    let mut streamed = Streamed::new();
+    let state = streamed.images.state(streamed.map);
+    let (texture, view, sampler, revision) = state.unwrap();
+    let changes = streamed.stream(Some((texture, view, sampler, revision + 1)));
+    assert_eq!(changes.materials, HashSet::from_iter([streamed.material]));
+    assert!(!changes.material_table_changed);
+    assert!(changes.rebound_images.is_empty());
+}
+
+#[test]
+fn an_image_leaving_or_arriving_changes_the_material_table() {
+    let mut streamed = Streamed::new();
+    let changes = streamed.stream(None);
+    assert!(
+        changes.material_table_changed,
+        "the material leaves the table"
+    );
+    assert!(changes.rebound_images.is_empty());
+    let changes = streamed.stream(resident(3));
+    assert!(
+        changes.material_table_changed,
+        "the material enters the table"
+    );
+    assert!(changes.rebound_images.is_empty());
+    assert!(
+        streamed
+            .stream(resident(4))
+            .rebound_images
+            .contains(&streamed.map),
+        "a later replacement is a rebind again"
+    );
 }

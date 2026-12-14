@@ -12,6 +12,37 @@ pub(super) struct MaterialBindings {
     pub scan_samplers: Vec<Sampler>,
     /// No admitted material reads a texture.
     pub untextured: bool,
+    /// Each image's position in `textures` and `samplers`.
+    texture_positions: HashMap<AssetId<Image>, u32>,
+    /// Each atlas's position in `scan_textures` and `scan_samplers`.
+    scan_positions: HashMap<AssetId<Image>, u32>,
+}
+impl MaterialBindings {
+    /// Put the current view and sampler of each replaced image in its place.
+    /// Returns whether any array changed.
+    pub(super) fn rebind(
+        &mut self,
+        images: &RenderAssets<GpuImage>,
+        rebound: &HashSet<AssetId<Image>>,
+    ) -> bool {
+        let mut changed = false;
+        for id in rebound {
+            let Some(image) = images.get(*id) else {
+                continue;
+            };
+            if let Some(&position) = self.texture_positions.get(id) {
+                self.textures[position as usize] = image.texture_view.clone();
+                self.samplers[position as usize] = image.sampler.clone();
+                changed = true;
+            }
+            if let Some(&position) = self.scan_positions.get(id) {
+                self.scan_textures[position as usize] = image.texture_view.clone();
+                self.scan_samplers[position as usize] = image.sampler.clone();
+                changed = true;
+            }
+        }
+        changed
+    }
 }
 
 /// What a material row is made from.
@@ -111,6 +142,8 @@ pub(super) fn build(
         scan_textures: arrays.scan_textures.vec,
         scan_samplers: arrays.scan_samplers,
         untextured,
+        texture_positions: arrays.textures.map,
+        scan_positions: arrays.scan_textures.map,
     };
     (table, bindings)
 }

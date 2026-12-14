@@ -11,6 +11,7 @@ use super::{
 };
 use bevy_asset::AssetId;
 use bevy_image::Image;
+use bevy_math::UVec2;
 use bevy_mesh::Mesh;
 use bevy_pbr::StandardMaterial;
 use bevy_platform::collections::{HashMap, HashSet};
@@ -21,7 +22,40 @@ use bevy_render::{
 };
 use core::hash::{Hash, Hasher};
 
-type ImageState = Option<(TextureId, SamplerId, u64)>;
+/// A resident image's texture, view, sampler and content revision.
+pub(super) type ImageState = Option<(TextureId, TextureViewId, SamplerId, u64)>;
+
+/// What the tracker reads of the scene's images.
+pub(super) trait ImageLookup {
+    /// The image's state, `None` while it is not resident.
+    fn state(&self, id: AssetId<Image>) -> ImageState;
+    /// The image's size, `None` while it is not resident.
+    fn size_2d(&self, id: AssetId<Image>) -> Option<UVec2>;
+}
+impl ImageLookup for RenderAssets<GpuImage> {
+    fn state(&self, id: AssetId<Image>) -> ImageState {
+        self.get(id).map(|image| {
+            (
+                image.texture.id(),
+                image.texture_view.id(),
+                image.sampler.id(),
+                image.content_revision,
+            )
+        })
+    }
+    fn size_2d(&self, id: AssetId<Image>) -> Option<UVec2> {
+        self.get(id).map(GpuImage::size_2d)
+    }
+}
+
+/// An image still resident whose texture, view or sampler was replaced.
+fn rebound(old: ImageState, now: ImageState) -> bool {
+    matches!(
+        (old, now),
+        (Some((texture, view, sampler, _)), Some((next_texture, next_view, next_sampler, _)))
+            if (texture, view, sampler) != (next_texture, next_view, next_sampler)
+    )
+}
 
 #[derive(PartialEq)]
 struct EnvironmentImages {
@@ -35,16 +69,17 @@ struct MaterialState {
     images: Vec<ImageState>,
     emitter: bool,
     color_maps_only: bool,
-    emissive_extent: bevy_math::UVec2,
+    emissive_extent: UVec2,
     ready: bool,
 }
 impl MaterialState {
+    /// The material's row and texture indices stay: it was and is complete,
+    /// with the same asset, extensions and images.
+    fn keeps_row_of(&self, old: &Self) -> bool {
+        old.ready && self.ready && old.hash == self.hash && old.uses == self.uses
+    }
     fn is_color_update_from(&self, old: &Self) -> bool {
-        old.ready
-            && self.ready
-            && self.color_maps_only
-            && old.hash == self.hash
-            && old.uses == self.uses
+        self.color_maps_only && self.keeps_row_of(old)
     }
 }
 
@@ -62,11 +97,8 @@ impl Sealed {
     fn images(&self) -> impl Iterator<Item = AssetId<Image>> + '_ {
         self.uses.maps.iter().chain(&self.uses.atlases).copied()
     }
-    fn state(&self, images: &RenderAssets<GpuImage>) -> MaterialState {
-        let states: Vec<_> = self
-            .images()
-            .map(|id| image_state(images, Some(id)))
-            .collect();
+    fn state(&self, images: &impl ImageLookup) -> MaterialState {
+        let states: Vec<_> = self.images().map(|id| images.state(id)).collect();
         MaterialState {
             hash: self.hash,
             uses: self.uses.clone(),
@@ -76,8 +108,8 @@ impl Sealed {
             color_maps_only: self.color_maps_only,
             emissive_extent: self
                 .emissive
-                .and_then(|id| images.get(id))
-                .map_or(bevy_math::UVec2::ZERO, GpuImage::size_2d),
+                .and_then(|id| images.size_2d(id))
+                .unwrap_or(UVec2::ZERO),
         }
     }
 }
@@ -130,7 +162,13 @@ pub(super) struct Changes {
     pub meshes: HashSet<AssetId<Mesh>>,
     pub materials: HashSet<AssetId<StandardMaterial>>,
     pub global: bool,
+    /// A used material's row may have changed, or materials started or
+    /// stopped being used: the material table must be built again.
     pub material_table_changed: bool,
+    /// Images that used materials read, still resident under a replaced
+    /// texture, view or sampler. Rows keep their texture indices; the
+    /// texture arrays need the new views.
+    pub rebound_images: HashSet<AssetId<Image>>,
     /// All changed surfaces kept the same opaque geometry and normal field.
     pub only_color_images: bool,
     pub gained_emissive_detail: bool,
@@ -141,15 +179,6 @@ impl Changes {
     pub fn affects(&self, input: &RayInstanceInput) -> bool {
         self.meshes.contains(&input.mesh) || self.materials.contains(&input.material)
     }
-}
-fn image_state(images: &RenderAssets<GpuImage>, handle: Option<AssetId<Image>>) -> ImageState {
-    handle.and_then(|id| images.get(id)).map(|image| {
-        (
-            image.texture.id(),
-            image.sampler.id(),
-            image.content_revision,
-        )
-    })
 }
 type Extensions<'a> = (
     &'a crate::surface_detail::DetailedRayMaterials,
@@ -199,7 +228,7 @@ fn extended_material_state(
     id: AssetId<StandardMaterial>,
     material: &StandardMaterial,
     fingerprint: u64,
-    images: &RenderAssets<GpuImage>,
+    images: &impl ImageLookup,
     extensions: Extensions<'_>,
 ) -> MaterialState {
     seal(id, material, fingerprint, extensions).state(images)
@@ -251,7 +280,7 @@ impl Dependencies {
         usage: &Usage<'_>,
         blas: &BlasManager,
         materials: &StandardMaterialAssets,
-        images: &RenderAssets<GpuImage>,
+        images: &impl ImageLookup,
         extensions: Extensions<'_>,
         [sky, weather]: [Option<AssetId<Image>>; 2],
     ) -> Changes {
@@ -264,9 +293,9 @@ impl Dependencies {
             // The sky pass compares the resident texels, including in-place queue writes.
             // Its upload counter can advance even when all sampled pixels are identical.
             sky: sky
-                .and_then(|id| images.get(id))
-                .map(|image| (image.texture_view.id(), image.sampler.id())),
-            weather: image_state(images, weather),
+                .and_then(|id| images.state(id))
+                .map(|(_, view, sampler, _)| (view, sampler)),
+            weather: weather.and_then(|id| images.state(id)),
         };
         changes.global = self
             .global_images
@@ -279,17 +308,21 @@ impl Dependencies {
             self.forget_material(*id);
         }
         let mut check = usage.transitions.started_materials.clone();
+        if usage.images_changed {
+            let changed = self.materials_of_changed_images(images, &mut changes.rebound_images);
+            check.extend(changed);
+        }
         if usage.assets_changed || usage.extensions_changed {
             check.extend(self.materials.keys().chain(&self.missing).copied());
-        } else if usage.images_changed {
-            check.extend(self.materials_of_changed_images(images));
         }
+        let mut rows_changed = false;
         for id in check {
             let reseal = usage.extensions_changed;
-            self.check_material(id, reseal, (materials, images, extensions), &mut changes);
+            rows_changed |=
+                self.check_material(id, reseal, (materials, images, extensions), &mut changes);
         }
         let count_changed = self.materials.len() != published;
-        changes.material_table_changed = !changes.materials.is_empty() || count_changed;
+        changes.material_table_changed = rows_changed || count_changed;
         changes.only_color_images &=
             !changes.materials.is_empty() && changes.meshes.is_empty() && !count_changed;
         changes
@@ -323,28 +356,31 @@ impl Dependencies {
         }
     }
 
+    /// Compare a used material with its last state. Returns whether its
+    /// row in the material table may have changed.
     fn check_material(
         &mut self,
         id: AssetId<StandardMaterial>,
         reseal: bool,
         (materials, images, extensions): (
             &StandardMaterialAssets,
-            &RenderAssets<GpuImage>,
+            &impl ImageLookup,
             Extensions<'_>,
         ),
         changes: &mut Changes,
-    ) {
+    ) -> bool {
         let Some(material) = materials.get(&id) else {
             self.unseal(id);
             self.missing.insert(id);
             self.emitters.remove(&id);
-            if self.materials.remove(&id).is_some() {
+            let removed = self.materials.remove(&id).is_some();
+            if removed {
                 // An unknown used material must fail closed.
                 changes.materials.insert(id);
                 changes.only_color_images = false;
                 changes.global = true;
             }
-            return;
+            return removed;
         };
         self.missing.remove(&id);
         let fingerprint = materials.fingerprint(&id);
@@ -360,15 +396,17 @@ impl Dependencies {
                 let entry = self
                     .images
                     .entry(image)
-                    .or_insert_with(|| (image_state(images, Some(image)), HashSet::default()));
+                    .or_insert_with(|| (images.state(image), HashSet::default()));
                 entry.1.insert(id);
             }
             self.sealed.insert(id, sealed);
         }
         let state = self.sealed[&id].state(images);
         let old = self.materials.get(&id);
+        let mut row_changed = false;
         if old != Some(&state) {
             changes.materials.insert(id);
+            row_changed = !old.is_some_and(|previous| state.keeps_row_of(previous));
             if let Some(previous) = old
                 && state.is_color_update_from(previous)
             {
@@ -385,17 +423,24 @@ impl Dependencies {
             self.emitters.remove(&id);
         }
         self.materials.insert(id, state);
+        row_changed
     }
 
-    /// Materials that read an image whose state changed since it was last read.
+    /// Materials that read an image whose state changed since it was last
+    /// read. Images still resident under a new texture, view or sampler are
+    /// added to `rebound`.
     fn materials_of_changed_images(
         &mut self,
-        images: &RenderAssets<GpuImage>,
+        images: &impl ImageLookup,
+        rebound_images: &mut HashSet<AssetId<Image>>,
     ) -> Vec<AssetId<StandardMaterial>> {
         let mut changed = Vec::new();
         for (&image, (state, users)) in &mut self.images {
-            let now = image_state(images, Some(image));
+            let now = images.state(image);
             if *state != now {
+                if rebound(*state, now) {
+                    rebound_images.insert(image);
+                }
                 *state = now;
                 changed.extend(users.iter().copied());
             }

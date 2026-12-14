@@ -657,26 +657,34 @@ fn profile_slots(cache: &SceneCache, added: usize, removed: usize, dirty: usize)
 }
 
 /// One line per prepared frame while CPU profiling is enabled: the time
-/// `scene.prepare` took, how many slots it published, whether it published
-/// every slot, and the time of its TLAS encode, which `scene.prepare` includes.
+/// `scene.prepare` took, how many slots it published, why it published every
+/// slot if it did, and the time of its TLAS encode, which `scene.prepare`
+/// includes. Material counts say what changed the material table.
 struct FrameLog {
     start: Instant,
     frame: Option<u32>,
     published: usize,
-    full: bool,
+    full_cause: Option<&'static str>,
     tlas_encode_ms: f64,
     instances: usize,
+    /// Materials that started and stopped being used, and used materials
+    /// whose state changed.
+    materials: [usize; 3],
+    rebound_images: usize,
 }
 impl Drop for FrameLog {
     fn drop(&mut self) {
         let ms = self.start.elapsed().as_secs_f64() * 1000.0;
+        let [started, stopped, changed] = self.materials;
         tracing::info!(
-            "scene.prepare frame={} ms={ms:.4} dirty={} full={} tlas_encode_ms={:.4} instances={}",
+            "scene.prepare frame={} ms={ms:.4} dirty={} full={} cause={} tlas_encode_ms={:.4} instances={} materials_started={started} materials_stopped={stopped} materials_changed={changed} rebound_images={}",
             self.frame.map_or(-1, i64::from),
             self.published,
-            u8::from(self.full),
+            u8::from(self.full_cause.is_some()),
+            self.full_cause.unwrap_or("none"),
             self.tlas_encode_ms,
             self.instances,
+            self.rebound_images,
         );
     }
 }
@@ -934,9 +942,11 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         start: Instant::now(),
         frame: frame_id,
         published: 0,
-        full: false,
+        full_cause: None,
         tlas_encode_ms: 0.0,
         instances: count,
+        materials: [0; 3],
+        rebound_images: 0,
     });
     let _cpu_profile = bevy_render::diagnostic::profile_scope("scene.prepare");
     bevy_render::diagnostic::profile_value("scene.ray_instances", count as f64, "count");
@@ -1035,7 +1045,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         },
         &blas_manager,
         &material_assets,
-        &texture_assets,
+        &*texture_assets,
         (&detailed, &gaussian, &lommel, &subsurface),
         [inputs.sky, inputs.weather],
     );
@@ -1183,14 +1193,27 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         .inputs
         .as_ref()
         .is_some_and(|old| old.alpha_testing != inputs.alpha_testing);
-    let full = !scene_cache.current
-        || dense_reference
-        || changes.material_table_changed
-        || changes.global
-        || collimated.is_changed()
-        || fallback_texture.is_changed()
-        || alpha_testing_changed
-        || !tlas_fits;
+    let full_cause = [
+        (!scene_cache.current, "unpublished"),
+        (dense_reference, "dense_reference"),
+        (changes.material_table_changed, "material_table"),
+        (collimated.is_changed(), "collimated"),
+        (fallback_texture.is_changed(), "fallback_image"),
+        (alpha_testing_changed, "alpha_testing"),
+        (!tlas_fits, "tlas_capacity"),
+    ]
+    .into_iter()
+    .find_map(|(cause, name)| cause.then_some(name));
+    let full = full_cause.is_some();
+    if let Some(log) = &mut log {
+        log.full_cause = full_cause;
+        log.materials = [
+            transitions.started_materials.len(),
+            transitions.stopped_materials.len(),
+            changes.materials.len(),
+        ];
+        log.rebound_images = changes.rebound_images.len();
+    }
     let light_inputs_changed = scene_cache
         .inputs
         .as_ref()
@@ -1224,7 +1247,20 @@ pub(crate) fn prepare_raytracing_scene_bindings(
             &render_device,
             count,
         );
+    } else if !changes.rebound_images.is_empty()
+        && scene_cache
+            .materials
+            .as_mut()
+            .is_some_and(|materials| materials.rebind(&texture_assets, &changes.rebound_images))
+    {
+        // Streamed images replaced under kept rows: new views, same indices.
+        scene_cache.revisions[0] += 1;
     }
+    bevy_render::diagnostic::profile_value(
+        "scene.rebound_images",
+        changes.rebound_images.len() as f64,
+        "count",
+    );
     let SceneCache {
         storage,
         tlas,
@@ -1306,7 +1342,6 @@ pub(crate) fn prepare_raytracing_scene_bindings(
     dirty_causes[DirtyCause::Forced as usize] = published.saturating_sub(changed_inputs.len());
     if let Some(log) = &mut log {
         log.published = published;
-        log.full = full;
     }
 
     // Readiness failures can swap active positions during the loop above.
