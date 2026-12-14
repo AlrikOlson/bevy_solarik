@@ -6,6 +6,23 @@ mod scene_tlas;
 use bevy_render::{renderer::initialize_headless_renderer, settings::WgpuSettings};
 use wgpu::util::DeviceExt;
 
+/// The compact descriptor positions whose slot moved or is marked.
+fn changed_dense_slots(
+    old: &[u32],
+    next: impl Iterator<Item = u32>,
+    dirty: impl Fn(u32) -> bool,
+) -> Vec<(u32, u32)> {
+    next.enumerate()
+        .filter(|(index, slot)| old.get(*index) != Some(slot) || dirty(*slot))
+        .map(|(index, slot)| {
+            (
+                u32::try_from(index).expect("TLAS descriptor capacity"),
+                slot,
+            )
+        })
+        .collect()
+}
+
 #[test]
 fn persistent_tlas_preserves_sparse_custom_slots_through_readiness_empty_return_and_reuse() {
     bevy_platform::future::block_on(async {
@@ -158,14 +175,11 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
             }
             let publish: Vec<_> = if dense {
                 let old: Vec<_> = previous_dense.iter().map(|&(_, slot)| slot).collect();
-                let changed = scene_tlas::changed_dense_slots(
-                    &old,
-                    positions.iter().map(|&(_, slot)| slot),
-                    |slot| {
+                let changed =
+                    changed_dense_slots(&old, positions.iter().map(|&(_, slot)| slot), |slot| {
                         full || previous_dense.iter().find(|p| p.1 == slot)
                             != positions.iter().find(|p| p.1 == slot)
-                    },
-                );
+                    });
                 for index in required..previous_dense.len() {
                     scene_tlas::publish_slot(tlas, index as u32, None);
                 }

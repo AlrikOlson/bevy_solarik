@@ -9,7 +9,12 @@
 //! slots joining or leaving it change. So republishing just the dirty slots,
 //! in ascending order, ends with the same rows, TLAS entries and scene-wide
 //! values as republishing every slot in that order.
+//!
+//! A mesh's source is read once and kept until the mesh changes. The caller
+//! names the changed meshes with [`Publication::dirty_slots`], which forgets
+//! their sources and adds every user of them to the slots to publish.
 use super::*;
+use crate::scene::scene_users::SceneUsers;
 use alloc::collections::BTreeMap;
 
 #[cfg(test)]
@@ -42,22 +47,53 @@ pub(super) trait MeshFacts {
     fn world_areas(&self, mesh: AssetId<Mesh>, transform: Mat4) -> (f64, f32);
 }
 
-/// Binding-array positions of the buffers that mesh sources name, in order of
-/// first use. Positions stay fixed until the next full rebuild.
+/// Binding-array positions of the buffers that kept mesh sources name. A
+/// position is freed when no kept source names its buffer any more, so a
+/// replaced slab buffer is not held, and the next new buffer takes the
+/// lowest free position.
 #[derive(Default)]
 pub(super) struct BindingList {
-    ids: Vec<BufferId>,
+    ids: Vec<Option<BufferId>>,
+    sources: Vec<u32>,
     positions: HashMap<BufferId, u32>,
+    free: alloc::collections::BTreeSet<u32>,
+    revision: u64,
 }
 impl BindingList {
-    fn position(&mut self, id: BufferId) -> u32 {
-        *self.positions.entry(id).or_insert_with(|| {
-            self.ids.push(id);
+    fn acquire(&mut self, id: BufferId) -> u32 {
+        if let Some(&position) = self.positions.get(&id) {
+            self.sources[position as usize] += 1;
+            return position;
+        }
+        self.revision += 1;
+        let position = self.free.pop_first().unwrap_or_else(|| {
+            self.ids.push(None);
+            self.sources.push(0);
             u32::try_from(self.ids.len() - 1).expect("binding array length")
-        })
+        });
+        self.ids[position as usize] = Some(id);
+        self.sources[position as usize] = 1;
+        self.positions.insert(id, position);
+        position
     }
-    pub(super) fn ids(&self) -> &[BufferId] {
+    fn release(&mut self, position: u32) {
+        let sources = &mut self.sources[position as usize];
+        *sources -= 1;
+        if *sources == 0
+            && let Some(id) = self.ids[position as usize].take()
+        {
+            self.positions.remove(&id);
+            self.free.insert(position);
+            self.revision += 1;
+        }
+    }
+    /// Each position's buffer; `None` for a free position.
+    pub(super) fn ids(&self) -> &[Option<BufferId>] {
         &self.ids
+    }
+    /// Changes whenever a position gains or loses its buffer.
+    pub(super) fn revision(&self) -> u64 {
+        self.revision
     }
 }
 
@@ -139,7 +175,8 @@ pub(super) struct Frame<'a, F: MeshFacts> {
     pub storage: &'a mut SceneStorage,
     pub glass_entities: &'a mut HashSet<Entity>,
     pub alpha_testing: bool,
-    /// Rows whose geometry or material record changed, for the upload.
+    /// Rows whose transforms, geometry or material record changed, for the upload.
+    pub transform_rows: Vec<u32>,
     pub geometry_rows: Vec<u32>,
     pub material_rows: Vec<u32>,
 }
@@ -196,9 +233,30 @@ impl Publication {
         self.changed.extend(0..self.active.len() as u32);
     }
 
-    /// The mesh's buffers or its users must be read again.
-    pub(super) fn forget_source(&mut self, mesh: &AssetId<Mesh>) {
-        self.sources.remove(mesh);
+    /// The mesh's buffers must be read again: release its binding positions.
+    fn forget_source(&mut self, mesh: &AssetId<Mesh>) {
+        if let Some(source) = self.sources.remove(mesh) {
+            self.vertex_buffers.release(source.vertex_buffer_id);
+            self.index_buffers.release(source.index_buffer_id);
+        }
+    }
+
+    /// The slots a dirty-slot update publishes, ascending: those whose input
+    /// changed and every user of a changed mesh, whose source is read again.
+    pub(super) fn dirty_slots<'a>(
+        &mut self,
+        changed_inputs: impl Iterator<Item = u32>,
+        changed_meshes: impl Iterator<Item = &'a AssetId<Mesh>>,
+        users: &SceneUsers,
+    ) -> Vec<u32> {
+        let mut dirty: Vec<u32> = changed_inputs.collect();
+        for mesh in changed_meshes {
+            self.forget_source(mesh);
+            dirty.extend(users.mesh_users(mesh));
+        }
+        dirty.sort_unstable();
+        dirty.dedup();
+        dirty
     }
 
     /// Withdraw a slot that left the scene.
@@ -207,14 +265,16 @@ impl Publication {
         self.deactivate(slot);
     }
 
-    /// Publish one slot from its input: rows, share and TLAS membership.
+    /// Publish one slot from its input: rows, share and TLAS membership. Its
+    /// transforms are written when its input changed or it was not published.
     pub(super) fn publish<F: MeshFacts>(
         &mut self,
         slot: u32,
         input: &RayInstanceInput,
         frame: &mut Frame<'_, F>,
-        write_transform: bool,
+        input_changed: bool,
     ) {
+        let write_transform = input_changed || !self.is_active(slot);
         self.withdraw(slot, frame.glass_entities);
         let Some((material_id, material)) = self.material(input, frame) else {
             return self.deactivate(slot);
@@ -237,6 +297,9 @@ impl Publication {
             ),
             write_transform,
         );
+        if write_transform {
+            frame.transform_rows.push(slot);
+        }
         if changed.geometry {
             frame.geometry_rows.push(slot);
         }
@@ -279,10 +342,10 @@ impl Publication {
         }
         let source = facts.source(mesh)?;
         let geometry = GpuInstanceGeometryIds {
-            vertex_buffer_id: self.vertex_buffers.position(source.vertex_buffer),
+            vertex_buffer_id: self.vertex_buffers.acquire(source.vertex_buffer),
             vertex_buffer_offset: source.vertex_offset,
             vertex_stride_words: source.vertex_words,
-            index_buffer_id: self.index_buffers.position(source.index_buffer),
+            index_buffer_id: self.index_buffers.acquire(source.index_buffer),
             index_buffer_offset: source.index_offset,
             triangle_count: source.triangle_count,
             ..Default::default()
@@ -509,6 +572,14 @@ impl Publication {
         }
     }
 
+    /// Each kept mesh source.
+    #[cfg(test)]
+    pub(super) fn sources(
+        &self,
+    ) -> impl Iterator<Item = (&AssetId<Mesh>, &GpuInstanceGeometryIds)> {
+        self.sources.iter()
+    }
+
     /// Whether the emitters changed since the last light publication.
     pub(super) fn emitters_changed(&self) -> bool {
         self.emitters_changed
@@ -551,7 +622,7 @@ impl Publication {
         }
         for (entity, light, flux, spot) in &lights.local {
             let id = u32::try_from(local.len()).expect("local light count");
-            local.push(light.clone());
+            local.push(*light);
             sources.push(if *spot {
                 GpuLightSource::new_spot_light(id)
             } else {

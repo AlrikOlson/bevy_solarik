@@ -88,45 +88,40 @@ fn delta_previous_transform_settles_without_occluder_change_and_dependencies_rep
     let (initial, _) = rows_for(&mut world, &mut state, root);
     let mut cache = SceneCache::default();
     cache.slots.begin();
-    let mut dirty = Vec::new();
+    let opaque = |_| false;
+    let mut pass = InputPass::default();
     for row in initial.iter().cloned() {
-        assert!(observe_instance(&mut cache, row, false, &mut dirty));
+        observe_instance(&mut cache, row, &opaque, &mut pass);
     }
-    let first = cache.slots.get_part(initial[0].entity).unwrap();
     assert!(
-        !cache.slots.is_active(first),
-        "pending asset retains its identity"
+        pass.changed.iter().all(|(_, old)| old.is_none()),
+        "new parts"
     );
-    cache.slots.activate(first);
-    cache.slots.deactivate(first);
+    let first = cache.slots.get_part(initial[0].entity).unwrap();
     world
         .entity_mut(root)
         .insert(PreviousGlobalTransform(Affine3A::from_translation(Vec3::X)));
     let (settled, changed) = rows_for(&mut world, &mut state, root);
     assert_eq!(changed, HashSet::from_iter([root]));
-    dirty.clear();
+    let mut pass = InputPass::default();
     for (old, new) in initial.iter().zip(settled.iter()) {
         assert!(same_occluder(old, new));
-        assert!(!observe_instance(
-            &mut cache,
-            new.clone(),
-            false,
-            &mut dirty
-        ));
+        observe_instance(&mut cache, new.clone(), &opaque, &mut pass);
     }
-    assert_eq!(dirty.len(), 2, "motion history is still published");
-    dirty.clear();
+    assert_eq!(pass.changed.len(), 2, "motion history is still published");
+    let mut pass = InputPass::default();
     for row in settled.iter().cloned() {
-        observe_instance(&mut cache, row, false, &mut dirty);
+        observe_instance(&mut cache, row, &opaque, &mut pass);
     }
-    assert!(dirty.is_empty(), "settled rows are retained");
-    for row in settled.iter().cloned() {
-        observe_instance(&mut cache, row, true, &mut dirty);
-    }
+    assert!(pass.changed.is_empty(), "settled rows are retained");
+    let SceneCache {
+        publication, users, ..
+    } = &mut cache;
+    let dirty = publication.dirty_slots(core::iter::empty(), [settled[0].mesh].iter(), users);
     assert_eq!(
         dirty.len(),
         2,
-        "asset readiness forces republish even with unchanged transforms"
+        "a change to their mesh republishes unchanged inputs"
     );
     assert_eq!(cache.slots.get_part(initial[0].entity), Some(first));
     world.entity_mut(root).remove::<PreviousGlobalTransform>();
@@ -175,7 +170,7 @@ fn shared_source_pairs_match_full_expansion_without_root_transform_work() {
 }
 
 #[test]
-fn resource_user_roots_match_full_parts_at_forest_scale_and_after_replacement() {
+fn resource_users_match_full_parts_at_forest_scale_and_after_replacement() {
     let mut world = World::new();
     let forest = assembly(&[0., 1., 2.]);
     let forest_root = world.spawn(forest.clone()).id();
@@ -200,59 +195,60 @@ fn resource_user_roots_match_full_parts_at_forest_scale_and_after_replacement() 
         .id();
     ground.insert(single);
     let mut state = SystemState::<SceneRows>::new(&mut world);
-    let mut changes = super::super::dependencies::Changes::default();
-    for material_change in [false, true] {
-        changes.meshes.clear();
-        changes.materials.clear();
-        if material_change {
-            changes.materials.insert(material.id());
-        } else {
-            changes.meshes.insert(mesh.id());
-        }
-        let rows = state.get(&world).unwrap();
-        let start = std::time::Instant::now();
-        let affected = rows.affected_roots(&changes);
-        let elapsed = start.elapsed();
-        let full: HashSet<_> = rows
-            .iter()
-            .filter(|input| changes.affects(input))
-            .map(|input| input.entity.entity)
-            .collect();
-        assert_eq!(affected, full);
-        assert_eq!(affected, ground);
-        println!(
-            "ray resource target selection: {} affected, 262144 forest retained, {:?}",
-            affected.len(),
-            elapsed
-        );
+    let mut cache = SceneCache::default();
+    cache.slots.begin();
+    let opaque = |_| false;
+    let mut pass = InputPass::default();
+    for row in state.get(&world).unwrap().iter() {
+        observe_instance(&mut cache, row, &opaque, &mut pass);
     }
+    let owners = |cache: &SceneCache, slots: Vec<u32>| -> HashSet<Entity> {
+        slots
+            .into_iter()
+            .map(|slot| {
+                cache.instance_inputs[slot as usize]
+                    .as_ref()
+                    .unwrap()
+                    .entity
+                    .entity
+            })
+            .collect()
+    };
+    let start = Instant::now();
+    let mesh_users: Vec<u32> = cache.users.mesh_users(&mesh.id()).collect();
+    let material_users: Vec<u32> = cache.users.material_users(&material.id()).collect();
+    let elapsed = start.elapsed();
+    assert_eq!(owners(&cache, mesh_users), ground);
+    assert_eq!(owners(&cache, material_users), ground);
+    println!(
+        "ray resource users: {} found, 262144 forest roots kept, {:?}",
+        ground.len(),
+        elapsed
+    );
+    // The forest root becomes terrain: its three forest parts leave.
     world
         .entity_mut(forest_root)
         .insert(RaytracingAssembly3d::new(terrain.0.to_vec()));
     ground.insert(forest_root);
-    assert_eq!(state.get(&world).unwrap().affected_roots(&changes), ground);
-    world.despawn(single);
-    ground.remove(&single);
-    let replacement = world.spawn(forest).id();
-    assert_ne!(replacement, single);
-    assert_eq!(state.get(&world).unwrap().affected_roots(&changes), ground);
-    changes.materials.clear();
-    changes.meshes.insert(meshes.reserve_handle().id());
+    let rows = state.get(&world).unwrap().for_root(forest_root);
+    let mut pass = InputPass::default();
+    for part in cache.input_roots.replace(forest_root, &rows) {
+        if let Some(slot) = cache.slots.get_part(part) {
+            cache.users.set(slot.index, None, &opaque);
+        }
+    }
+    for row in rows {
+        observe_instance(&mut cache, row, &opaque, &mut pass);
+    }
+    let mesh_users: Vec<u32> = cache.users.mesh_users(&mesh.id()).collect();
+    assert_eq!(owners(&cache, mesh_users), ground);
     assert!(
-        state
-            .get(&world)
-            .unwrap()
-            .affected_roots(&changes)
-            .is_empty()
-    );
-    // Global history invalidation remains separate from per-source transform work.
-    changes.global = true;
-    assert!(
-        state
-            .get(&world)
-            .unwrap()
-            .affected_roots(&changes)
-            .is_empty()
+        cache
+            .users
+            .mesh_users(&meshes.reserve_handle().id())
+            .next()
+            .is_none(),
+        "an unused mesh has no users"
     );
 }
 

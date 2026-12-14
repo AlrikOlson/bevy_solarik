@@ -2,10 +2,27 @@
     clippy::print_stdout,
     reason = "Explicit diagnostics emit descriptor comparison timings."
 )]
-use super::{DirtySlots, changed_dense_slots};
+use super::DirtySlots;
 use bevy_platform::collections::HashSet;
 use core::hint::black_box;
 use std::time::Instant;
+
+/// The compact descriptor positions whose slot moved or is marked.
+fn changed_dense_slots(
+    old: &[u32],
+    next: impl Iterator<Item = u32>,
+    dirty: impl Fn(u32) -> bool,
+) -> Vec<(u32, u32)> {
+    next.enumerate()
+        .filter(|(index, slot)| old.get(*index) != Some(slot) || dirty(*slot))
+        .map(|(index, slot)| {
+            (
+                u32::try_from(index).expect("TLAS descriptor capacity"),
+                slot,
+            )
+        })
+        .collect()
+}
 
 #[test]
 fn spare_instance_slots_fit_the_device() {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::scene::scene_users::Transitions;
 use crate::{
     gaussian::{GaussianDielectric, GaussianRayMaterials},
     lommel::LommelRayMaterials,
@@ -18,6 +19,7 @@ struct Fixture {
     gaussian: GaussianRayMaterials,
     lommel: LommelRayMaterials,
     subsurface: SubsurfaceRayMaterials,
+    first: bool,
 }
 impl Fixture {
     fn new() -> Self {
@@ -33,13 +35,29 @@ impl Fixture {
             gaussian: GaussianRayMaterials::default(),
             lommel: LommelRayMaterials::default(),
             subsurface: SubsurfaceRayMaterials::default(),
+            first: true,
         };
         fixture.observe();
         fixture
     }
+    /// The first observation starts using one mesh and the used material;
+    /// later ones report every material, image and registry as changed.
     fn observe(&mut self) -> Changes {
+        let mut transitions = Transitions::default();
+        if core::mem::take(&mut self.first) {
+            transitions
+                .started_meshes
+                .insert(Handle::<Mesh>::default().id());
+            transitions.started_materials.insert(self.used);
+        }
         self.dependencies.observe(
-            [(Handle::<Mesh>::default().id(), self.used)].into_iter(),
+            &Usage {
+                transitions: &transitions,
+                changed_meshes: &HashSet::default(),
+                assets_changed: true,
+                images_changed: true,
+                extensions_changed: true,
+            },
             &BlasManager::default(),
             &StandardMaterialAssets::extract_resource(&self.materials),
             &RenderAssets::default(),
@@ -206,4 +224,56 @@ fn only_resident_opaque_color_maps_can_keep_irradiance_points() {
     paint.alpha_mode = bevy_material::AlphaMode::Opaque;
     paint.normal_map_texture = Some(map);
     assert!(!state(&paint).color_maps_only);
+}
+
+#[test]
+fn a_material_stays_unchecked_until_something_it_reads_changes() {
+    let mut f = Fixture::new();
+    f.materials.get_mut(f.used).unwrap().emissive.red = 1.0;
+    let quiet = |f: &mut Fixture| {
+        f.dependencies.observe(
+            &Usage {
+                transitions: &Transitions::default(),
+                changed_meshes: &HashSet::default(),
+                assets_changed: false,
+                images_changed: true,
+                extensions_changed: false,
+            },
+            &BlasManager::default(),
+            &StandardMaterialAssets::extract_resource(&f.materials),
+            &RenderAssets::default(),
+            (&f.detailed, &f.gaussian, &f.lommel, &f.subsurface),
+            [None; 2],
+        )
+    };
+    assert!(
+        quiet(&mut f).materials.is_empty(),
+        "no image a used material reads changed"
+    );
+    assert_eq!(f.observe().materials, HashSet::from_iter([f.used]));
+}
+
+#[test]
+fn a_material_no_longer_used_is_forgotten_and_a_new_one_is_a_change() {
+    let mut f = Fixture::new();
+    let mut transitions = Transitions::default();
+    transitions.stopped_materials.insert(f.used);
+    transitions.started_materials.insert(f.unused);
+    let changes = f.dependencies.observe(
+        &Usage {
+            transitions: &transitions,
+            changed_meshes: &HashSet::default(),
+            assets_changed: false,
+            images_changed: false,
+            extensions_changed: false,
+        },
+        &BlasManager::default(),
+        &StandardMaterialAssets::extract_resource(&f.materials),
+        &RenderAssets::default(),
+        (&f.detailed, &f.gaussian, &f.lommel, &f.subsurface),
+        [None; 2],
+    );
+    assert_eq!(changes.materials, HashSet::from_iter([f.unused]));
+    assert!(!f.dependencies.materials.contains_key(&f.used));
+    assert!(changes.material_table_changed);
 }

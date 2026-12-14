@@ -35,6 +35,7 @@ pub use mesh::{MeshPreparationError, prepare_raytracing_mesh};
 #[cfg(feature = "graphics_debug")]
 mod memory_profile;
 mod ray_settings;
+mod scene_users;
 mod sky_table;
 mod tlas;
 mod types;

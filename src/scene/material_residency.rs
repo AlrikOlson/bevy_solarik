@@ -23,7 +23,7 @@ pub enum MaterialTextureCapacity {
     ScanAtlases { requested: usize, limit: usize },
 }
 
-#[derive(Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub(super) struct MaterialImages {
     pub maps: Vec<AssetId<Image>>,
     pub atlases: Vec<AssetId<Image>>,

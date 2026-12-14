@@ -27,8 +27,6 @@ const MAX_COMPACTION_VERTICES_PER_FRAME: u32 = 400_000;
 #[derive(Resource, Default)]
 pub struct BlasManager {
     pub(crate) generation: u64,
-    /// GPU handles replaced by compaction in this render frame; geometry is identical.
-    pub(super) compacted: HashSet<AssetId<Mesh>>,
     revisions: HashMap<AssetId<Mesh>, u64>,
     vertex_words: HashMap<AssetId<Mesh>, u32>,
     pub(super) partial_vertex_alpha: HashSet<AssetId<Mesh>>,
@@ -45,6 +43,9 @@ pub struct BlasManager {
     /// Meshes whose BLAS was dropped because its opacity no longer matched
     /// the materials on it; rebuilt by `prepare_raytracing_blas` next frame.
     rebuild_queue: Vec<AssetId<Mesh>>,
+    /// Meshes whose BLAS handle, revision, vertex layout, bounds, vertex
+    /// alpha or triangle areas changed since the scene last took this set.
+    changed: HashSet<AssetId<Mesh>>,
 }
 
 impl BlasManager {
@@ -65,21 +66,45 @@ impl BlasManager {
         self.blas.get(mesh)
     }
 
+    /// The meshes changed since the last call, for the scene to republish
+    /// their instances.
+    pub(super) fn take_changed(&mut self) -> HashSet<AssetId<Mesh>> {
+        core::mem::take(&mut self.changed)
+    }
+
+    /// Add `required` to the meshes that need alpha-tested acceleration
+    /// structures and remove `released`, dropping each existing BLAS that was
+    /// built the other way. Costs the changed meshes only.
+    pub(super) fn update_non_opaque_meshes(
+        &mut self,
+        required: &[AssetId<Mesh>],
+        released: &[AssetId<Mesh>],
+    ) {
+        for mesh in self.opacity.update(required, released) {
+            self.drop_for_opacity(mesh);
+        }
+    }
+
     /// Tell the manager which meshes carry an alpha-masked or blended
     /// material this frame. Their BLAS is built without the OPAQUE flag so
     /// the shader gets to alpha-test every candidate hit; a BLAS built with
     /// the wrong flag is dropped here and rebuilt next frame.
     pub fn set_non_opaque_meshes(&mut self, meshes: HashSet<AssetId<Mesh>>) {
         for mesh in self.opacity.require(meshes) {
-            if self.blas.remove(&mesh).is_some() {
-                self.generation = self.generation.wrapping_add(1);
-                self.revisions.insert(mesh, self.generation);
-                #[cfg(target_vendor = "apple")]
-                if let Some(pose) = self.metal_poses.get_mut(&mesh) {
-                    pose.invalidate();
-                }
-                self.rebuild_queue.push(mesh);
+            self.drop_for_opacity(mesh);
+        }
+    }
+
+    fn drop_for_opacity(&mut self, mesh: AssetId<Mesh>) {
+        if self.blas.remove(&mesh).is_some() {
+            self.generation = self.generation.wrapping_add(1);
+            self.revisions.insert(mesh, self.generation);
+            self.changed.insert(mesh);
+            #[cfg(target_vendor = "apple")]
+            if let Some(pose) = self.metal_poses.get_mut(&mesh) {
+                pose.invalidate();
             }
+            self.rebuild_queue.push(mesh);
         }
     }
 }
@@ -103,6 +128,33 @@ impl OpacityBook {
             .iter()
             .filter(|(mesh, built)| **built != self.required_non_opaque.contains(*mesh))
             .map(|(mesh, _)| *mesh)
+            .collect();
+        for mesh in &stale {
+            self.built_non_opaque.remove(mesh);
+        }
+        stale
+    }
+
+    /// Change the requirement of the given meshes only; returns the ones whose
+    /// existing BLAS was built with the other opacity.
+    fn update(
+        &mut self,
+        required: &[AssetId<Mesh>],
+        released: &[AssetId<Mesh>],
+    ) -> Vec<AssetId<Mesh>> {
+        for mesh in released {
+            self.required_non_opaque.remove(mesh);
+        }
+        self.required_non_opaque.extend(required.iter().copied());
+        let stale: Vec<_> = required
+            .iter()
+            .chain(released)
+            .filter(|mesh| {
+                self.built_non_opaque
+                    .get(*mesh)
+                    .is_some_and(|built| *built != self.required_non_opaque.contains(*mesh))
+            })
+            .copied()
             .collect();
         for mesh in &stale {
             self.built_non_opaque.remove(mesh);
@@ -145,6 +197,7 @@ pub fn prepare_raytracing_blas(
         if blas_manager.blas.remove(asset_id).is_some() {
             blas_manager.generation = blas_manager.generation.wrapping_add(1);
         }
+        blas_manager.changed.insert(*asset_id);
         blas_manager.revisions.remove(asset_id);
         blas_manager.poses.remove(asset_id);
         #[cfg(target_vendor = "apple")]
@@ -157,6 +210,7 @@ pub fn prepare_raytracing_blas(
     }
 
     for (asset_id, mesh) in &extracted_meshes.extracted {
+        blas_manager.changed.insert(*asset_id);
         if let Some(words) = ray_vertex_words(mesh) {
             blas_manager.vertex_words.insert(*asset_id, words);
             #[cfg(target_vendor = "apple")]
@@ -239,6 +293,7 @@ pub fn prepare_raytracing_blas(
             );
 
             blas_manager.blas.insert(asset_id, blas);
+            blas_manager.changed.insert(asset_id);
             blas_manager.generation = blas_manager.generation.wrapping_add(1);
             let revision = blas_manager.generation;
             blas_manager.revisions.insert(asset_id, revision);
@@ -361,6 +416,7 @@ pub(super) fn update_posed_blas(
         manager.generation = manager.generation.wrapping_add(1);
         let revision = manager.generation;
         manager.revisions.insert(frame.mesh, revision);
+        manager.changed.insert(frame.mesh);
     }
     #[cfg(target_vendor = "apple")]
     {
@@ -476,7 +532,6 @@ pub fn compact_raytracing_blas(world: &mut bevy_ecs::world::World) {
 }
 
 fn compact_ready_blas(blas_manager: &mut BlasManager, render_queue: &RenderQueue) {
-    blas_manager.compacted.clear();
     let queue_size = blas_manager.compaction_queue.len();
     let mut meshes_processed = 0;
     let mut vertices_compacted = 0;
@@ -504,7 +559,7 @@ fn compact_ready_blas(blas_manager: &mut BlasManager, render_queue: &RenderQueue
         if blas.ready_for_compaction() {
             let compacted_blas = render_queue.compact_blas(blas);
             blas_manager.blas.insert(mesh, compacted_blas);
-            blas_manager.compacted.insert(mesh);
+            blas_manager.changed.insert(mesh);
             blas_manager.generation = blas_manager.generation.wrapping_add(1);
 
             vertices_compacted += vertex_count;
@@ -598,6 +653,23 @@ mod tests {
         book.record_built(mesh(1), true);
         book.record_built(mesh(3), false);
         assert!(book.require(HashSet::from_iter([mesh(1)])).is_empty());
+    }
+
+    #[test]
+    fn a_requirement_delta_rebuilds_only_its_own_meshes_built_the_other_way() {
+        let mut book = OpacityBook::default();
+        book.record_built(mesh(1), false);
+        book.record_built(mesh(2), true);
+        book.record_built(mesh(3), true);
+        assert!(
+            book.require(HashSet::from_iter([mesh(2), mesh(3)]))
+                .is_empty()
+        );
+        let stale: HashSet<_> = book.update(&[mesh(1)], &[mesh(2)]).into_iter().collect();
+        assert_eq!(stale, HashSet::from_iter([mesh(1), mesh(2)]));
+        assert!(book.is_non_opaque(&mesh(1)) && book.is_non_opaque(&mesh(3)));
+        assert!(!book.is_non_opaque(&mesh(2)));
+        assert!(book.update(&[mesh(3)], &[]).is_empty(), "already required");
     }
 
     #[test]

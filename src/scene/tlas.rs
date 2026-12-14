@@ -53,8 +53,7 @@ impl SceneTlas {
         (tlas, reused)
     }
 }
-/// Changed compact descriptors, including swap-removals and appended ready slots.
-/// Stable shader indices remain values; physical descriptor positions may move.
+/// Membership of scene slots, one bit each.
 pub(crate) struct DirtySlots(Vec<u64>);
 impl DirtySlots {
     pub(crate) fn new(capacity: usize, dirty: &[u32]) -> Self {
@@ -71,21 +70,6 @@ impl DirtySlots {
     pub(crate) fn contains(&self, slot: u32) -> bool {
         self.0[slot as usize / 64] & (1 << (slot % 64)) != 0
     }
-}
-pub(crate) fn changed_dense_slots(
-    old: &[u32],
-    next: impl Iterator<Item = u32>,
-    dirty: impl Fn(u32) -> bool,
-) -> Vec<(u32, u32)> {
-    next.enumerate()
-        .filter(|(index, slot)| old.get(*index) != Some(slot) || dirty(*slot))
-        .map(|(index, slot)| {
-            (
-                u32::try_from(index).expect("TLAS descriptor capacity"),
-                slot,
-            )
-        })
-        .collect()
 }
 /// Publish a physical descriptor; its custom shader index remains independent.
 /// wgpu still performs a full Build; sparse CPU publication is not a refit.

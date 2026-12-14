@@ -3,10 +3,12 @@
 mod input_tests;
 #[path = "instance_publication.rs"]
 mod instance_publication;
-#[path = "publication_delta.rs"]
-mod publication_delta;
+#[path = "material_table.rs"]
+mod material_table;
 #[path = "publication_rows.rs"]
 mod publication_rows;
+#[path = "scene_binding.rs"]
+mod scene_binding;
 
 use super::collimated::CollimatedMaterials;
 use super::instance_rows::SceneRows;
@@ -34,6 +36,7 @@ use bevy_pbr::{ExtractedDirectionalLight, ExtractedPointLight, StandardMaterial}
 use bevy_platform::{
     collections::{HashMap, HashSet},
     hash::FixedHasher,
+    time::Instant,
 };
 use bevy_render::scene_slots::SceneInstance;
 use bevy_render::{
@@ -45,10 +48,10 @@ use bevy_render::{
     texture::{FallbackImage, GpuImage},
 };
 use core::{
+    cell::Cell,
     f32::consts::{PI, TAU},
     hash::Hash,
     num::NonZeroU32,
-    ops::Deref,
 };
 
 const MAX_MESH_SLAB_COUNT: NonZeroU32 = NonZeroU32::new(500).unwrap();
@@ -227,11 +230,35 @@ pub(crate) struct SceneCache {
     motion_only: bool,
     regions: super::history::Regions,
     dependencies: super::dependencies::Dependencies,
-    blas_generation: u64,
-    prepared: publication_delta::PreparedSources,
+    users: super::scene_users::SceneUsers,
+    publication: instance_publication::Publication,
+    /// The texture and sampler arrays of the material table.
+    materials: Option<material_table::MaterialBindings>,
+    /// The buffers that the publication's binding lists name.
+    slab_buffers: HashMap<BufferId, Buffer>,
+    /// What the bind group binds; it is created again when this changes.
+    binding_key: Option<scene_binding::BindingKey>,
+    /// Material table builds and TLAS allocations.
+    revisions: [u64; 2],
+    /// Meshes alpha-tested because scene readiness asked for them.
+    alpha_requested: HashSet<AssetId<Mesh>>,
+    /// The publication holds every change up to the previous frame. False
+    /// before the first publication and after a frame that skipped it.
+    current: bool,
     dirty_causes: [usize; DIRTY_CAUSE_NAMES.len()],
     #[cfg(feature = "graphics_debug")]
     memory_profile: super::memory_profile::MemoryProfile,
+}
+
+impl SceneCache {
+    /// This frame's changes go unread: read every input and publish every
+    /// slot on the next frame.
+    fn skip_frame(&mut self) {
+        self.inputs = None;
+        self.input_roots.initialized = false;
+        self.current = false;
+        self.binding_key = None;
+    }
 }
 
 #[derive(Default)]
@@ -332,20 +359,27 @@ impl SceneInputs {
     }
 }
 
-fn update_instance_inputs(
+/// Slots whose input changed this frame and slots that left the scene.
+#[derive(Default)]
+struct InputPass {
+    /// Each changed slot with its input before this frame, `None` when new.
+    changed: Vec<(u32, Option<RayInstanceInput>)>,
+    removed: Vec<(u32, RayInstanceInput)>,
+}
+
+/// Read the inputs under the changed roots, or every input when `roots` is
+/// `None`, keeping each slot's input and the user index.
+fn read_inputs(
     cache: &mut SceneCache,
     rows: &SceneRows<'_, '_>,
     queue: &RenderQueue,
-    (dependencies, roots): (bool, Option<&HashSet<Entity>>),
-    blas: &BlasManager,
-    materials: &StandardMaterialAssets,
-    changes: &super::dependencies::Changes,
-) -> (Vec<u32>, Vec<u32>) {
+    roots: Option<&HashSet<Entity>>,
+    any_hit: &impl Fn(AssetId<StandardMaterial>) -> bool,
+) -> InputPass {
     let _profile = bevy_render::diagnostic::profile_scope("scene.prepare_inputs");
     cache.slots.begin();
     cache.dirty_causes = [0; DIRTY_CAUSE_NAMES.len()];
-    let mut dirty = Vec::new();
-    let mut added = 0usize;
+    let mut pass = InputPass::default();
     let mut visited = 0usize;
     let (removed, roots_visited) = if let Some(roots) = roots {
         let mut retiring = Vec::new();
@@ -358,8 +392,7 @@ fn update_instance_inputs(
             }
             visited += inputs.len();
             for input in inputs {
-                update_input_history(cache, &input, blas, materials, changes);
-                added += usize::from(observe_instance(cache, input, dependencies, &mut dirty));
+                observe_instance(cache, input, any_hit, &mut pass);
             }
         }
         (cache.slots.remove_parts(queue, retiring), roots.len())
@@ -367,30 +400,19 @@ fn update_instance_inputs(
         cache.input_roots.clear();
         for input in rows.iter() {
             cache.input_roots.observe(&input);
-            update_input_history(cache, &input, blas, materials, changes);
-            added += usize::from(observe_instance(cache, input, dependencies, &mut dirty));
+            observe_instance(cache, input, any_hit, &mut pass);
             visited += 1;
         }
         (cache.slots.finish(queue), cache.input_roots.len())
     };
     profile_inputs(roots.is_some(), roots_visited, visited);
-    cache.motion_only &= removed.is_empty();
-    for slot in &removed {
-        if let Some(old) = &cache.instance_inputs[slot.index as usize] {
-            cache.regions.record(
-                changes.old_bounds(old, history_bounds(old, blas, materials)),
-                old.transform,
-            );
-            cache.history_stable_radius = cache.history_stable_radius.min(
-                changes
-                    .old_bounds(old, history_bounds(old, blas, materials))
-                    .map_or(0.0, |bounds| bounds.stable_radius(old.transform)),
-            );
+    for slot in removed {
+        cache.users.set(slot.index, None, any_hit);
+        if let Some(old) = cache.instance_inputs[slot.index as usize].take() {
+            pass.removed.push((slot.index, old));
         }
-        cache.instance_inputs[slot.index as usize] = None;
     }
-    profile_slots(cache, added, removed.len(), dirty.len());
-    (dirty, removed.iter().map(|slot| slot.index).collect())
+    pass
 }
 fn profile_reasons(values: &[(&'static str, usize)]) {
     for &(name, value) in values {
@@ -409,45 +431,96 @@ fn profile_inputs(partial: bool, roots: usize, parts: usize) {
     bevy_render::diagnostic::profile_value("scene.input_roots_visited", roots as f64, "count");
     bevy_render::diagnostic::profile_value("scene.input_parts_visited", parts as f64, "count");
 }
+/// Record what this frame's changed, removed and resource-affected slots
+/// mean for lighting history.
+fn record_history(
+    cache: &mut SceneCache,
+    pass: &InputPass,
+    changes: &super::dependencies::Changes,
+    blas: &BlasManager,
+    materials: &StandardMaterialAssets,
+) {
+    let _profile = bevy_render::diagnostic::profile_scope("scene.prepare_history");
+    for (slot, old) in &pass.changed {
+        let Some(input) = cache.instance_inputs[*slot as usize].clone() else {
+            continue;
+        };
+        update_input_history(cache, old.as_ref(), &input, blas, materials, changes);
+    }
+    cache.motion_only &= pass.removed.is_empty();
+    for (_, old) in &pass.removed {
+        let bounds = cache
+            .dependencies
+            .old_bounds(changes, old, || history_bounds(old, blas, materials));
+        cache.regions.record(bounds, old.transform);
+        cache.history_stable_radius = cache
+            .history_stable_radius
+            .min(bounds.map_or(0.0, |bounds| bounds.stable_radius(old.transform)));
+    }
+    if changes.meshes.is_empty() && changes.materials.is_empty() {
+        return;
+    }
+    // Unchanged inputs whose mesh or material changed.
+    let changed: HashSet<u32> = pass.changed.iter().map(|(slot, _)| *slot).collect();
+    let mut affected: Vec<u32> = changes
+        .meshes
+        .iter()
+        .flat_map(|mesh| cache.users.mesh_users(mesh))
+        .chain(
+            changes
+                .materials
+                .iter()
+                .flat_map(|material| cache.users.material_users(material)),
+        )
+        .filter(|slot| !changed.contains(slot))
+        .collect();
+    affected.sort_unstable();
+    affected.dedup();
+    for slot in affected {
+        let Some(input) = cache.instance_inputs[slot as usize].clone() else {
+            continue;
+        };
+        update_input_history(cache, Some(&input), &input, blas, materials, changes);
+    }
+}
 fn update_input_history(
     cache: &mut SceneCache,
+    previous: Option<&RayInstanceInput>,
     input: &RayInstanceInput,
     blas: &BlasManager,
     materials: &StandardMaterialAssets,
     changes: &super::dependencies::Changes,
 ) {
-    let previous_input = cache
-        .slots
-        .get_part(input.entity)
-        .and_then(|slot| cache.instance_inputs[slot.index as usize].as_ref());
     cache.motion_only &= !changes.affects(input)
-        && previous_input.is_some_and(|old| {
+        && previous.is_some_and(|old| {
             old.entity == input.entity
                 && old.mesh == input.mesh
                 && old.material == input.material
                 && old.shadow_only == input.shadow_only
         });
     // Previous-transform settling does not change an occluder.
-    if changes.affects(input) || previous_input.is_none_or(|old| !same_occluder(old, input)) {
-        if let Some(old) = previous_input {
-            cache.regions.record(
-                changes.old_bounds(old, history_bounds(old, blas, materials)),
-                old.transform,
-            );
-        }
-        cache
-            .regions
-            .record(history_bounds(input, blas, materials), input.transform);
-        let previous_radius = previous_input.map_or(f32::INFINITY, |old| {
-            changes
-                .old_bounds(old, history_bounds(old, blas, materials))
-                .map_or(0.0, |bounds| bounds.stable_radius(old.transform))
-        });
-        cache.history_stable_radius = cache
-            .history_stable_radius
-            .min(previous_radius)
-            .min(history_distance(input, blas, materials));
+    if !changes.affects(input) && previous.is_some_and(|old| same_occluder(old, input)) {
+        return;
     }
+    let old_bounds = previous.map(|old| {
+        let bounds = cache
+            .dependencies
+            .old_bounds(changes, old, || history_bounds(old, blas, materials));
+        (bounds, old.transform)
+    });
+    if let Some((bounds, transform)) = old_bounds {
+        cache.regions.record(bounds, transform);
+    }
+    cache
+        .regions
+        .record(history_bounds(input, blas, materials), input.transform);
+    let previous_radius = old_bounds.map_or(f32::INFINITY, |(bounds, transform)| {
+        bounds.map_or(0.0, |bounds| bounds.stable_radius(transform))
+    });
+    cache.history_stable_radius = cache
+        .history_stable_radius
+        .min(previous_radius)
+        .min(history_distance(input, blas, materials));
 }
 fn same_occluder(old: &RayInstanceInput, new: &RayInstanceInput) -> bool {
     old.entity == new.entity
@@ -496,25 +569,28 @@ fn history_distance(
 fn observe_instance(
     cache: &mut SceneCache,
     input: RayInstanceInput,
-    dependencies: bool,
-    dirty: &mut Vec<u32>,
-) -> bool {
-    let fresh = cache.slots.get_part(input.entity).is_none();
+    any_hit: &impl Fn(AssetId<StandardMaterial>) -> bool,
+    pass: &mut InputPass,
+) {
     let slot = cache.slots.touch_part(input.entity);
     let index = slot.index as usize;
     if cache.instance_inputs.len() <= index {
         cache.instance_inputs.resize_with(index + 1, || None);
     }
-    let cause = DirtyCause::of(cache.instance_inputs[index].as_ref(), &input, dependencies);
-    if let Some(cause) = cause {
-        cache.dirty_causes[cause as usize] += 1;
-        dirty.push(slot.index);
-        cache.instance_inputs[index] = Some(input);
-    }
-    fresh
+    let Some(cause) = DirtyCause::of(cache.instance_inputs[index].as_ref(), &input) else {
+        return;
+    };
+    cache.dirty_causes[cause as usize] += 1;
+    let used = super::scene_users::Use {
+        mesh: input.mesh,
+        material: input.material,
+    };
+    cache.users.set(slot.index, Some(used), any_hit);
+    let old = cache.instance_inputs[index].replace(input);
+    pass.changed.push((slot.index, old));
 }
 
-/// Why a slot was marked dirty, counted per frame (`scene.dirty_*`).
+/// Why a slot was published, counted per frame (`scene.dirty_*`).
 #[derive(Clone, Copy)]
 enum DirtyCause {
     /// The slot had no input: a new instance or part.
@@ -525,7 +601,8 @@ enum DirtyCause {
     Moved,
     /// Only the previous-frame transform changed.
     Settled,
-    /// The input is unchanged; a resource change marked it.
+    /// The input is unchanged: its mesh's BLAS was built, rebuilt, compacted
+    /// or dropped, or its buffers moved, or the whole scene was published.
     Forced,
 }
 const DIRTY_CAUSE_NAMES: [&str; 5] = [
@@ -536,7 +613,7 @@ const DIRTY_CAUSE_NAMES: [&str; 5] = [
     "scene.dirty_forced",
 ];
 impl DirtyCause {
-    fn of(old: Option<&RayInstanceInput>, new: &RayInstanceInput, forced: bool) -> Option<Self> {
+    fn of(old: Option<&RayInstanceInput>, new: &RayInstanceInput) -> Option<Self> {
         let Some(old) = old else {
             return Some(Self::Added);
         };
@@ -552,7 +629,7 @@ impl DirtyCause {
         } else if bits(&old.previous) != bits(&new.previous) {
             Some(Self::Settled)
         } else {
-            forced.then_some(Self::Forced)
+            None
         }
     }
 }
@@ -579,6 +656,205 @@ fn profile_slots(cache: &SceneCache, added: usize, removed: usize, dirty: usize)
     );
 }
 
+/// One line per prepared frame while CPU profiling is enabled: the time
+/// `scene.prepare` took, how many slots it published, whether it published
+/// every slot, and the time of its TLAS encode, which `scene.prepare` includes.
+struct FrameLog {
+    start: Instant,
+    frame: Option<u32>,
+    published: usize,
+    full: bool,
+    tlas_encode_ms: f64,
+    instances: usize,
+}
+impl Drop for FrameLog {
+    fn drop(&mut self) {
+        let ms = self.start.elapsed().as_secs_f64() * 1000.0;
+        tracing::info!(
+            "scene.prepare frame={} ms={ms:.4} dirty={} full={} tlas_encode_ms={:.4} instances={}",
+            self.frame.map_or(-1, i64::from),
+            self.published,
+            u8::from(self.full),
+            self.tlas_encode_ms,
+            self.instances,
+        );
+    }
+}
+
+/// Mesh facts from the BLAS manager and the mesh allocator. It keeps the
+/// buffers that sources name, for the bind group, and times the emitters'
+/// area sums while profiling.
+struct SceneFacts<'a> {
+    blas: &'a BlasManager,
+    allocator: &'a MeshAllocator,
+    buffers: &'a mut HashMap<BufferId, Buffer>,
+    area_seconds: Option<Cell<f64>>,
+}
+impl instance_publication::MeshFacts for SceneFacts<'_> {
+    fn source(&mut self, mesh: AssetId<Mesh>) -> Option<instance_publication::MeshSource> {
+        self.blas.get(&mesh)?;
+        let vertex = self.allocator.mesh_vertex_slice(&mesh)?;
+        let index = self.allocator.mesh_index_slice(&mesh)?;
+        let vertex_words = self.blas.vertex_words(&mesh)?;
+        for buffer in [vertex.buffer, index.buffer] {
+            self.buffers
+                .entry(buffer.id())
+                .or_insert_with(|| buffer.clone());
+        }
+        Some(instance_publication::MeshSource {
+            vertex_buffer: vertex.buffer.id(),
+            vertex_offset: vertex.range.start,
+            vertex_words,
+            index_buffer: index.buffer.id(),
+            index_offset: index.range.start,
+            triangle_count: (index.range.len() / 3) as u32,
+        })
+    }
+    fn partial_vertex_alpha(&self, mesh: AssetId<Mesh>) -> bool {
+        self.blas.partial_vertex_alpha.contains(&mesh)
+    }
+    fn extents(&self, mesh: AssetId<Mesh>, transform: Affine3A) -> Option<(Vec3, Vec3)> {
+        self.blas
+            .bounds
+            .get(&mesh)
+            .and_then(|bounds| bounds.transformed_extents(transform))
+    }
+    fn world_areas(&self, mesh: AssetId<Mesh>, transform: Mat4) -> (f64, f32) {
+        let Some(seconds) = &self.area_seconds else {
+            return self.blas.mesh_world_areas(&mesh, transform);
+        };
+        let start = Instant::now();
+        let areas = self.blas.mesh_world_areas(&mesh, transform);
+        seconds.set(seconds.get() + start.elapsed().as_secs_f64());
+        areas
+    }
+}
+
+/// The directional and local lights of this frame with their power estimates.
+fn frame_lights(
+    directional: &Query<(Entity, &ExtractedDirectionalLight)>,
+    local: &Query<(Entity, &ExtractedPointLight)>,
+) -> instance_publication::Lights {
+    instance_publication::Lights {
+        // A nominal 1 m² collection area puts lux in the same power scale
+        // as local lumens. This changes variance, never emitted radiance.
+        directional: directional
+            .iter()
+            .map(|(entity, light)| {
+                let flux = luminance(light.color.to_vec3()) * f64::from(light.illuminance.max(0.0));
+                (entity, GpuDirectionalLight::new(light), flux)
+            })
+            .collect(),
+        // Point and spot lights are sphere lights of the light's radius, in the
+        // raster path's candela; a light that cannot light anything (no power)
+        // is left out so it costs no candidates.
+        local: local
+            .iter()
+            .filter(|(_, light)| light.intensity > 0.0 && light.color != LinearRgba::BLACK)
+            .map(|(entity, light)| {
+                let flux = local_flux(
+                    light.color.to_vec3(),
+                    light.intensity,
+                    light.spot_light_angles,
+                );
+                let spot = light.spot_light_angles.is_some();
+                (entity, GpuLocalLight::new(light), flux, spot)
+            })
+            .collect(),
+    }
+}
+
+/// Keep the meshes that need alpha-tested acceleration structures: those
+/// with a user whose material needs any-hit tests and those scene readiness
+/// asks for. `resync` replaces the whole set; otherwise only this frame's
+/// changes are applied.
+fn update_opacity(
+    cache: &mut SceneCache,
+    blas: &mut BlasManager,
+    readiness: &bevy_render::scene_readiness::SceneGeometryReadiness,
+    transitions: &super::scene_users::Transitions,
+    resync: bool,
+) {
+    let _profile = bevy_render::diagnostic::profile_scope("scene.prepare_opacity");
+    let requested: HashSet<AssetId<Mesh>> =
+        readiness.alpha_requested::<Mesh>().into_iter().collect();
+    if resync {
+        let mut required: HashSet<_> = cache.users.non_opaque_meshes().collect();
+        required.extend(requested.iter().copied());
+        blas.set_non_opaque_meshes(required);
+    } else {
+        let required: Vec<_> = transitions
+            .non_opaque_started
+            .iter()
+            .chain(requested.difference(&cache.alpha_requested))
+            .copied()
+            .collect();
+        let released: Vec<_> = transitions
+            .non_opaque_stopped
+            .iter()
+            .filter(|mesh| !requested.contains(*mesh))
+            .chain(
+                cache
+                    .alpha_requested
+                    .difference(&requested)
+                    .filter(|mesh| !cache.users.is_non_opaque(mesh)),
+            )
+            .copied()
+            .collect();
+        if !required.is_empty() || !released.is_empty() {
+            blas.update_non_opaque_meshes(&required, &released);
+        }
+    }
+    cache.alpha_requested = requested;
+}
+
+/// Build the material table again and start publishing every slot from it,
+/// on a TLAS with room for `count` instances.
+fn publish_in_full(
+    cache: &mut SceneCache,
+    sources: &material_table::MaterialSources<'_>,
+    bindings: &mut RaytracingSceneBindings,
+    device: &RenderDevice,
+    count: usize,
+) {
+    let reset_profile = bevy_render::diagnostic::profile_scope("scene.prepare_reset");
+    let (admitted, residency) = cache.dependencies.admit_materials(
+        &cache.publication.table.ids,
+        [
+            MAX_TEXTURE_COUNT.get() as usize,
+            MAX_SCAN_ATLASES.get() as usize,
+        ],
+    );
+    bindings.material_residency = residency;
+    let reallocate = cache.tlas.retained(count).is_none();
+    if reallocate {
+        cache.tlas.prepare(device, count);
+        cache.revisions[1] += 1;
+    }
+    bevy_render::diagnostic::profile_value(
+        "scene.tlas_allocation_reused",
+        f64::from(!reallocate),
+        "count",
+    );
+    drop(reset_profile);
+    let materials_profile = bevy_render::diagnostic::profile_scope("scene.prepare_materials");
+    let (table, materials) = material_table::build(&admitted, sources, &mut cache.storage);
+    cache.materials = Some(materials);
+    cache.revisions[0] += 1;
+    cache.publication.reset(table, &mut bindings.glass_entities);
+    drop(materials_profile);
+}
+
+/// Publish the slots that changed, or every slot when the material table,
+/// the TLAS allocation or a scene-wide input changed, and keep everything
+/// else from the previous frame.
+///
+/// Timers: `scene.prepare` holds the whole system after the fog update. Its
+/// stages are `scene.prepare_inputs` (reading changed roots), `_opacity`,
+/// `_dependencies`, `_history`, `_reset` and `_materials` (full publication
+/// only), `_instances` (publishing slots, with `_tlas_entries`), `_lights`,
+/// `scene.upload`, `scene.tlas_encode` (encoding and submitting the TLAS
+/// build) and `_bind_group` (the sky row, and the bind group when it changed).
 pub(crate) fn prepare_raytracing_scene_bindings(
     (instances_query, mut input_changes): (
         SceneRows<'_, '_>,
@@ -637,6 +913,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
     raytracing_scene_bindings.fog_revision = fog.revision;
     if fog.over_capacity {
         raytracing_scene_bindings.bind_group = None;
+        scene_cache.skip_frame();
         return;
     }
     raytracing_scene_bindings.has_canopy = canopy.active;
@@ -652,14 +929,18 @@ pub(crate) fn prepare_raytracing_scene_bindings(
     };
     #[cfg(not(feature = "graphics_debug"))]
     let dense_reference = false;
-    let _cpu_profile = bevy_render::diagnostic::profile_scope("scene.prepare");
-    bevy_render::diagnostic::profile_value(
-        "scene.ray_instances",
-        instances_query.len() as f64,
-        "count",
-    );
-
     let count = instances_query.len();
+    let mut log = bevy_render::diagnostic::profile_enabled().then(|| FrameLog {
+        start: Instant::now(),
+        frame: frame_id,
+        published: 0,
+        full: false,
+        tlas_encode_ms: 0.0,
+        instances: count,
+    });
+    let _cpu_profile = bevy_render::diagnostic::profile_scope("scene.prepare");
+    bevy_render::diagnostic::profile_value("scene.ray_instances", count as f64, "count");
+
     let limit = render_device.limits().max_tlas_instance_count;
     if count > limit as usize {
         if raytracing_scene_bindings.instance_capacity_exceeded != Some((count, limit)) {
@@ -677,33 +958,13 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         {
             raytracing_scene_bindings.debug = Default::default();
         }
-        scene_cache.inputs = None;
-        scene_cache.input_roots.initialized = false;
+        scene_cache.skip_frame();
         return;
     }
     raytracing_scene_bindings.instance_capacity_exceeded = None;
 
-    // Meshes with an alpha-masked or blended material on any instance need a
-    // BLAS the shader can alpha-test; the manager rebuilds the ones built the
-    // other way (they are missing from the TLAS for the frame it takes).
-    let opacity_profile = bevy_render::diagnostic::profile_scope("scene.prepare_opacity");
-    let mut changed_roots = input_changes.collect();
+    let changed_roots = input_changes.collect();
     let instance_inputs_unchanged = changed_roots.is_empty();
-    let mut source_pairs = None;
-    if !instance_inputs_unchanged || material_assets.is_changed() || alpha_testing.is_changed() {
-        let mut non_opaque_meshes: HashSet<AssetId<Mesh>> = source_pairs
-            .get_or_insert_with(|| instances_query.sources())
-            .iter()
-            .filter(|(_, material)| {
-                alpha_testing.0 && material_assets.get(material).is_some_and(needs_any_hit)
-            })
-            .map(|(mesh, _)| *mesh)
-            .collect();
-        non_opaque_meshes.extend(readiness.alpha_requested::<Mesh>());
-        blas_manager.set_non_opaque_meshes(non_opaque_meshes);
-    }
-
-    drop(opacity_profile);
     let weather = planet
         .as_deref()
         .filter(|p| p.cloud_coverage > 0.0)
@@ -733,56 +994,63 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         weather: weather.map(Handle::id),
         rings: rings.0.clone(),
     };
-    let blas_changed = scene_cache.blas_generation != blas_manager.generation;
-    scene_cache.blas_generation = blas_manager.generation;
-    let resources_changed = blas_changed
-        || mesh_allocator.is_changed()
-        || material_assets.is_changed()
-        || collimated.is_changed()
-        || detailed.is_changed()
+    let full_inputs = !scene_cache.input_roots.initialized;
+    let any_hit = |material: AssetId<StandardMaterial>| {
+        alpha_testing.0 && material_assets.get(&material).is_some_and(needs_any_hit)
+    };
+    let pass = read_inputs(
+        &mut scene_cache,
+        &instances_query,
+        &render_queue,
+        (!full_inputs).then_some(&changed_roots),
+        &any_hit,
+    );
+    if material_assets.is_changed() || alpha_testing.is_changed() {
+        scene_cache.users.refresh_any_hit(&any_hit);
+    }
+    let transitions = scene_cache.users.take_transitions();
+    // Meshes with an alpha-masked or blended material on any instance need a
+    // BLAS the shader can alpha-test; the manager rebuilds the ones built the
+    // other way (they are missing from the TLAS for the frame it takes).
+    update_opacity(
+        &mut scene_cache,
+        &mut blas_manager,
+        &readiness,
+        &transitions,
+        full_inputs || alpha_testing.is_changed(),
+    );
+    let changed_meshes = blas_manager.take_changed();
+    let extensions_changed = detailed.is_changed()
         || gaussian.is_changed()
         || lommel.is_changed()
-        || texture_assets.is_changed()
-        || fallback_texture.is_changed();
-    // Pending geometry retains ownership but needs another full readiness pass.
-    // Count retained inputs before applying membership deltas, not the new query.
-    let full_inputs = !scene_cache.input_roots.initialized
-        || (scene_cache.slots.counts().0 != scene_cache.slots.active_indices().len()
-            && (raytracing_scene_bindings
-                .material_residency
-                .capacity
-                .is_none()
-                || resources_changed
-                || !instance_inputs_unchanged));
+        || subsurface.is_changed();
     let dependency_profile = bevy_render::diagnostic::profile_scope("scene.prepare_dependencies");
-    let mut changes = if instance_inputs_unchanged && !resources_changed && !full_inputs {
-        super::dependencies::Changes::default()
-    } else {
-        scene_cache.dependencies.observe(
-            source_pairs
-                .get_or_insert_with(|| instances_query.sources())
-                .iter()
-                .copied(),
-            &blas_manager,
-            &material_assets,
-            &texture_assets,
-            (&detailed, &gaussian, &lommel, &subsurface),
-            [inputs.sky, inputs.weather],
-        )
-    };
-    // A compacted BLAS needs a new TLAS descriptor but has the same geometry
-    // and radiance. Keep compaction out of each camera's history change set.
-    changes.rebound.clone_from(&blas_manager.compacted);
-    // Unused material and image arrivals have no published descriptor or radiance dependency.
-    let resources_changed = blas_changed
-        || mesh_allocator.is_changed()
-        || fallback_texture.is_changed()
-        || collimated.is_changed()
-        || changes.material_table_changed
-        || changes.global;
+    let changes = scene_cache.dependencies.observe(
+        &super::dependencies::Usage {
+            transitions: &transitions,
+            changed_meshes: &changed_meshes,
+            assets_changed: material_assets.is_changed(),
+            images_changed: texture_assets.is_changed(),
+            extensions_changed,
+        },
+        &blas_manager,
+        &material_assets,
+        &texture_assets,
+        (&detailed, &gaussian, &lommel, &subsurface),
+        [inputs.sky, inputs.weather],
+    );
     drop(dependency_profile);
+    // A mesh whose slab grew keeps its BLAS; its users read the new buffer.
+    let displaced: Vec<AssetId<Mesh>> = mesh_allocator
+        .meshes_displaced_by_slab_growth()
+        .filter(|mesh| !changed_meshes.contains(mesh))
+        .collect();
+    let input_change = input_change_of(&inputs, &scene_cache);
     profile_reasons(&[
-        ("scene.changed_blas", usize::from(blas_changed)),
+        (
+            "scene.changed_blas",
+            usize::from(!changed_meshes.is_empty()),
+        ),
         (
             "scene.changed_allocator",
             usize::from(mesh_allocator.is_changed()),
@@ -795,10 +1063,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
             "scene.changed_textures",
             usize::from(texture_assets.is_changed()),
         ),
-        (
-            "scene.changed_registries",
-            usize::from(detailed.is_changed() || gaussian.is_changed() || lommel.is_changed()),
-        ),
+        ("scene.changed_registries", usize::from(extensions_changed)),
         (
             "scene.changed_material_table",
             usize::from(changes.material_table_changed),
@@ -806,31 +1071,16 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         ("scene.changed_global", usize::from(changes.global)),
         ("scene.changed_meshes", changes.meshes.len()),
         ("scene.changed_materials", changes.materials.len()),
-        ("scene.rebound_meshes", changes.rebound.len()),
+        (
+            "scene.resource_meshes",
+            changed_meshes.len() + displaced.len(),
+        ),
         ("scene.full_inputs", usize::from(full_inputs)),
         (
-            "scene.pending_slots",
-            scene_cache
-                .slots
-                .counts()
-                .0
-                .saturating_sub(scene_cache.slots.active_indices().len()),
-        ),
-        (
             "scene.inputs_global",
-            usize::from(input_change_of(&inputs, &scene_cache) == InputChange::Global),
+            usize::from(input_change == InputChange::Global),
         ),
     ]);
-    let roots_profile = bevy_render::diagnostic::profile_scope("scene.prepare_roots");
-    let resource_roots = instances_query.affected_roots(&changes);
-    drop(roots_profile);
-    bevy_render::diagnostic::profile_value(
-        "scene.resource_roots",
-        resource_roots.len() as f64,
-        "count",
-    );
-    changed_roots.extend(resource_roots);
-    let unchanged_inputs = changed_roots.is_empty() && !full_inputs;
     // Asset arrivals and BLAS compaction are publication events, not global
     // lighting changes. Used geometry/material dependencies invalidate their
     // old/new support; emitter, environment and unknown extensions remain global.
@@ -838,7 +1088,6 @@ pub(crate) fn prepare_raytracing_scene_bindings(
     // Preparing or evicting an unused terrain tile must not erase canopy GI.
     // A light-only change keeps the geometry radius and is published as its
     // own flag, so passes that test each pixel's lighting keep their history.
-    let input_change = inputs.change_from(scene_cache.inputs.as_ref());
     let other_global_change = fog_changed
         || changes.global
         || canopy.history_global_changed
@@ -870,22 +1119,13 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         scene_cache.regions.record(bounds, Affine3A::IDENTITY);
         scene_cache.history_stable_radius = 0.0;
     }
-    let (dirty_indices, removed) = if unchanged_inputs {
-        profile_slots(&scene_cache, 0, 0, 0);
-        profile_inputs(false, 0, 0);
-        (Vec::new(), Vec::new())
-    } else {
-        update_instance_inputs(
-            &mut scene_cache,
-            &instances_query,
-            &render_queue,
-            (resources_changed, (!full_inputs).then_some(&changed_roots)),
-            &blas_manager,
-            &material_assets,
-            &changes,
-        )
-    };
-    let mut history_binding_changed = false;
+    record_history(
+        &mut scene_cache,
+        &pass,
+        &changes,
+        &blas_manager,
+        &material_assets,
+    );
     let geometry_radius = scene_cache.history_stable_radius;
     let history_event = scene_cache.lights_changed || geometry_radius.is_finite();
     if history_event {
@@ -894,7 +1134,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         raytracing_scene_bindings.history_only_color_images = changes.only_color_images
             && instance_inputs_unchanged
             && !full_inputs
-            && !blas_changed
+            && changed_meshes.is_empty()
             && scene_cache.inputs.as_ref() == Some(&inputs)
             && !fog_changed
             && !collimated.is_changed()
@@ -911,13 +1151,10 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         raytracing_scene_bindings.history_motion_only =
             scene_cache.motion_only && !scene_cache.regions.global;
         let packed = scene_cache.regions.packed();
-        history_binding_changed =
-            raytracing_scene_bindings.history_regions.get().len() != packed.len();
         raytracing_scene_bindings.history_regions.set(packed);
-        history_binding_changed |= raytracing_scene_bindings
+        raytracing_scene_bindings
             .history_regions
-            .write_buffer_changed(&render_device, &render_queue)
-            .allocated;
+            .write_buffer_changed(&render_device, &render_queue);
         raytracing_scene_bindings.history_generation = raytracing_scene_bindings
             .history_generation
             .wrapping_add(1)
@@ -938,125 +1175,66 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         f64::from(history_event && scene_cache.lights_changed),
         "count",
     );
-    // Motion only updates this fixed-size buffer. Do it before either fast
-    // return: moving weather must not rebuild the scene or reset all history.
-    let motion = planet
-        .as_deref()
-        .map_or([Vec4::ZERO; 2], |p| p.weather_motion);
-    if raytracing_scene_bindings.bind_group.is_some() {
-        let sky = &mut scene_cache.storage.sky;
-        if sky.get().medium.weather_motion != motion {
-            sky.get_mut().medium.weather_motion = motion;
-            sky.write_buffer_changed(&render_device, &render_queue);
-        }
-    }
-    // Parameter and offset edits leave descriptors and the TLAS intact.
-    if fog.rows_changed && !fog.bindings_changed && raytracing_scene_bindings.bind_group.is_some() {
-        let sky = &mut scene_cache.storage.sky;
-        sky.get_mut().fog.clone_from(&fog.rows);
-        sky.write_buffer_changed(&render_device, &render_queue);
-    }
-    let reused = !fog.bindings_changed
-        && dirty_indices.is_empty()
-        && !canopy.bindings_changed
-        && removed.is_empty()
-        && !resources_changed
-        && !history_binding_changed
-        && !raytracing_scene_bindings.settle_light_history
-        && scene_cache.inputs.as_ref() == Some(&inputs)
-        && raytracing_scene_bindings.bind_group.is_some();
-    bevy_render::diagnostic::profile_value("scene.reused", f64::from(reused), "count");
-    bevy_render::diagnostic::profile_value(
-        "scene.dependencies_changed",
-        f64::from(resources_changed),
-        "count",
-    );
-    if reused {
-        return;
-    }
-    let delta_allowed = !fog.bindings_changed
-        && !dense_reference
-        && !canopy.bindings_changed
-        && !full_inputs
-        && !changes.material_table_changed
-        && !changes.global
-        && !collimated.is_changed()
-        && !fallback_texture.is_changed()
-        && !history_binding_changed
-        && !raytracing_scene_bindings.settle_light_history
-        && scene_cache.inputs.as_ref() == Some(&inputs)
-        && raytracing_scene_bindings.bind_group.is_some();
-    if delta_allowed
-        && publication_delta::try_publish(
-            &mut scene_cache,
-            &dirty_indices,
-            &removed,
-            &blas_manager,
-            resources_changed.then_some(&mesh_allocator),
-            &render_device,
-            &render_queue,
-            diagnostics.as_deref(),
-            &mut raytracing_scene_bindings,
-            _capture_indices.is_some(),
-        )
-    {
-        return;
-    }
-    bevy_render::diagnostic::profile_value("scene.delta_publication", 0.0, "count");
-    let reset_profile = bevy_render::diagnostic::profile_scope("scene.prepare_reset");
-    let (active_materials, residency) = scene_cache.dependencies.admit_materials(
-        &scene_cache.prepared.materials,
-        [
-            MAX_TEXTURE_COUNT.get() as usize,
-            MAX_SCAN_ATLASES.get() as usize,
-        ],
-    );
-    raytracing_scene_bindings.material_residency = residency;
-    // Texture publication can replace descriptor views while the acceleration
-    // structure still points at the same meshes. Check every physical instance
-    // below when its BLAS and entity-to-mesh assignment are known to be current.
-    let compare_tlas = instance_inputs_unchanged
-        && !full_inputs
-        && !blas_changed
-        && !mesh_allocator.is_changed()
-        && raytracing_scene_bindings.bind_group.is_some()
-        && scene_cache
-            .tlas
-            .get()
-            .is_some_and(|t| t.get().len() >= count);
-    scene_cache.prepared = publication_delta::PreparedSources::default();
+    let tlas_fits = scene_cache
+        .tlas
+        .get()
+        .is_some_and(|tlas| tlas.get().len() >= count);
+    let alpha_testing_changed = scene_cache
+        .inputs
+        .as_ref()
+        .is_some_and(|old| old.alpha_testing != inputs.alpha_testing);
+    let full = !scene_cache.current
+        || dense_reference
+        || changes.material_table_changed
+        || changes.global
+        || collimated.is_changed()
+        || fallback_texture.is_changed()
+        || alpha_testing_changed
+        || !tlas_fits;
+    let light_inputs_changed = scene_cache
+        .inputs
+        .as_ref()
+        .is_none_or(|old| old.directional != inputs.directional || old.local != inputs.local);
     scene_cache.inputs = Some(inputs);
-    raytracing_scene_bindings.settle_light_history = false;
-    raytracing_scene_bindings.bind_group = None;
-    raytracing_scene_bindings.environment = None;
-    raytracing_scene_bindings.glass_entities.clear();
-    #[cfg(feature = "graphics_debug")]
-    {
-        raytracing_scene_bindings.debug = super::graphics_debug::SceneSnapshot::default();
+    scene_cache.current = true;
+    bevy_render::diagnostic::profile_value("scene.full_publication", f64::from(full), "count");
+
+    let instances_profile = bevy_render::diagnostic::profile_scope("scene.prepare_instances");
+    for (slot, _) in &pass.removed {
+        scene_cache
+            .publication
+            .remove(*slot, &mut raytracing_scene_bindings.glass_entities);
     }
-    raytracing_scene_bindings.has_foliage = false;
-    raytracing_scene_bindings.has_mirror_material = false;
-
-    let mut this_frame_entity_to_light_id = HashMap::<SceneInstance, u32>::default();
-    let previous_frame_light_entities =
-        core::mem::take(&mut raytracing_scene_bindings.previous_frame_light_entities);
-
-    if instances_query.len() == 0 {
-        scene_cache.tlas.prepare(&render_device, 0);
-        scene_cache.storage.active_indices.get_mut().clear();
-        return;
+    if full {
+        let sources = material_table::MaterialSources {
+            assets: &material_assets,
+            images: &texture_assets,
+            detailed: &detailed,
+            gaussian: &gaussian,
+            lommel: &lommel,
+            subsurface: &subsurface,
+            collimated: &collimated,
+            alpha_testing: alpha_testing.0,
+            fallback: &fallback_texture,
+        };
+        publish_in_full(
+            &mut scene_cache,
+            &sources,
+            &mut raytracing_scene_bindings,
+            &render_device,
+            count,
+        );
     }
-
-    let mut vertex_buffers = CachedBindingArray::new();
-    let mut index_buffers = CachedBindingArray::new();
-    let mut textures = CachedBindingArray::new();
-    let mut samplers = Vec::new();
     let SceneCache {
         storage,
         tlas,
         slots,
         instance_inputs,
-        prepared,
+        users,
+        publication,
+        slab_buffers,
+        current,
+        dirty_causes,
         ..
     } = &mut *scene_cache;
     let slot_capacity = slots.capacity();
@@ -1073,588 +1251,211 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         .get_mut()
         .resize(slot_capacity, GpuInstanceGeometryIds::default());
     storage.material_ids.get_mut().resize(slot_capacity, 0);
-    let (tlas, tlas_reused) = if compare_tlas {
-        (
-            tlas.retained(count)
-                .expect("checked retained TLAS capacity"),
-            true,
-        )
+    let changed_inputs: Vec<u32> = pass.changed.iter().map(|(slot, _)| *slot).collect();
+    let changed_set = super::tlas::DirtySlots::new(slot_capacity, &changed_inputs);
+    let publish: Vec<u32> = if full {
+        (0..instance_inputs.len() as u32)
+            .filter(|&slot| instance_inputs[slot as usize].is_some())
+            .collect()
     } else {
-        tlas.prepare(&render_device, count)
+        publication.dirty_slots(
+            changed_inputs.iter().copied(),
+            changed_meshes.iter().chain(&displaced),
+            users,
+        )
     };
-    let mut build_tlas = !compare_tlas;
-    bevy_render::diagnostic::profile_value(
-        "scene.tlas_allocation_reused",
-        f64::from(tlas_reused),
-        "count",
-    );
-    let SceneStorage {
-        materials,
-        detail_parameters,
-        transforms,
-        previous_frame_transforms,
-        geometry_ids,
-        material_ids,
-        active_indices,
-        light_sources,
-        directional_lights,
-        local_lights,
-        previous_frame_light_id_translations,
-        sky: sky_buffer,
-        rings: ring_buffer,
-    } = storage;
-    materials.get_mut().clear();
-    detail_parameters.get_mut().clear();
-    light_sources.get_mut().clear();
-    directional_lights.get_mut().clear();
-    local_lights.get_mut().clear();
-    previous_frame_light_id_translations.get_mut().clear();
-    let mut scan_textures = CachedBindingArray::new();
-    let mut scan_samplers = Vec::new();
-    let mut light_fluxes = Vec::new();
-
-    let mut material_id_map: HashMap<AssetId<StandardMaterial>, u32, FixedHasher> =
-        HashMap::default();
-    let mut thin_variants = HashMap::<u32, u32>::default();
-    let mut material_id = 0;
-    drop(reset_profile);
-    let mut process_texture = |texture_handle: &Option<Handle<_>>| -> Option<u32> {
-        match texture_handle {
-            Some(texture_handle) => match texture_assets.get(texture_handle.id()) {
-                Some(texture) => {
-                    let (texture_id, is_new) =
-                        textures.push_if_absent(texture.texture_view.deref(), texture_handle.id());
-                    if is_new {
-                        samplers.push(texture.sampler.deref());
-                    }
-                    Some(texture_id)
-                }
-                None => None,
-            },
-            None => Some(TEXTURE_MAP_NONE),
-        }
+    let materials_before = storage.materials.get().len();
+    let mut facts = SceneFacts {
+        blas: &blas_manager,
+        allocator: &mesh_allocator,
+        buffers: slab_buffers,
+        area_seconds: bevy_render::diagnostic::profile_enabled().then(|| Cell::new(0.0)),
     };
-    let materials_profile = bevy_render::diagnostic::profile_scope("scene.prepare_materials");
-    for asset_id in &active_materials {
-        let material = &material_assets[asset_id];
-        if material_alpha(material).flags
-            & (MATERIAL_FLAG_OPAQUE | MATERIAL_FLAG_ALPHA_MASK | COMPOSITED_MATERIALS)
-            == 0
-        {
-            continue;
-        }
-        let Some(base_color_texture_id) = process_texture(&material.base_color_texture) else {
-            continue;
-        };
-        let Some(normal_map_texture_id) = process_texture(&material.normal_map_texture) else {
-            continue;
-        };
-        let Some(emissive_texture_id) = process_texture(&material.emissive_texture) else {
+    let mut frame = instance_publication::Frame {
+        facts: &mut facts,
+        storage,
+        glass_entities: &mut raytracing_scene_bindings.glass_entities,
+        alpha_testing: alpha_testing.0,
+        transform_rows: Vec::new(),
+        geometry_rows: Vec::new(),
+        material_rows: Vec::new(),
+    };
+    let mut published = 0usize;
+    for &slot in &publish {
+        let Some(input) = instance_inputs[slot as usize].as_ref() else {
             continue;
         };
-        let Some(metallic_roughness_texture_id) =
-            process_texture(&material.metallic_roughness_texture)
-        else {
-            continue;
-        };
-
-        let mut gaussian_parameters = Vec4::ZERO;
-        if let Some(extension) = gaussian.0.get(asset_id) {
-            let Some(mask) = process_texture(&Some(extension.mask.clone())) else {
-                continue;
-            };
-            gaussian_parameters = extension.parameters;
-            gaussian_parameters.w = mask as f32;
-        }
-        let mut detail = GpuSurfaceDetail {
-            textures: UVec4::splat(TEXTURE_MAP_NONE),
-            ..Default::default()
-        };
-        if let Some(extension) = detailed.0.get(asset_id) {
-            let (
-                Some(cover0),
-                Some(cover1),
-                Some(colour),
-                Some(normal),
-                Some(meso_colour),
-                Some(meso_normal),
-            ) = (
-                process_texture(&Some(extension.coverage0.clone())),
-                process_texture(&Some(extension.coverage1.clone())),
-                texture_assets.get(&extension.colour),
-                texture_assets.get(&extension.detail),
-                texture_assets.get(&extension.meso_colour),
-                texture_assets.get(&extension.meso_detail),
-            )
-            else {
-                continue;
-            };
-            let mut scan_ids = [0; 4];
-            for (slot, (image, id)) in [
-                (colour, extension.colour.id()),
-                (normal, extension.detail.id()),
-                (meso_colour, extension.meso_colour.id()),
-                (meso_normal, extension.meso_detail.id()),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let (index, new) = scan_textures.push_if_absent(image.texture_view.deref(), id);
-                if new {
-                    scan_samplers.push(image.sampler.deref());
-                }
-                scan_ids[slot] = index;
-            }
-            detail.coordinates = extension.coordinates.clone();
-            detail.textures = UVec4::new(cover0, cover1, scan_ids[0], scan_ids[1]);
-            detail.meso = UVec4::new(scan_ids[2], scan_ids[3], 0, 0);
-        }
-        detail_parameters.get_mut().push(detail);
-        let mut alpha = material_alpha(material);
-        if !alpha_testing.0 && alpha.flags & MATERIAL_FLAG_SOLID_DIELECTRIC != 0 {
-            alpha.flags = (alpha.flags & !MATERIAL_FLAG_SOLID_DIELECTRIC) | MATERIAL_FLAG_OPAQUE;
-        }
-        let interior = InteriorMedium::new(material, alpha.flags, subsurface.0.get(asset_id));
-        materials.get_mut().push(GpuMaterial {
-            normal_map_texture_id,
-            base_color_texture_id,
-            emissive_texture_id,
-            metallic_roughness_texture_id,
-
-            base_color: LinearRgba::from(material.base_color).to_vec3(),
-            perceptual_roughness: material.perceptual_roughness,
-            emissive: material.emissive.to_vec3(),
-            metallic: material.metallic,
-            alpha_cutoff: alpha.cutoff,
-            flags: alpha.flags | if lommel.0.contains(asset_id) { 32 } else { 0 } | interior.flags,
-            base_color_alpha: LinearRgba::from(material.base_color).alpha,
-            reflectance: material.reflectance,
-            gaussian: gaussian_parameters,
-            medium: interior.medium,
-            anisotropy: interior.anisotropy,
-            emission_cone: collimated
-                .0
-                .get(asset_id)
-                .map_or(Vec4::ZERO, |cone| cone.gpu()),
-        });
-
-        material_id_map.insert(*asset_id, material_id);
-        material_id += 1;
+        let input_changed = dense_reference || changed_set.contains(slot);
+        publication.publish(slot, input, &mut frame, input_changed);
+        published += 1;
     }
-
-    drop(materials_profile);
-    if material_id == 0 {
-        return;
-    }
-
-    // Test prepared materials before adding required fallback bindings. This
-    // includes normal, emission, roughness, Gaussian mask and detail textures.
-    let untextured_materials = textures.is_empty() && scan_textures.is_empty();
-    if textures.is_empty() {
-        textures.vec.push(fallback_texture.d2.texture_view.deref());
-        samplers.push(fallback_texture.d2.sampler.deref());
-    }
-
-    let instances_profile = bevy_render::diagnostic::profile_scope("scene.prepare_instances");
-    let dirty_transforms = super::tlas::DirtySlots::new(slot_capacity, &dirty_indices);
-    let mut geometry_dirty_indices = dirty_indices.clone();
-    let mut material_dirty_indices = dirty_indices.clone();
-    let initialize_transforms = dense_reference
-        || transforms.buffer().is_none()
-        || previous_frame_transforms.buffer().is_none();
-    let mut instance_id = 0;
-    let mut material_transport_flags = 0;
-    let mut medium_min = Vec3::splat(f32::MAX);
-    let mut medium_max = -medium_min;
-    let mut medium_index = super::medium_index::MediumIndex::default();
-    // Invocation-local: allocator slabs and BLAS handles cannot outlive this
-    // resource snapshot. Missing sources are cached only until the next call.
-    let mut mesh_sources: HashMap<AssetId<Mesh>, Option<(&Blas, GpuInstanceGeometryIds)>> =
-        HashMap::default();
-    for (index, input) in instance_inputs.iter().enumerate() {
-        let Some(input) = input else {
-            continue;
-        };
-        let entity = input.entity;
-        let mesh = input.mesh;
-        let material = input.material;
-        let slot = slots
-            .get_part_at(index as u32, entity)
-            .expect("retained ray part at its owned address");
-        let Some(mut material_id) = material_id_map.get(&material).copied() else {
-            slots.deactivate(slot);
-            continue;
-        };
-        // A shared Blend material can cover one mesh completely while vertex
-        // paint punches holes in another. Only a fully covered body encloses a medium.
-        if blas_manager.partial_vertex_alpha.contains(&mesh)
-            && let Some(mut pane) = materials.get().get(material_id as usize).copied()
-            && pane.flags & MATERIAL_FLAG_SOLID_DIELECTRIC != 0
-            && material_assets
-                .get(&material)
-                .is_some_and(|m| m.alpha_mode == AlphaMode::Blend)
-        {
-            material_id = *thin_variants.entry(material_id).or_insert_with(|| {
-                let variant = materials.get().len() as u32;
-                pane.flags =
-                    (pane.flags & !MATERIAL_FLAG_SOLID_DIELECTRIC) | MATERIAL_FLAG_ALPHA_BLEND;
-                let detail = detail_parameters.get()[material_id as usize].clone();
-                materials.get_mut().push(pane);
-                detail_parameters.get_mut().push(detail);
-                variant
-            });
-        }
-        let Some(material) = materials.get().get(material_id as usize) else {
-            slots.deactivate(slot);
-            continue;
-        };
-
-        // Resolve bindings at the first material-ready use, preserving the
-        // original binding-array insertion order for every eligible source.
-        let Some((_blas, geometry)) = mesh_sources
-            .entry(mesh)
-            .or_insert_with(|| {
-                let blas = blas_manager.get(&mesh)?;
-                let vertex_slice = mesh_allocator.mesh_vertex_slice(&mesh)?;
-                let index_slice = mesh_allocator.mesh_index_slice(&mesh)?;
-                let (vertex_buffer_id, _) = vertex_buffers.push_if_absent(
-                    vertex_slice.buffer.as_entire_buffer_binding(),
-                    vertex_slice.buffer.id(),
-                );
-                let (index_buffer_id, _) = index_buffers.push_if_absent(
-                    index_slice.buffer.as_entire_buffer_binding(),
-                    index_slice.buffer.id(),
-                );
-                Some((
-                    blas,
-                    GpuInstanceGeometryIds {
-                        vertex_buffer_id,
-                        vertex_buffer_offset: vertex_slice.range.start,
-                        vertex_stride_words: blas_manager.vertex_words(&mesh)?,
-                        index_buffer_id,
-                        index_buffer_offset: index_slice.range.start,
-                        triangle_count: (index_slice.range.len() / 3) as u32,
-                        ..Default::default()
-                    },
-                ))
-            })
-            .as_ref()
-        else {
-            slots.deactivate(slot);
-            continue;
-        };
-        if input.shadow_only {
-            prepared.shadow_only.insert(slot.index);
-            material_transport_flags |= SCENE_HAS_SHADOW_ONLY;
-        } else if material.flags & MATERIAL_FLAG_SOLID_DIELECTRIC != 0 {
-            let (min, max) = blas_manager
-                .bounds
-                .get(&mesh)
-                .and_then(|b| b.transformed_extents(input.transform))
-                .unwrap_or((Vec3::splat(-f32::MAX), Vec3::splat(f32::MAX)));
-            medium_min = medium_min.min(min);
-            medium_max = medium_max.max(max);
-            medium_index.add(slot.index, min, max);
-        }
-        material_transport_flags |= material.flags;
-        prepared.transport.add(material.flags);
-        prepared.mirror_count += usize::from(material.mirror_candidate(input.shadow_only));
-        raytracing_scene_bindings.has_foliage |= alpha_testing.0 && (material.flags >> 16) != 0;
-        if !input.shadow_only && alpha_testing.0 && material.flags & COMPOSITED_MATERIALS != 0 {
-            raytracing_scene_bindings
-                .glass_entities
-                .insert(entity.entity);
-        }
-        assert!(slot.index < (1 << 24), "TLAS custom slot capacity");
-        let emitter_geometry = (!input.shadow_only && material.emissive != Vec3::ZERO).then(|| {
-            // Texture-average emission is not available on the CPU. The
-            // material factor is a power estimate; PDFs remain exact.
-            let (area, max_triangle_area) =
-                blas_manager.mesh_world_areas(&mesh, Mat4::from(input.transform));
-            // A double-sided material emits from both faces of each triangle
-            // (`emits_toward` in raytracing_scene_bindings.wesl).
-            let emitting_faces = if material.flags & MATERIAL_FLAG_DOUBLE_SIDED != 0 {
-                2.0
-            } else {
-                1.0
-            };
-            light_fluxes.push(
-                luminance(material.emissive)
-                    * area
-                    * emitting_faces
-                    * f64::from(PI)
-                    * if material.emission_cone.w > 0.0 {
-                        let radius = f64::from(material.emission_cone.w);
-                        radius * radius / (1.0 + radius * radius)
-                    } else {
-                        1.0
-                    },
-            );
-            light_sources
-                .get_mut()
-                .push(GpuLightSource::new_emissive_mesh_light(
-                    slot.index,
-                    geometry.triangle_count,
-                ));
-
-            this_frame_entity_to_light_id.insert(entity, light_sources.get().len() as u32 - 1);
-            raytracing_scene_bindings
-                .previous_frame_light_entities
-                .push(entity);
-            GpuInstanceGeometryIds {
-                // The alias table publishes the updated probability after all sources have been visited.
-                light_probability: geometry_ids.get()[index].light_probability,
-                emitter_area: area as f32,
-                max_triangle_area,
-                ..geometry.clone()
-            }
-        });
-        let geometry = emitter_geometry.as_ref().unwrap_or(geometry);
-        let changed = publication_rows::write(
-            index,
-            input,
-            (geometry, material_id),
-            (
-                transforms.get_mut(),
-                previous_frame_transforms.get_mut(),
-                geometry_ids.get_mut(),
-                material_ids.get_mut(),
-            ),
-            initialize_transforms || dirty_transforms.contains(slot.index),
+    let instance_publication::Frame {
+        transform_rows,
+        mut geometry_rows,
+        material_rows,
+        ..
+    } = frame;
+    let materials_changed = full || storage.materials.get().len() != materials_before;
+    if let Some(seconds) = &facts.area_seconds {
+        bevy_render::diagnostic::profile_value(
+            "scene.mesh_world_areas",
+            seconds.get() * 1000.0,
+            "ms",
         );
-        if changed.geometry {
-            geometry_dirty_indices.push(slot.index);
-        }
-        if changed.material {
-            material_dirty_indices.push(slot.index);
-        }
-        slots.activate(slot);
-
-        instance_id += 1;
+    }
+    dirty_causes[DirtyCause::Forced as usize] = published.saturating_sub(changed_inputs.len());
+    if let Some(log) = &mut log {
+        log.published = published;
+        log.full = full;
     }
 
     // Readiness failures can swap active positions during the loop above.
-    // Publish only after that final compact order is known.
+    // Publish TLAS entries only after that final compact order is known.
     let entries_profile = bevy_render::diagnostic::profile_scope("scene.prepare_tlas_entries");
-    for (address, &index) in slots.active_indices().iter().enumerate() {
-        let input = instance_inputs[index as usize]
-            .as_ref()
-            .expect("active input");
-        let (blas, _) = mesh_sources
-            .get(&input.mesh)
-            .and_then(Option::as_ref)
-            .expect("active source");
-        let transform = tlas_transform(&transforms.get()[index as usize]);
-        let mask = super::medium_index::mask(
-            index,
-            input.shadow_only,
-            instance_mask(materials.get()[material_ids.get()[index as usize] as usize].flags),
-            &medium_index.bodies[..medium_index.indexed_count()],
-        );
-        if compare_tlas
-            && tlas.get()[address].as_ref().is_some_and(|old| {
-                old.custom_data == index && old.mask == mask && old.transform == transform
-            })
-        {
-            continue;
-        }
-        super::tlas::publish_slot(
-            tlas,
-            address as u32,
-            Some(TlasInstance::new(blas, transform, index, mask)),
-        );
-        build_tlas = true;
+    let tlas_changes = publication.take_tlas_changes(storage.transforms.get());
+    let tlas = tlas
+        .retained(count)
+        .expect("TLAS capacity checked before publication");
+    for (address, descriptor) in &tlas_changes {
+        let instance = descriptor.and_then(|d| {
+            let blas = blas_manager.get(&d.mesh);
+            if blas.is_none() {
+                // Every BLAS change reaches the change list before this
+                // system; republish every slot next frame if one did not.
+                *current = false;
+            }
+            Some(TlasInstance::new(blas?, d.transform, d.slot, d.mask))
+        });
+        super::tlas::publish_slot(tlas, *address, instance);
     }
-    if compare_tlas {
-        for address in slots.active_indices().len()..active_indices.get().len() {
-            super::tlas::publish_slot(tlas, address as u32, None);
-            build_tlas = true;
+    let active = publication.active();
+    let mut active_rows = Vec::new();
+    for &(address, _) in &tlas_changes {
+        let position = address as usize;
+        if position < active.len() && storage.active_indices.set_index(position, active[position]) {
+            active_rows.push(address);
         }
     }
+    storage.active_indices.get_mut().truncate(active.len());
+    let active_count = active.len();
     drop(entries_profile);
-
-    bevy_render::diagnostic::profile_value(
-        "scene.mesh_sources_resolved",
-        mesh_sources.len() as f64,
-        "count",
-    );
-    bevy_render::diagnostic::profile_value(
-        "scene.mesh_source_instances",
-        instance_id as f64,
-        "count",
-    );
-    bevy_render::diagnostic::profile_value("scene.publication_rows", instance_id as f64, "count");
-    raytracing_scene_bindings.has_mirror_material = prepared.mirror_count != 0;
-    prepared.complete = instance_id as usize == instances_query.len();
-    prepared.materials = material_id_map;
-    prepared.meshes = mesh_sources
-        .into_iter()
-        .filter_map(|(id, source)| source.map(|(_, geometry)| (id, geometry)))
-        .collect();
-    prepared.vertex_buffers = vertex_buffers.map.clone();
-    prepared.index_buffers = index_buffers.map.clone();
     drop(instances_profile);
-    let active_dirty_indices = active_indices.set_indices(slots.active_indices());
-    if instance_id == 0 {
-        return;
-    }
 
     let lights_profile = bevy_render::diagnostic::profile_scope("scene.prepare_lights");
-    for (entity, directional_light) in &directional_lights_query {
-        let directional_lights = directional_lights.get_mut();
-        let directional_light_id = directional_lights.len() as u32;
-
-        directional_lights.push(GpuDirectionalLight::new(directional_light));
-        // A nominal 1 m² collection area puts lux in the same power scale
-        // as local lumens. This changes variance, never emitted radiance.
-        light_fluxes.push(
-            luminance(directional_light.color.to_vec3())
-                * f64::from(directional_light.illuminance.max(0.0)),
+    let publish_lights = full
+        || light_inputs_changed
+        || raytracing_scene_bindings.settle_light_history
+        || publication.emitters_changed();
+    if publish_lights {
+        let lights = frame_lights(&directional_lights_query, &local_lights_query);
+        let bindings = &mut *raytracing_scene_bindings;
+        bindings.settle_light_history = publication.publish_lights(
+            &lights,
+            storage,
+            &mut bindings.previous_frame_light_entities,
+            &mut geometry_rows,
         );
-
-        light_sources
-            .get_mut()
-            .push(GpuLightSource::new_directional_light(directional_light_id));
-
-        this_frame_entity_to_light_id.insert(entity.into(), light_sources.get().len() as u32 - 1);
-        raytracing_scene_bindings
-            .previous_frame_light_entities
-            .push(entity.into());
-    }
-
-    // Point and spot lights are sphere lights of the light's radius, in the
-    // raster path's candela; a light that cannot light anything (no power)
-    // is left out so it costs no candidates.
-    for (entity, local_light) in &local_lights_query {
-        if local_light.intensity <= 0.0 || local_light.color == LinearRgba::BLACK {
-            continue;
-        }
-        let local_lights = local_lights.get_mut();
-        let local_light_id = local_lights.len() as u32;
-
-        local_lights.push(GpuLocalLight::new(local_light));
-        light_fluxes.push(local_flux(
-            local_light.color.to_vec3(),
-            local_light.intensity,
-            local_light.spot_light_angles,
-        ));
-
-        light_sources
-            .get_mut()
-            .push(if local_light.spot_light_angles.is_some() {
-                GpuLightSource::new_spot_light(local_light_id)
-            } else {
-                GpuLightSource::new_point_light(local_light_id)
-            });
-
-        this_frame_entity_to_light_id.insert(entity.into(), light_sources.get().len() as u32 - 1);
-        raytracing_scene_bindings
-            .previous_frame_light_entities
-            .push(entity.into());
-    }
-
-    raytracing_scene_bindings.settle_light_history =
-        previous_frame_light_entities != raytracing_scene_bindings.previous_frame_light_entities;
-    for previous_frame_light_entity in previous_frame_light_entities {
-        let current_frame_index = this_frame_entity_to_light_id
-            .get(&previous_frame_light_entity)
-            .copied()
-            .unwrap_or(LIGHT_NOT_PRESENT_THIS_FRAME);
-        previous_frame_light_id_translations
-            .get_mut()
-            .push(current_frame_index);
-    }
-
-    if light_sources.get().len() > u16::MAX as usize {
-        panic!("Too many light sources in the scene, maximum is 65535.");
-    }
-
-    for (source, bin) in light_sources
-        .get_mut()
-        .iter_mut()
-        .zip(build_alias_table(&light_fluxes))
-    {
-        source.selection_probability = bin.probability;
-        source.alias_threshold = bin.threshold;
-        source.alias_index = bin.alias;
-        if source.kind & 1 == 0 {
-            publication_rows::set_light_probability(
-                source.id as usize,
-                bin.probability,
-                geometry_ids.get_mut(),
-                &mut geometry_dirty_indices,
-            );
-        }
     }
     drop(lights_profile);
 
     let upload_profile = bevy_render::diagnostic::profile_scope("scene.upload");
     #[cfg(feature = "graphics_debug")]
     {
-        if active_indices.buffer().is_none() {
-            active_indices.set_label(Some("ray_active_indices"));
-            active_indices.add_usages(BufferUsages::COPY_SRC);
+        if storage.active_indices.buffer().is_none() {
+            storage.active_indices.set_label(Some("ray_active_indices"));
+            storage.active_indices.add_usages(BufferUsages::COPY_SRC);
         }
-        if materials.buffer().is_none() {
-            materials.set_label(Some("scene_materials"));
-            materials.add_usages(BufferUsages::COPY_SRC);
+        if storage.materials.buffer().is_none() {
+            storage.materials.set_label(Some("scene_materials"));
+            storage.materials.add_usages(BufferUsages::COPY_SRC);
         }
-        if transforms.buffer().is_none() {
-            transforms.set_label(Some("scene_transforms"));
-            transforms.add_usages(BufferUsages::COPY_SRC);
+        if storage.transforms.buffer().is_none() {
+            storage.transforms.set_label(Some("scene_transforms"));
+            storage.transforms.add_usages(BufferUsages::COPY_SRC);
         }
-        if previous_frame_transforms.buffer().is_none() {
-            previous_frame_transforms.set_label(Some("scene_previous_transforms"));
-            previous_frame_transforms.add_usages(BufferUsages::COPY_SRC);
+        if storage.previous_frame_transforms.buffer().is_none() {
+            storage
+                .previous_frame_transforms
+                .set_label(Some("scene_previous_transforms"));
+            storage
+                .previous_frame_transforms
+                .add_usages(BufferUsages::COPY_SRC);
         }
-        if geometry_ids.buffer().is_none() {
-            geometry_ids.set_label(Some("scene_geometry_ids"));
-            geometry_ids.add_usages(BufferUsages::COPY_SRC);
+        if storage.geometry_ids.buffer().is_none() {
+            storage.geometry_ids.set_label(Some("scene_geometry_ids"));
+            storage.geometry_ids.add_usages(BufferUsages::COPY_SRC);
         }
-        if material_ids.buffer().is_none() {
-            material_ids.set_label(Some("scene_material_ids"));
-            material_ids.add_usages(BufferUsages::COPY_SRC);
+        if storage.material_ids.buffer().is_none() {
+            storage.material_ids.set_label(Some("scene_material_ids"));
+            storage.material_ids.add_usages(BufferUsages::COPY_SRC);
         }
     }
     let mut batch = StorageBufferUploadBatch::default();
-    let uploads = [
-        active_indices.stage_buffer_indices(
+    let mut uploads = vec![
+        storage.active_indices.stage_buffer_indices(
             &render_device,
             &render_queue,
-            &active_dirty_indices,
+            &active_rows,
             &mut batch,
         ),
-        materials.write_buffer_changed(&render_device, &render_queue),
-        detail_parameters.write_buffer_changed(&render_device, &render_queue),
-        transforms.stage_buffer_indices(&render_device, &render_queue, &dirty_indices, &mut batch),
-        previous_frame_transforms.stage_buffer_indices(
+        storage.transforms.stage_buffer_indices(
             &render_device,
             &render_queue,
-            &dirty_indices,
+            &transform_rows,
             &mut batch,
         ),
-        geometry_ids.stage_buffer_indices(
+        storage.previous_frame_transforms.stage_buffer_indices(
             &render_device,
             &render_queue,
-            &geometry_dirty_indices,
+            &transform_rows,
             &mut batch,
         ),
-        material_ids.stage_buffer_indices(
+        storage.geometry_ids.stage_buffer_indices(
             &render_device,
             &render_queue,
-            &material_dirty_indices,
+            &geometry_rows,
             &mut batch,
         ),
-        light_sources.write_buffer_changed(&render_device, &render_queue),
-        directional_lights.write_buffer_changed(&render_device, &render_queue),
-        local_lights.write_buffer_changed(&render_device, &render_queue),
-        previous_frame_light_id_translations.write_buffer_changed(&render_device, &render_queue),
+        storage.material_ids.stage_buffer_indices(
+            &render_device,
+            &render_queue,
+            &material_rows,
+            &mut batch,
+        ),
     ];
+    if materials_changed {
+        uploads.push(
+            storage
+                .materials
+                .write_buffer_changed(&render_device, &render_queue),
+        );
+        uploads.push(
+            storage
+                .detail_parameters
+                .write_buffer_changed(&render_device, &render_queue),
+        );
+    }
+    if publish_lights {
+        uploads.extend([
+            storage
+                .light_sources
+                .write_buffer_changed(&render_device, &render_queue),
+            storage
+                .directional_lights
+                .write_buffer_changed(&render_device, &render_queue),
+            storage
+                .local_lights
+                .write_buffer_changed(&render_device, &render_queue),
+            storage
+                .previous_frame_light_id_translations
+                .write_buffer_changed(&render_device, &render_queue),
+        ]);
+    }
     let (staging_bytes, staging_buffers) = batch.finish(&render_device, &render_queue);
     for (name, count) in [
-        ("scene.transform_dirty_rows", dirty_indices.len()),
-        ("scene.geometry_dirty_rows", geometry_dirty_indices.len()),
-        ("scene.material_dirty_rows", material_dirty_indices.len()),
+        ("scene.transform_dirty_rows", transform_rows.len()),
+        ("scene.geometry_dirty_rows", geometry_rows.len()),
+        ("scene.material_dirty_rows", material_rows.len()),
     ] {
         bevy_render::diagnostic::profile_value(name, count as f64, "count");
     }
@@ -1680,36 +1481,38 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         "count",
     );
     drop(upload_profile);
+    let tlas_built = !tlas_changes.is_empty() && active_count != 0;
     #[cfg(feature = "graphics_debug")]
-    {
+    if published != 0 || tlas_built || publish_lights {
         raytracing_scene_bindings.debug = super::graphics_debug::SceneSnapshot {
             buffers: [
-                ("ray_transforms", transforms.buffer()),
+                ("ray_transforms", storage.transforms.buffer()),
                 (
                     "ray_previous_transforms",
-                    previous_frame_transforms.buffer(),
+                    storage.previous_frame_transforms.buffer(),
                 ),
-                ("ray_geometry_ids", geometry_ids.buffer()),
-                ("ray_material_ids", material_ids.buffer()),
-                ("ray_active_indices", active_indices.buffer()),
-                ("ray_materials", materials.buffer()),
+                ("ray_geometry_ids", storage.geometry_ids.buffer()),
+                ("ray_material_ids", storage.material_ids.buffer()),
+                ("ray_active_indices", storage.active_indices.buffer()),
+                ("ray_materials", storage.materials.buffer()),
             ]
             .into_iter()
             .filter_map(|(role, buffer)| buffer.map(|b| (role, b.clone())))
             .collect(),
-            instances: instances_query.len(),
+            instances: count,
             blas_generation: blas_manager.generation,
             material_change_tick: material_assets.last_changed().get(),
             tlas_capacity: tlas.get().len(),
             tlas_active: tlas.get().iter().filter(|i| i.is_some()).count(),
             active_indices: _capture_indices
                 .as_ref()
-                .map_or_else(Vec::new, |_| active_indices.get().clone()),
+                .map_or_else(Vec::new, |_| storage.active_indices.get().clone()),
         };
     }
 
-    if build_tlas {
-        let _encode_profile = bevy_render::diagnostic::profile_scope("scene.tlas_encode");
+    if tlas_built {
+        let encode = Instant::now();
+        let encode_profile = bevy_render::diagnostic::profile_scope("scene.tlas_encode");
         let mut command_encoder = render_device.create_command_encoder(&CommandEncoderDescriptor {
             label: Some("build_tlas_command_encoder"),
         });
@@ -1719,9 +1522,30 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         command_encoder.build_acceleration_structures(&[], [&*tlas]);
         span.end(&mut command_encoder);
         render_queue.submit([command_encoder.finish()]);
+        drop(encode_profile);
+        if let Some(log) = &mut log {
+            log.tlas_encode_ms = encode.elapsed().as_secs_f64() * 1000.0;
+        }
     }
+    let pending = slots.counts().0.saturating_sub(active_count);
+    let transport = publication.transport_flags();
+    raytracing_scene_bindings.has_foliage = publication.has_foliage();
+    raytracing_scene_bindings.has_mirror_material = publication.has_mirror();
+    let (medium_index, medium_min, medium_max) = publication.medium();
+    let solid_bodies = medium_index.bodies;
+    let indexed_bodies = medium_index.indexed_count();
+    let added = dirty_causes[DirtyCause::Added as usize];
+    bevy_render::diagnostic::profile_value("scene.pending_slots", pending as f64, "count");
+    profile_slots(&scene_cache, added, pass.removed.len(), published);
 
     let _bind_group_profile = bevy_render::diagnostic::profile_scope("scene.prepare_bind_group");
+    if active_count == 0 {
+        raytracing_scene_bindings.bind_group = None;
+        raytracing_scene_bindings.environment = None;
+        scene_cache.binding_key = None;
+        bevy_render::diagnostic::profile_value("scene.reused", 0.0, "count");
+        return;
+    }
     let sky_image = sky_light
         .image
         .as_ref()
@@ -1737,46 +1561,49 @@ pub(crate) fn prepare_raytracing_scene_bindings(
             &fallback_texture.cube.sampler,
         ));
     // The weather of the planet's cloud layer, for cloud shadows.
-    let weather_image = planet
-        .as_deref()
-        .filter(|planet| planet.cloud_coverage > 0.0)
-        .and_then(|planet| planet.weather.as_ref())
-        .and_then(|image| texture_assets.get(image.id()));
+    let weather_image = weather.and_then(|image| texture_assets.get(image.id()));
     let (weather_view, weather_sampler) = weather_image
         .map(|image| (&image.texture_view, &image.sampler))
         .unwrap_or((
             &fallback_texture.cube.texture_view,
             &fallback_texture.cube.sampler,
         ));
+    let Some(materials) = scene_cache.materials.as_ref() else {
+        raytracing_scene_bindings.bind_group = None;
+        return;
+    };
+    let untextured = materials.untextured;
+    let sampler_count = materials.samplers.len() as u32;
+    let scan_sampler_count = materials.scan_samplers.len() as u32;
+    let storage = &mut scene_cache.storage;
+    let directional_count = storage.directional_lights.get().len() as u32;
     raytracing_scene_bindings.has_sun_caustics =
-        material_transport_flags & MATERIAL_FLAG_SOLID_DIELECTRIC != 0
-            && !directional_lights.get().is_empty();
-    raytracing_scene_bindings.has_subsurface =
-        material_transport_flags & MATERIAL_FLAG_SUBSURFACE != 0;
-    raytracing_scene_bindings.untextured_materials = untextured_materials;
-    raytracing_scene_bindings.opaque_transport =
-        material_transport_flags & COMPOSITED_MATERIALS == 0;
-    raytracing_scene_bindings.full_coverage_triangles = material_transport_flags
+        transport & MATERIAL_FLAG_SOLID_DIELECTRIC != 0 && directional_count != 0;
+    raytracing_scene_bindings.has_subsurface = transport & MATERIAL_FLAG_SUBSURFACE != 0;
+    raytracing_scene_bindings.untextured_materials = untextured;
+    raytracing_scene_bindings.opaque_transport = transport & COMPOSITED_MATERIALS == 0;
+    raytracing_scene_bindings.full_coverage_triangles = transport
         & (MATERIAL_FLAG_ALPHA_MASK | MATERIAL_FLAG_ALPHA_BLEND | MATERIAL_FLAG_DIFFUSE_BLEND)
         == 0;
     // CPU and GPU matrix products can round to opposite sides of a boundary.
     let pad = (medium_min.abs().max(medium_max.abs()).max(Vec3::ONE)) * (4.0 * f32::EPSILON);
     // A storage buffer: wgpu refuses a uniform buffer in a bind group that
     // also holds binding arrays (the textures and mesh slabs above).
-    sky_buffer.set(GpuSkyLight {
+    storage.sky.set(GpuSkyLight {
         intensity: sky_intensity,
         ray_max_distance: ray_settings.max_distance(),
         relative_ray_min: ray_settings.relative_min_distance(),
-        material_transport_flags,
-        solid_min: (medium_min - pad).extend(medium_index.indexed_count() as f32),
-        solid_bodies: medium_index.bodies,
-        local_light_count: local_lights.get().len() as u32,
-        directional_light_count: directional_lights.get().len() as u32,
+        material_transport_flags: transport,
+        solid_min: (medium_min - pad).extend(indexed_bodies as f32),
+        solid_bodies,
+        local_light_count: storage.local_lights.get().len() as u32,
+        directional_light_count: directional_count,
         solid_max: (medium_max + pad).extend(0.0),
-        scan_sampler_base: samplers.len() as u32,
-        fog_sampler_base: (samplers.len() + scan_samplers.len()) as u32,
+        scan_sampler_base: sampler_count,
+        fog_sampler_base: sampler_count + scan_sampler_count,
         fog_count: fog.rows.len() as u32,
-        listed_light_count: light_sources
+        listed_light_count: storage
+            .light_sources
             .get()
             .iter()
             .filter(|source| source.selection_probability > 0.0)
@@ -1788,66 +1615,44 @@ pub(crate) fn prepare_raytracing_scene_bindings(
             weather_image.is_some(),
         ),
     });
-    sky_buffer.write_buffer_changed(&render_device, &render_queue);
-    ring_buffer.set(rings.0.clone());
-    ring_buffer.write_buffer_changed(&render_device, &render_queue);
-
-    let (fog_views, fog_samplers): (Vec<_>, Vec<_>) = fog
-        .textures(&texture_assets, &fallback_texture.d3)
-        .map(|image| (image.texture_view.deref(), image.sampler.deref()))
-        .unzip();
-    if scan_textures.is_empty() {
-        scan_textures
-            .vec
-            .push(fallback_texture.d2_array.texture_view.deref());
+    storage
+        .sky
+        .write_buffer_changed(&render_device, &render_queue);
+    if *storage.rings.get() != rings.0 {
+        storage.rings.set(rings.0.clone());
     }
-    samplers.append(&mut scan_samplers);
-    samplers.extend(fog_samplers);
-    raytracing_scene_bindings.bind_group = Some(
-        render_device.create_bind_group(
-            "raytracing_scene_bind_group",
-            &pipeline_cache.get_bind_group_layout(&raytracing_scene_bindings.bind_group_layout),
-            &BindGroupEntries::sequential((
-                vertex_buffers.as_slice(),
-                index_buffers.as_slice(),
-                textures.as_slice(),
-                samplers.as_slice(),
-                materials.binding().unwrap(),
-                tlas.as_binding(),
-                transforms.binding().unwrap(),
-                previous_frame_transforms.binding().unwrap(),
-                geometry_ids.binding().unwrap(),
-                material_ids.binding().unwrap(),
-                light_sources.binding().unwrap(),
-                directional_lights.binding().unwrap(),
-                local_lights.binding().unwrap(),
-                previous_frame_light_id_translations.binding().unwrap(),
-                &coating.view,
-                &coating.sampler,
-                sky_view,
-                sky_sampler,
-                sky_buffer.binding().unwrap(),
-                weather_view,
-                weather_sampler,
-                scan_textures.as_slice(),
-                fog_views.as_slice(),
-                detail_parameters.binding().unwrap(),
-                ring_buffer.binding().unwrap(),
-                raytracing_scene_bindings.history_regions.binding().unwrap(),
-                canopy
-                    .sources
-                    .as_ref()
-                    .expect("canopy sources prepared")
-                    .as_entire_binding(),
-                canopy
-                    .regions
-                    .as_ref()
-                    .expect("canopy regions prepared")
-                    .as_entire_binding(),
-                canopy.scene.binding().expect("canopy instances prepared"),
-            )),
-        ),
-    );
+    storage
+        .rings
+        .write_buffer_changed(&render_device, &render_queue);
+    let environment = scene_binding::Environment {
+        coating: &coating,
+        sky: (sky_view, sky_sampler),
+        weather: (weather_view, weather_sampler),
+        fog: fog
+            .textures(&texture_assets, &fallback_texture.d3)
+            .collect(),
+        canopy: &canopy,
+        history_regions: &raytracing_scene_bindings.history_regions,
+    };
+    let key = scene_binding::key(&scene_cache, &environment);
+    let rebind = raytracing_scene_bindings.bind_group.is_none()
+        || scene_cache.binding_key.as_ref() != Some(&key);
+    if rebind {
+        scene_binding::release_unbound(&mut scene_cache);
+        let layout =
+            pipeline_cache.get_bind_group_layout(&raytracing_scene_bindings.bind_group_layout);
+        let bind_group =
+            scene_binding::bind_group(&scene_cache, &environment, &render_device, &layout);
+        scene_cache.binding_key = bind_group.is_some().then_some(key);
+        raytracing_scene_bindings.bind_group = bind_group;
+    }
+    let reused = !full
+        && published == 0
+        && !tlas_built
+        && !publish_lights
+        && !rebind
+        && pass.removed.is_empty();
+    bevy_render::diagnostic::profile_value("scene.reused", f64::from(reused), "count");
 }
 
 impl RaytracingSceneBindings {
@@ -1936,14 +1741,16 @@ struct CachedBindingArray<T, I: Eq + Hash> {
     vec: Vec<T>,
 }
 
-impl<T, I: Eq + Hash> CachedBindingArray<T, I> {
-    fn new() -> Self {
+impl<T, I: Eq + Hash> Default for CachedBindingArray<T, I> {
+    fn default() -> Self {
         Self {
             map: HashMap::default(),
             vec: Vec::default(),
         }
     }
+}
 
+impl<T, I: Eq + Hash> CachedBindingArray<T, I> {
     fn push_if_absent(&mut self, item: T, item_id: I) -> (u32, bool) {
         let mut is_new = false;
         let i = *self.map.entry(item_id).or_insert_with(|| {
@@ -1957,10 +1764,6 @@ impl<T, I: Eq + Hash> CachedBindingArray<T, I> {
 
     fn is_empty(&self) -> bool {
         self.vec.is_empty()
-    }
-
-    fn as_slice(&self) -> &[T] {
-        self.vec.as_slice()
     }
 }
 
