@@ -227,6 +227,7 @@ pub(crate) struct SceneCache {
     dependencies: super::dependencies::Dependencies,
     blas_generation: u64,
     prepared: publication_delta::PreparedSources,
+    dirty_causes: [usize; DIRTY_CAUSE_NAMES.len()],
     #[cfg(feature = "graphics_debug")]
     memory_profile: super::memory_profile::MemoryProfile,
 }
@@ -340,6 +341,7 @@ fn update_instance_inputs(
 ) -> (Vec<u32>, Vec<u32>) {
     let _profile = bevy_render::diagnostic::profile_scope("scene.prepare_inputs");
     cache.slots.begin();
+    cache.dirty_causes = [0; DIRTY_CAUSE_NAMES.len()];
     let mut dirty = Vec::new();
     let mut added = 0usize;
     let mut visited = 0usize;
@@ -387,6 +389,14 @@ fn update_instance_inputs(
     }
     profile_slots(cache, added, removed.len(), dirty.len());
     (dirty, removed.iter().map(|slot| slot.index).collect())
+}
+fn profile_reasons(values: &[(&'static str, usize)]) {
+    for &(name, value) in values {
+        bevy_render::diagnostic::profile_value(name, value as f64, "count");
+    }
+}
+fn input_change_of(inputs: &SceneInputs, cache: &SceneCache) -> InputChange {
+    inputs.change_from(cache.inputs.as_ref())
 }
 fn profile_inputs(partial: bool, roots: usize, parts: usize) {
     bevy_render::diagnostic::profile_value(
@@ -493,11 +503,56 @@ fn observe_instance(
     if cache.instance_inputs.len() <= index {
         cache.instance_inputs.resize_with(index + 1, || None);
     }
-    if dependencies || cache.instance_inputs[index].as_ref() != Some(&input) {
+    let cause = DirtyCause::of(cache.instance_inputs[index].as_ref(), &input, dependencies);
+    if let Some(cause) = cause {
+        cache.dirty_causes[cause as usize] += 1;
         dirty.push(slot.index);
         cache.instance_inputs[index] = Some(input);
     }
     fresh
+}
+
+/// Why a slot was marked dirty, counted per frame (`scene.dirty_*`).
+#[derive(Clone, Copy)]
+enum DirtyCause {
+    /// The slot had no input: a new instance or part.
+    Added,
+    /// Mesh, material, shadow-only state or owner changed.
+    Assigned,
+    /// The transform changed.
+    Moved,
+    /// Only the previous-frame transform changed.
+    Settled,
+    /// The input is unchanged; a resource change marked it.
+    Forced,
+}
+const DIRTY_CAUSE_NAMES: [&str; 5] = [
+    "scene.dirty_added",
+    "scene.dirty_assigned",
+    "scene.dirty_moved",
+    "scene.dirty_settled",
+    "scene.dirty_forced",
+];
+impl DirtyCause {
+    fn of(old: Option<&RayInstanceInput>, new: &RayInstanceInput, forced: bool) -> Option<Self> {
+        let Some(old) = old else {
+            return Some(Self::Added);
+        };
+        let bits = |a: &Affine3A| a.to_cols_array().map(f32::to_bits);
+        if old.entity != new.entity
+            || old.mesh != new.mesh
+            || old.material != new.material
+            || old.shadow_only != new.shadow_only
+        {
+            Some(Self::Assigned)
+        } else if bits(&old.transform) != bits(&new.transform) {
+            Some(Self::Moved)
+        } else if bits(&old.previous) != bits(&new.previous) {
+            Some(Self::Settled)
+        } else {
+            forced.then_some(Self::Forced)
+        }
+    }
 }
 fn profile_slots(cache: &SceneCache, added: usize, removed: usize, dirty: usize) {
     let (live, free, retired) = cache.slots.counts();
@@ -511,6 +566,10 @@ fn profile_slots(cache: &SceneCache, added: usize, removed: usize, dirty: usize)
     bevy_render::diagnostic::profile_value("scene.slots_added", added as f64, "count");
     bevy_render::diagnostic::profile_value("scene.slots_removed", removed as f64, "count");
     bevy_render::diagnostic::profile_value("scene.slots_changed", dirty as f64, "count");
+    bevy_render::diagnostic::profile_value("scene.dirty_slots", dirty as f64, "count");
+    for (name, count) in DIRTY_CAUSE_NAMES.iter().zip(cache.dirty_causes) {
+        bevy_render::diagnostic::profile_value(name, count as f64, "count");
+    }
     bevy_render::diagnostic::profile_value(
         "scene.slot_capacity",
         cache.slots.capacity() as f64,
@@ -720,7 +779,49 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         || changes.material_table_changed
         || changes.global;
     drop(dependency_profile);
+    profile_reasons(&[
+        ("scene.changed_blas", usize::from(blas_changed)),
+        (
+            "scene.changed_allocator",
+            usize::from(mesh_allocator.is_changed()),
+        ),
+        (
+            "scene.changed_material_assets",
+            usize::from(material_assets.is_changed()),
+        ),
+        (
+            "scene.changed_textures",
+            usize::from(texture_assets.is_changed()),
+        ),
+        (
+            "scene.changed_registries",
+            usize::from(detailed.is_changed() || gaussian.is_changed() || lommel.is_changed()),
+        ),
+        (
+            "scene.changed_material_table",
+            usize::from(changes.material_table_changed),
+        ),
+        ("scene.changed_global", usize::from(changes.global)),
+        ("scene.changed_meshes", changes.meshes.len()),
+        ("scene.changed_materials", changes.materials.len()),
+        ("scene.rebound_meshes", changes.rebound.len()),
+        ("scene.full_inputs", usize::from(full_inputs)),
+        (
+            "scene.pending_slots",
+            scene_cache
+                .slots
+                .counts()
+                .0
+                .saturating_sub(scene_cache.slots.active_indices().len()),
+        ),
+        (
+            "scene.inputs_global",
+            usize::from(input_change_of(&inputs, &scene_cache) == InputChange::Global),
+        ),
+    ]);
+    let roots_profile = bevy_render::diagnostic::profile_scope("scene.prepare_roots");
     let resource_roots = instances_query.affected_roots(&changes);
+    drop(roots_profile);
     bevy_render::diagnostic::profile_value(
         "scene.resource_roots",
         resource_roots.len() as f64,
@@ -900,6 +1001,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         return;
     }
     bevy_render::diagnostic::profile_value("scene.delta_publication", 0.0, "count");
+    let reset_profile = bevy_render::diagnostic::profile_scope("scene.prepare_reset");
     let (active_materials, residency) = scene_cache.dependencies.admit_materials(
         &scene_cache.prepared.materials,
         [
@@ -1013,6 +1115,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         HashMap::default();
     let mut thin_variants = HashMap::<u32, u32>::default();
     let mut material_id = 0;
+    drop(reset_profile);
     let mut process_texture = |texture_handle: &Option<Handle<_>>| -> Option<u32> {
         match texture_handle {
             Some(texture_handle) => match texture_assets.get(texture_handle.id()) {
@@ -1330,6 +1433,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
 
     // Readiness failures can swap active positions during the loop above.
     // Publish only after that final compact order is known.
+    let entries_profile = bevy_render::diagnostic::profile_scope("scene.prepare_tlas_entries");
     for (address, &index) in slots.active_indices().iter().enumerate() {
         let input = instance_inputs[index as usize]
             .as_ref()
@@ -1365,6 +1469,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
             build_tlas = true;
         }
     }
+    drop(entries_profile);
 
     bevy_render::diagnostic::profile_value(
         "scene.mesh_sources_resolved",
@@ -1392,6 +1497,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         return;
     }
 
+    let lights_profile = bevy_render::diagnostic::profile_scope("scene.prepare_lights");
     for (entity, directional_light) in &directional_lights_query {
         let directional_lights = directional_lights.get_mut();
         let directional_light_id = directional_lights.len() as u32;
@@ -1478,6 +1584,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
             );
         }
     }
+    drop(lights_profile);
 
     let upload_profile = bevy_render::diagnostic::profile_scope("scene.upload");
     #[cfg(feature = "graphics_debug")]
@@ -1600,6 +1707,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
     }
 
     if build_tlas {
+        let _encode_profile = bevy_render::diagnostic::profile_scope("scene.tlas_encode");
         let mut command_encoder = render_device.create_command_encoder(&CommandEncoderDescriptor {
             label: Some("build_tlas_command_encoder"),
         });
@@ -1611,6 +1719,7 @@ pub(crate) fn prepare_raytracing_scene_bindings(
         render_queue.submit([command_encoder.finish()]);
     }
 
+    let _bind_group_profile = bevy_render::diagnostic::profile_scope("scene.prepare_bind_group");
     let sky_image = sky_light
         .image
         .as_ref()
