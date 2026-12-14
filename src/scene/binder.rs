@@ -1,6 +1,8 @@
 #[cfg(test)]
 #[path = "input_tests.rs"]
 mod input_tests;
+#[path = "instance_publication.rs"]
+mod instance_publication;
 #[path = "publication_delta.rs"]
 mod publication_delta;
 #[path = "publication_rows.rs"]
@@ -1977,7 +1979,7 @@ struct GpuInstanceGeometryIds {
     max_triangle_area: f32,
 }
 
-#[derive(ShaderType, Clone, Copy)]
+#[derive(ShaderType, Clone, Copy, Debug, PartialEq)]
 struct GpuMaterial {
     normal_map_texture_id: u32,
     base_color_texture_id: u32,
@@ -2150,7 +2152,7 @@ fn material_alpha(material: &StandardMaterial) -> MaterialAlpha {
     }
 }
 
-#[derive(ShaderType, Default)]
+#[derive(ShaderType, Default, Debug, PartialEq)]
 struct GpuLightSource {
     kind: u32,
     id: u32,
@@ -2256,7 +2258,7 @@ impl GpuLocalLight {
     }
 }
 
-#[derive(ShaderType, Default, PartialEq)]
+#[derive(ShaderType, Default, Clone, Debug, PartialEq)]
 struct GpuDirectionalLight {
     direction_to_light: Vec3,
     cos_theta_max: f32,
